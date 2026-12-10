@@ -35,6 +35,7 @@ static const char *s_protocol;
 static char s_token[72];
 static volatile bool s_paired;
 static char s_machine_id[48];
+static volatile int64_t s_code_expires_us;   // when the shown pairing code runs out (0 = unknown)
 static volatile bool s_token_changed; // a new registration issued a new token: reconnect MQTT
 
 
@@ -148,6 +149,9 @@ static bool do_register(void)
         s_paired = cJSON_IsTrue(cJSON_GetObjectItem(r, "paired"));
         const cJSON *code = cJSON_GetObjectItem(r, "pairingCode");
         set_code(!s_paired && cJSON_IsString(code) ? code->valuestring : NULL);
+        const cJSON *exp = cJSON_GetObjectItem(r, "expiresInSeconds");
+        int secs = cJSON_IsNumber(exp) && exp->valueint > 0 ? exp->valueint : 15 * 60;
+        s_code_expires_us = esp_timer_get_time() + (int64_t)secs * 1000000;
         nvs_save();
         ok = true;
         if (s_paired) ESP_LOGI(TAG, "registered (already paired)");
@@ -181,7 +185,13 @@ static void on_message(const char *channel, const char *data, int len)
         bool paired = cJSON_IsTrue(cJSON_GetObjectItem(o, "paired"));
         const cJSON *code = cJSON_GetObjectItem(o, "pairingCode");
         if (paired && !s_paired) { s_paired = true; nvs_save(); ESP_LOGI(TAG, "paired with nuvoxel.com"); }
-        set_code(paired ? NULL : cJSON_IsString(code) ? code->valuestring : NULL);
+        const cJSON *exp = cJSON_GetObjectItem(o, "expiresInSeconds");
+        if (paired) set_code(NULL);
+        else if (cJSON_IsString(code) && cJSON_IsNumber(exp) && exp->valueint > 0) {
+            // A code with its time left; a retained message without one may be stale.
+            set_code(code->valuestring);
+            s_code_expires_us = esp_timer_get_time() + (int64_t)exp->valueint * 1000000;
+        }
     } else if (!strncmp(channel, "machine/", 8)) {
         // fiq/s/<hw>/machine/<machineId>/config (retained): the owner picked this
         // panel under "Connected through" for that machine.
@@ -341,8 +351,11 @@ static void cloud_task(void *arg)
         }
         s_token_changed = false;
         if (!s_client) start_mqtt();
-        if (!s_paired && m.fiq_code[0] == 0 && (!last_reg || now - last_reg > 15LL * 60 * 1000000)) {
-            last_reg = now; do_register();               // codes expire after 15 min: get a fresh one
+        // Unclaimed: keep a valid code on screen. Ask for a new one a minute before
+        // the shown one runs out (the server says when), or now if none is shown.
+        if (!s_paired && (m.fiq_code[0] == 0 || (s_code_expires_us && now > s_code_expires_us - 60LL * 1000000)) &&
+            (!last_reg || now - last_reg > 30LL * 1000000)) {
+            last_reg = now; do_register();
         }
 
         if (!s_connected || !s_paired) continue;         // unpaired: only "status" and "pair" are allowed
