@@ -89,6 +89,10 @@ menu "FillaPanel"
             default 24
             range 0 168
 
+        config FILLA_PANEL_UPDATE_STACK
+            int "Update task stack (bytes): TLS, the writer and the status callbacks"
+            default 10240
+
         config FILLA_PANEL_AUTO_UPDATE
             bool "Install new official releases by itself (only while the machine is idle)"
             default n
