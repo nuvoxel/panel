@@ -383,8 +383,14 @@ mapping into the panel's states:
    - The bridge decides again at the moment it sends, under the write lock; the greyed
      buttons are a courtesy. A press sends one command, nothing repeats, and presses closer
      than 0.4 s apart are dropped.
-   - **HW VERIFY** before relying on it: that the ctrlboard forwards `0xA1 0x18` and `$J`
-     from a USB host, and that the owning app copes with motion it did not send.
+   - Bench result (2026-12-10, Z1 Pro fw 1.1.4.0.1.13 over USB, no app connected):
+     `$J X0.1 F0.02` moved X 138.189 → 138.289 and `$J X-0.1` back; a second jog 12 ms
+     later was dropped as too soon; a 50 mm jog was refused. Stop on an Idle Z1 put it in
+     **Alarm**, which greyed jog ("unlock first"); unlock (`$X`) returned it to Idle.
+     Still to check: Stop during a running job, and how an app connected through the panel
+     shows motion it did not send.
+   - Bench testing without the screen: `CONFIG_FILLA_PANEL_HTTP_MACHINE_CONTROL` (off in
+     releases) adds `GET/POST /api/v1/machine/control` running the same calls.
 9. **Never two controllers.** In USB mode, either turn the Z1's Wi-Fi off or never connect an
    app to the Z1's own Wi-Fi entry while the bridge is in use: whether the ctrlboard arbitrates
    USB and TCP clients is unknown (**HW VERIFY**, B8 — on an idle machine only).
