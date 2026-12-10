@@ -47,6 +47,7 @@ typedef struct {
     float      laser_scale;      // L[4]: power scale (override), %
     int        halt;             // H: code, 0 = none
     int        model;            // C: first value, -1 unknown
+    int        inch;             // C: third value of a whole (4-value) field: 1 inch (G20), 0 mm, -1 unknown
 } z1_status_t;
 
 bool z1_status_parse(const char *text, size_t len, z1_status_t *out);

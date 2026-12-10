@@ -37,6 +37,17 @@ typedef struct {
     // Each must refuse (return false, send nothing) unless it is safe right now.
     bool (*feed_hold)(void);
 
+    // Optional machine controls on the screen: Stop, jog, unlock, reset. NULL = none.
+    // Each returns NULL once the command is sent, else why it was not (operator words).
+    // Stop goes whenever the machine is linked; the others only when the adapter's
+    // policy says the screen may move the machine now (see the Z1's z1_policy.h).
+    // manual_refusal: why jog (jog=true) or unlock/reset are greyed now, or NULL.
+    const char *(*manual_refusal)(bool jog);
+    const char *(*stop)(void);
+    const char *(*jog)(char axis, float mm, float speed_scale);
+    const char *(*unlock)(void);
+    const char *(*reset)(void);
+
     // Firmware updates and restarts (ota.c) ask these before touching anything.
     // True while an app is moving a file or job through the panel right now.
     bool (*transfer_active)(void);

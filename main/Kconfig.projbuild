@@ -218,6 +218,14 @@ menu "FillaPanel"
             help
                 OFF by default. See docs/FILLA-PANEL-MAKERA-Z1.md "Safety": the only byte the bridge would
                 ever inject that changes machine state. Needs bench verification first.
+        config FILLA_PANEL_Z1_MANUAL_CONTROLS
+            bool "Machine controls on the screen: Stop, jog, unlock, reset"
+            default y
+            help
+                Panel settings > Machine controls. Stop (realtime 0x18) is sent whenever the Z1 is
+                linked. Jog ($J, 0.01-10 mm, one axis), unlock ($X) and reset only while no app is
+                sending or playing a program and the machine is at rest (z1_policy.h, after Chris
+                (didlawowo)'s OpenSpindle Pi panel); a greyed control says why.
     endmenu
 
 endmenu

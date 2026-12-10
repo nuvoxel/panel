@@ -83,10 +83,26 @@ static const char *model_name(int code)
 
 static uint32_t be32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
 
+static portMUX_TYPE s_last_mux = portMUX_INITIALIZER_UNLOCKED;
+static z1_state_t   s_last_state;
+static bool         s_last_playing;
+static int          s_last_inch = -1;
+
+void z1_last_status(z1_state_t *state, bool *playing, int *inch)
+{
+    taskENTER_CRITICAL(&s_last_mux);
+    *state = s_last_state; *playing = s_last_playing; *inch = s_last_inch;
+    taskEXIT_CRITICAL(&s_last_mux);
+}
+
 static void on_status(const uint8_t *p, size_t n)
 {
     z1_status_t st;
     if (!z1_status_parse((const char *)p, n, &st)) return;
+    taskENTER_CRITICAL(&s_last_mux);
+    s_last_state = st.state; s_last_playing = st.playing;
+    if (st.inch >= 0 || st.model >= 0) s_last_inch = st.inch;   // a report with a C field says it
+    taskEXIT_CRITICAL(&s_last_mux);
     panel_model_t *m = panel_model_lock();
     panel_model_mark_status(m);
     pm_state_t prev = m->state;
@@ -220,6 +236,13 @@ const machine_adapter_t g_machine_adapter = {
     .feed_hold = z1_bridge_feed_hold,
 #else
     .feed_hold = NULL,
+#endif
+#if CONFIG_FILLA_PANEL_Z1_MANUAL_CONTROLS
+    .manual_refusal = z1_bridge_manual_refusal,
+    .stop = z1_bridge_stop,
+    .jog = z1_bridge_jog,
+    .unlock = z1_bridge_unlock,
+    .reset = z1_bridge_reset,
 #endif
     .transfer_active = z1_bridge_busy,
     .prepare_restart = z1_bridge_prepare_restart,
