@@ -59,6 +59,12 @@ int link_write(const uint8_t *data, size_t n, TickType_t timeout)
     return (int)n;
 }
 
+void link_reconnect(void)
+{
+    int s = s_sock;
+    if (s >= 0) shutdown(s, SHUT_RDWR);   // recv() returns, the task reconnects
+}
+
 static void link_task(void *arg)
 {
     (void)arg;

@@ -13,6 +13,8 @@
 #include "panel_model.h"
 #include "gcode_scan.h"
 #include "panel_id.h"
+#include "link.h"
+#include <stdio.h>
 
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -209,6 +211,17 @@ static pm_tool_kind_t z1_tool_kind(int id)
     return PM_TOOL_BIT;
 }
 
+static bool z1_reconnect(char *msg, size_t n)
+{
+    panel_model_t m;
+    panel_model_snapshot(&m);
+    if (m.job_active) { snprintf(msg, n, "A job is running: reconnect once it ends."); return false; }
+    if (z1_bridge_busy()) { snprintf(msg, n, "An app is moving a file through the panel."); return false; }
+    link_reconnect();
+    snprintf(msg, n, "Reconnecting to the machine\xE2\x80\xA6");
+    return true;
+}
+
 const machine_adapter_t g_machine_adapter = {
     .id = "makera-z1",
     .display_name = "Makera Z1",
@@ -221,6 +234,7 @@ const machine_adapter_t g_machine_adapter = {
 #else
     .feed_hold = NULL,
 #endif
+    .reconnect = z1_reconnect,
     .transfer_active = z1_bridge_busy,
     .prepare_restart = z1_bridge_prepare_restart,
 };

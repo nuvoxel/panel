@@ -27,11 +27,20 @@ The build is offline: it takes LVGL and the Espressif components from an existin
 `FILLA_PANEL_COMPONENT_CACHE`). The first install goes over USB with the
 bootloader (`idf.py flash`); later ones can go over the network.
 
+## Panel settings
+
+Long-press the status bar. **Display**: brightness, dimming or switching the screen
+off when idle (a touch, or anything the machine does, wakes it), upside down, and the
+halo light's brightness. **Network**: the panel's own Wi-Fi. **Machine**: what is
+attached, pairing, and the gamepad. **Diagnostics**: reconnect to the machine,
+restart the panel. **Firmware** and **About**.
+
 ## Updates
 
 The panel checks this repo's [Releases](https://github.com/nuvoxel/panel/releases)
 once a day and installs when you ask it to: **Check for update** and **Install** in
-Panel settings (long-press the status bar), `update install` on the serial
+Panel settings > Firmware (long-press the status bar), which also lists recent
+releases so you can go back to one, `update install` on the serial
 console, or `POST /api/v1/update/install`. Releases signed with NuVoxel's key are
 labelled NuVoxel (others: Community or Unsigned); your own builds still install after a confirmation, and USB
 flashing always works. See [nv-update](https://github.com/nuvoxel/nv-update).

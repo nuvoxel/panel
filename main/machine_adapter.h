@@ -16,6 +16,7 @@
 // websocket), GRBL (serial pass-through like the Z1's).
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include "panel_model.h"
 
 typedef struct {
@@ -36,6 +37,9 @@ typedef struct {
     // Optional operator actions. NULL = not offered on the screen.
     // Each must refuse (return false, send nothing) unless it is safe right now.
     bool (*feed_hold)(void);
+    // Drop the link to the machine and open it again (Settings > Diagnostics).
+    // Refuses, with a reason in msg, while a job runs or an app is moving a file.
+    bool (*reconnect)(char *msg, size_t n);
 
     // Firmware updates and restarts (ota.c) ask these before touching anything.
     // True while an app is moving a file or job through the panel right now.

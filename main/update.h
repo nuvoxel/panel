@@ -26,3 +26,13 @@ void update_info(update_info_t *out);
 // Install the last checked release (checks first if there is none). Runs on the
 // update task; returns false at once with *err set when it cannot start.
 bool update_install(bool allow_unofficial, nv_update_err_t *err);
+
+// Settings > Firmware: the newest releases, and installing any one of them (an
+// older one too: going back is allowed, and labelled like any other release).
+typedef enum { UPDATE_JOB_IDLE = 0, UPDATE_JOB_BUSY, UPDATE_JOB_DONE, UPDATE_JOB_FAILED } update_job_t;
+void         update_list_now(void);
+update_job_t update_list(char tags[][40], int max, int *n, char *err, size_t errn);
+void         update_pick(const char *tag);                 // read and verify that release
+update_job_t update_picked(nv_release_t *out, char *err, size_t errn);
+bool         update_install_picked(bool allow_unofficial, nv_update_err_t *err);
+
