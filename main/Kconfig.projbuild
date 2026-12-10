@@ -55,6 +55,15 @@ menu "FillaPanel"
             default 80
             range 1 65535
 
+        config FILLA_PANEL_HTTP_MACHINE_CONTROL
+            bool "Bench testing: machine controls over the HTTP API"
+            default n
+            help
+                OFF in every release. GET/POST /api/v1/machine/control runs the screen's Machine
+                controls (Stop, jog, unlock, reset) over the network, under the same rules
+                (z1_policy.h), so they can be tested without touching the screen. Needs the
+                admin token like every other change.
+
         config FILLA_PANEL_ADMIN_TOKEN
             string "Admin token for the HTTP API (empty = admin endpoints disabled)"
             default ""
