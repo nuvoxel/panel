@@ -11,6 +11,8 @@ ESP-IDF v5.5.5.
 * **docs/FILLA-PANEL.md**: how the panel works, its HTTP API, serial console,
   firmware updates and rollback.
 * **docs/FILLA-PANEL-MAKERA-Z1.md**: the Z1 link and protocol notes.
+* **hardware/**: the printed enclosure (OpenSCAD source and STLs), with a Z1
+  mount and a table stand.
 
 ## Build
 
