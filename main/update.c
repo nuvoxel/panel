@@ -45,7 +45,7 @@ static void do_check(void)
     }
     s_checked_at = esp_timer_get_time();
     unlock();
-    if (ok) ESP_LOGI(TAG, "latest %s (%s), running %s: %s", rel.version, rel.signed_official ? "official" : "unofficial",
+    if (ok) ESP_LOGI(TAG, "latest %s (%s), running %s: %s", rel.version, rel.label,
                      nv_update_running_version(), rel.newer ? "update available" : "up to date");
     else ESP_LOGW(TAG, "check failed: %s", err.msg);
     ESP_LOGI(TAG, "stack left after check: %u bytes", (unsigned)uxTaskGetStackHighWaterMark(NULL));
@@ -133,7 +133,7 @@ bool update_install(bool allow_unofficial, nv_update_err_t *err)
     unlock();
     if (unofficial && !allow_unofficial) {
         err->code = "unofficial";
-        snprintf(err->msg, sizeof(err->msg), "this release is not signed by NuVoxel; confirm to install it anyway");
+        snprintf(err->msg, sizeof(err->msg), "%.60s, not NuVoxel: confirm to install it anyway", s_info.rel.label);
         return false;
     }
     s_allow_unofficial = allow_unofficial;

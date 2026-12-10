@@ -148,7 +148,7 @@ static int cmd_update(int argc, char **argv)
     printf("running %s (%s, %s), image %s\n", nv_update_running_version(), ota_running_partition(), ota_image_state(),
            CONFIG_FILLA_PANEL_IMAGE_ID);
     if (!u.checked) printf("not checked yet\n");
-    else if (u.ok) printf("latest %s (%s)%s, checked %llds ago\n", u.rel.version, u.rel.signed_official ? "official" : "UNOFFICIAL",
+    else if (u.ok) printf("latest %s (%s)%s, checked %llds ago\n", u.rel.version, u.rel.label,
                           u.rel.newer ? ": update available" : ": up to date", (long long)u.age_s);
     if (u.error[0]) printf("last error (%s): %s\n", u.error_code, u.error);
     return 0;
