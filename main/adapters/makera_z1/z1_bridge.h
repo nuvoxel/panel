@@ -1,0 +1,20 @@
+// FillaPanel Makera Z1 adapter — the northbound side: look like a Z1 on TCP :2222 and pass bytes
+// through unchanged in both directions, tapping a copy of each into the parsers.
+#pragma once
+#include <stdbool.h>
+
+void z1_bridge_start(void);
+
+// Feed hold from the touch screen (CONFIG_FILLA_PANEL_Z1_FEED_HOLD_BUTTON). Writes ONE
+// realtime '!' frame at a frame boundary, only while the Z1 reports Run.
+// Returns false (and sends nothing) if any precondition fails.
+bool z1_bridge_feed_hold(void);
+
+// For firmware updates / restarts (machine_adapter_t): true while an app is moving
+// a file through the bridge; and close the app's socket cleanly before a restart
+// (nothing is sent to the Z1).
+bool z1_bridge_busy(void);
+void z1_bridge_prepare_restart(void);
+
+// The adapter saw the reply to the bridge's one-time read-only "version" query.
+void z1_bridge_identity_reply(void);

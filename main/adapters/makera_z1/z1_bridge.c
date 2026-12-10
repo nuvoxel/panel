@@ -1,0 +1,273 @@
+// FillaPanel Makera Z1 adapter — transparent Makera-protocol pass-through + passive taps.
+//
+// Northbound: a TCP server on CONFIG_FILLA_PANEL_Z1_LISTEN_PORT (2222), the Z1's own port,
+// so Makera Studio, the Carvera Community Controller, Spinnvill (TCP), bitcue or
+// z1-monitor connect to the bridge exactly as they would to a Z1 on Wi-Fi.
+// Southbound: link.h (USB host or TCP to the Z1).
+//
+// Invariants (docs/FILLA-PANEL-MAKERA-Z1.md "Safety"):
+//  1. Bytes are forwarded unmodified and in order, both directions. The taps see
+//     a copy; a parser error never affects forwarding.
+//  2. ONE app at a time, like the Z1 itself. A second app is refused with a
+//     console line saying why; it is never multiplexed onto the first's session.
+//  3. With NO app connected, the bridge is the Z1's only client and asks for status
+//     ('?', read-only) every CONFIG_FILLA_PANEL_Z1_IDLE_POLL_MS so the screen stays live.
+//  4. With an app connected, the bridge only adds a '?' if the app has not polled
+//     for CONFIG_FILLA_PANEL_Z1_CLIENT_QUIET_POLL_MS, never during a file transfer, and only
+//     at a frame boundary of the app's stream. Never anything else, except
+//  5. the optional feed hold ('!'), off by default (z1_bridge_feed_hold()).
+//  6. When the app disconnects nothing is sent to the Z1: a running job keeps
+//     running. When the Z1 link drops, the app's socket is closed so the app sees
+//     an honest disconnect instead of a silent one.
+//  7. Identity: once per link-up, with NO app connected, the machine Idle and no
+//     transfer, the bridge asks "version" (0xA2, read-only: the LPC's handler is a
+//     no-op and the ctrlboard answers "version = <fw>"; every Makera app sends it on
+//     connect). At most three tries, then never again on that link.
+//  8. Before the panel restarts (update, reboot), the app's socket is shut down
+//     cleanly and new apps are refused with a console line; nothing goes to the Z1.
+#include "z1_bridge.h"
+#include "z1_discovery.h"
+#include "link.h"
+#include "z1_frame.h"
+#include "panel_model.h"
+#include "z1_adapter.h"
+#include "panel_id.h"
+
+#include <string.h>
+#include <stdio.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/semphr.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "lwip/sockets.h"
+#include "sdkconfig.h"
+
+static const char *TAG = "bridge";
+
+static SemaphoreHandle_t s_south_mx;      // serializes every write toward the Z1
+static SemaphoreHandle_t s_north_mx;      // serializes writes toward the app
+static volatile int      s_client = -1;
+static z1f_parser_t      s_up_parser;     // app -> Z1
+static z1f_parser_t      s_down_parser;   // Z1 -> app
+static int64_t           s_client_poll_us; // last '?' the app sent
+static volatile bool     s_closing;        // panel restarting: refuse apps
+static volatile bool     s_ident_done;     // identity reply seen on this link
+static int               s_ident_tries;
+static int64_t           s_ident_us;
+
+static void on_up_frame(void *ctx, uint8_t type, const uint8_t *p, size_t n)
+{
+    (void)ctx;
+    if (type == Z1F_CTRL_SINGLE && n == 1 && p[0] == '?') s_client_poll_us = esp_timer_get_time();
+    z1_on_host_frame(type, p, n);
+}
+
+static void on_down_frame(void *ctx, uint8_t type, const uint8_t *p, size_t n)
+{
+    (void)ctx;
+    z1_on_machine_frame(type, p, n);
+}
+
+// ── Z1 -> app ────────────────────────────────────────────────────────────────
+static void south_rx(const uint8_t *d, size_t n)
+{
+    int c = s_client;
+    if (c >= 0) {
+        xSemaphoreTake(s_north_mx, portMAX_DELAY);
+        size_t off = 0;
+        while (off < n) {
+            int w = send(c, d + off, n - off, 0);
+            if (w <= 0) { ESP_LOGW(TAG, "app not reading; dropping it"); shutdown(c, SHUT_RDWR); break; }
+            off += (size_t)w;
+        }
+        xSemaphoreGive(s_north_mx);
+    }
+    z1f_parser_feed(&s_down_parser, d, n);
+}
+
+static void south_state(bool up)
+{
+    s_ident_done = false;
+    s_ident_tries = 0;
+    panel_id_attached(up, up ? link_serial() : NULL);
+    if (!up && s_client >= 0) {
+        ESP_LOGW(TAG, "Z1 link lost: closing the app's connection");
+        shutdown(s_client, SHUT_RDWR);
+    }
+    z1f_parser_reset(&s_down_parser);
+}
+
+// Write one whole frame we originate. Caller holds s_south_mx.
+static bool inject_locked(uint8_t type, const uint8_t *payload, size_t n)
+{
+    uint8_t f[32];
+    size_t len = z1f_build(type, payload, n, f, sizeof(f));
+    return len && link_write(f, len, pdMS_TO_TICKS(500)) == (int)len;
+}
+
+// ── app -> Z1 ────────────────────────────────────────────────────────────────
+static void refuse(int s, const char *why)
+{
+    uint8_t f[160];
+    size_t len = z1f_build(Z1F_NORMAL_INFO, (const uint8_t *)why, strlen(why), f, sizeof(f));
+    if (len) send(s, f, len, 0);
+    close(s);
+}
+
+static void serve_client(int s, const char *ip)
+{
+    static uint8_t buf[4096];
+    s_client_poll_us = esp_timer_get_time();
+    z1f_parser_reset(&s_up_parser);
+    s_client = s;
+    panel_model_set_client(true, ip);
+    ESP_LOGI(TAG, "app connected from %s", ip);
+    for (;;) {
+        int r = recv(s, buf, sizeof(buf), 0);
+        if (r <= 0) break;
+        if (!link_is_up()) break;
+        xSemaphoreTake(s_south_mx, portMAX_DELAY);
+        int w = link_write(buf, (size_t)r, pdMS_TO_TICKS(10000));
+        z1f_parser_feed(&s_up_parser, buf, (size_t)r);
+        xSemaphoreGive(s_south_mx);
+        if (w != r) { ESP_LOGW(TAG, "write to Z1 failed; closing app"); break; }
+    }
+    xSemaphoreTake(s_north_mx, portMAX_DELAY);
+    s_client = -1;
+    xSemaphoreGive(s_north_mx);
+    close(s);
+    panel_model_set_client(false, NULL);
+    // Deliberately nothing sent to the Z1 here (invariant 6).
+    ESP_LOGI(TAG, "app %s disconnected", ip);
+}
+
+static void server_task(void *arg)
+{
+    (void)arg;
+    int ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    int one = 1;
+    setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(CONFIG_FILLA_PANEL_Z1_LISTEN_PORT),
+                             .sin_addr.s_addr = htonl(INADDR_ANY) };
+    if (bind(ls, (struct sockaddr *)&a, sizeof(a)) || listen(ls, 2)) {
+        ESP_LOGE(TAG, "cannot listen on :%d", CONFIG_FILLA_PANEL_Z1_LISTEN_PORT);
+        vTaskDelete(NULL);
+    }
+    ESP_LOGI(TAG, "serving the Makera protocol on :%d", CONFIG_FILLA_PANEL_Z1_LISTEN_PORT);
+    for (;;) {
+        struct sockaddr_in pa; socklen_t pl = sizeof(pa);
+        int s = accept(ls, (struct sockaddr *)&pa, &pl);
+        if (s < 0) continue;
+        char ip[16];
+        inet_ntoa_r(pa.sin_addr, ip, sizeof(ip));
+        setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+        struct timeval tv = { .tv_sec = 10 };
+        setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        if (s_closing) { refuse(s, "FillaPanel: the panel is restarting\n"); continue; }
+        if (!link_is_up()) { refuse(s, "FillaPanel: the Z1 is not connected to the panel\n"); continue; }
+        // Accept is serialized in this task, so a second app waits in the backlog
+        // only until the first leaves. TODO: refuse immediately with a reason
+        // instead (needs a second accept task); bitcue/Z1 behave the same way.
+        serve_client(s, ip);
+    }
+}
+
+// ── identity (invariant 7) ───────────────────────────────────────────────────
+void z1_bridge_identity_reply(void) { s_ident_done = true; }
+
+static void identity_query(void)
+{
+    if (s_ident_done || s_ident_tries >= 3 || s_client >= 0 || z1_transfer_active()) return;
+    int64_t now = esp_timer_get_time();
+    if (s_ident_tries && now - s_ident_us < 10LL * 1000000) return;
+    panel_model_t m;
+    panel_model_snapshot(&m);
+    if (!m.have_status || m.status_age_ms > 3000 || (m.state != PM_IDLE && m.state != PM_SLEEP)) return;
+    static const char q[] = "version";
+    xSemaphoreTake(s_south_mx, portMAX_DELAY);
+    if (s_client < 0 && z1f_parser_idle(&s_up_parser)) {
+        if (inject_locked(Z1F_CTRL_MULTI, (const uint8_t *)q, sizeof(q) - 1)) {
+            s_ident_tries++;
+            s_ident_us = now;
+            ESP_LOGI(TAG, "asked the Z1 for its firmware version (read-only, try %d)", s_ident_tries);
+        }
+    }
+    xSemaphoreGive(s_south_mx);
+}
+
+// ── restarts (invariant 8) ───────────────────────────────────────────────────
+bool z1_bridge_busy(void) { return z1_transfer_active(); }
+
+void z1_bridge_prepare_restart(void)
+{
+    s_closing = true;
+    int c = s_client;
+    if (c >= 0) {
+        ESP_LOGW(TAG, "panel restarting: closing the app's connection cleanly");
+        shutdown(c, SHUT_RDWR);               // FIN to the app; serve_client() then closes it
+        for (int i = 0; i < 25 && s_client >= 0; i++) vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
+// ── status polling (read-only '?') ───────────────────────────────────────────
+static void poll_task(void *arg)
+{
+    (void)arg;
+    const uint8_t q = '?';
+    for (;;) {
+        bool client = s_client >= 0;
+        vTaskDelay(pdMS_TO_TICKS(client ? 250 : CONFIG_FILLA_PANEL_Z1_IDLE_POLL_MS));
+        if (!link_is_up() || z1_transfer_active()) continue;
+        if (client) {
+#if CONFIG_FILLA_PANEL_Z1_CLIENT_QUIET_POLL_MS > 0
+            int64_t quiet = (esp_timer_get_time() - s_client_poll_us) / 1000;
+            if (quiet < CONFIG_FILLA_PANEL_Z1_CLIENT_QUIET_POLL_MS ||
+                panel_model_status_age_ms() < CONFIG_FILLA_PANEL_Z1_CLIENT_QUIET_POLL_MS) continue;
+#else
+            continue;
+#endif
+        }
+        xSemaphoreTake(s_south_mx, portMAX_DELAY);
+        if (z1f_parser_idle(&s_up_parser)) inject_locked(Z1F_CTRL_SINGLE, &q, 1);
+        xSemaphoreGive(s_south_mx);
+        if (!client) identity_query();
+    }
+}
+
+bool z1_bridge_feed_hold(void)
+{
+#if CONFIG_FILLA_PANEL_Z1_FEED_HOLD_BUTTON
+    panel_model_t m;
+    panel_model_snapshot(&m);
+    if (m.link != PM_LINK_UP || !m.have_status || m.status_age_ms > 2000) return false;
+    if (m.state != PM_RUNNING || z1_transfer_active()) return false;
+    const uint8_t hold = '!';
+    xSemaphoreTake(s_south_mx, portMAX_DELAY);
+    // A frame boundary is required; if the app is mid-frame, try briefly.
+    bool ok = false;
+    for (int i = 0; i < 20 && !ok; i++) {
+        if (z1f_parser_idle(&s_up_parser)) ok = inject_locked(Z1F_CTRL_SINGLE, &hold, 1);
+        else { xSemaphoreGive(s_south_mx); vTaskDelay(pdMS_TO_TICKS(5)); xSemaphoreTake(s_south_mx, portMAX_DELAY); }
+    }
+    xSemaphoreGive(s_south_mx);
+    ESP_LOGW(TAG, "FEED HOLD from the touch screen: %s", ok ? "sent" : "not sent");
+    return ok;
+#else
+    return false;
+#endif
+}
+
+void z1_bridge_start(void)
+{
+    s_south_mx = xSemaphoreCreateMutex();
+    s_north_mx = xSemaphoreCreateMutex();
+    // CRC is checked by the taps only to avoid acting on garbage; forwarding never depends on it.
+    ESP_ERROR_CHECK(z1f_parser_init(&s_up_parser, true, on_up_frame, NULL) ? ESP_OK : ESP_ERR_NO_MEM);
+    ESP_ERROR_CHECK(z1f_parser_init(&s_down_parser, true, on_down_frame, NULL) ? ESP_OK : ESP_ERR_NO_MEM);
+    link_start(south_rx, south_state);
+    xTaskCreate(server_task, "bridge_srv", 6144, NULL, 5, NULL);
+    xTaskCreate(poll_task, "bridge_poll", 3072, NULL, 4, NULL);
+    z1_discovery_start();
+}

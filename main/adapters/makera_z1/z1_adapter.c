@@ -1,0 +1,226 @@
+// FillaPanel — Makera Z1 adapter.
+//
+// Maps what crosses the Z1 bridge onto the machine-independent panel_model:
+// status reports -> state/position/tool/job progress, console text -> alarms,
+// "play <path>" -> job file, file transfers -> G-code change sequence (gcode_scan).
+// Everything here is passive: it only reads copies of frames.
+#include "sdkconfig.h"
+#include "z1_adapter.h"
+#include "z1_bridge.h"
+#include "z1_frame.h"
+#include "z1_status.h"
+#include "machine_adapter.h"
+#include "panel_model.h"
+#include "gcode_scan.h"
+#include "panel_id.h"
+
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "esp_timer.h"
+#include "esp_log.h"
+
+static const char *TAG = "z1";
+
+static portMUX_TYPE s_xfer_mux = portMUX_INITIALIZER_UNLOCKED;
+static int64_t      s_xfer_us;
+static bool         s_xfer_open;
+static char         s_info_line[160];      // NORMAL_INFO arrives in fragments
+static size_t       s_info_len;
+
+static pm_state_t map_state(z1_state_t s)
+{
+    switch (s) {
+    case Z1_ST_IDLE:  return PM_IDLE;
+    case Z1_ST_RUN:   return PM_RUNNING;
+    case Z1_ST_HOLD:  return PM_HOLD;
+    case Z1_ST_PAUSE: return PM_PAUSED;
+    case Z1_ST_TOOL:  return PM_CHANGE;
+    case Z1_ST_WAIT:  return PM_WAITING;
+    case Z1_ST_HOME:  return PM_HOMING;
+    case Z1_ST_ALARM: return PM_ALARM;
+    case Z1_ST_SLEEP: return PM_SLEEP;
+    default:          return PM_UNKNOWN;
+    }
+}
+
+static void note_transfer(bool open, bool close)
+{
+    taskENTER_CRITICAL(&s_xfer_mux);
+    bool was = s_xfer_open;
+    s_xfer_us = esp_timer_get_time();
+    if (open) s_xfer_open = true;
+    if (close) s_xfer_open = false;
+    bool now = s_xfer_open;
+    taskEXIT_CRITICAL(&s_xfer_mux);
+    if (was != now) {               // only on edges: data blocks must not take the model lock
+        panel_model_t *m = panel_model_lock();
+        m->transfer_active = now;
+        panel_model_unlock();
+    }
+}
+
+bool z1_transfer_active(void)
+{
+    taskENTER_CRITICAL(&s_xfer_mux);
+    int64_t age = (esp_timer_get_time() - s_xfer_us) / 1000;
+    bool open = s_xfer_open;
+    taskEXIT_CRITICAL(&s_xfer_mux);
+    if (!s_xfer_us) return false;
+    return open ? age < 120000 : age < 5000;
+}
+
+// Status "C:" model codes (MakeraZ1Firmware src/libs/Kernel.h).
+static const char *model_name(int code)
+{
+    switch (code) {
+    case 1: return "Carvera";
+    case 2: return "Carvera Air";
+    case 3: return "Z1";
+    case 4: return "Z1 Pro";
+    default: return NULL;
+    }
+}
+
+static uint32_t be32(const uint8_t *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
+
+static void on_status(const uint8_t *p, size_t n)
+{
+    z1_status_t st;
+    if (!z1_status_parse((const char *)p, n, &st)) return;
+    panel_model_t *m = panel_model_lock();
+    panel_model_mark_status(m);
+    pm_state_t prev = m->state;
+    m->state = map_state(st.state);
+    strncpy(m->state_word, st.state_word, sizeof(m->state_word) - 1);
+    m->has_pos = st.has_wpos || st.has_mpos;
+    m->pos_is_work = st.has_wpos;
+    for (int i = 0; i < 3; i++) m->pos[i] = st.has_wpos ? st.wpos[i] : st.mpos[i];
+    m->feed = st.feed;
+    m->spindle = st.spindle;
+    // Laser power: the L field's power while the laser module is fitted or the machine
+    // is in laser mode (the S field stays the spindle's RPM, 0 while lasering).
+    if (st.has_laser && (st.laser_mode || (st.has_tool && st.tool == Z1_TOOL_LASER)))
+        m->laser_pct = st.laser_power < 0 ? 0 : st.laser_power > 100 ? 100 : st.laser_power;
+    else m->laser_pct = -1;
+    if (st.has_tool) m->current = st.tool;
+    m->to_load = st.state == Z1_ST_TOOL ? st.target_tool : -1;
+    m->job_active = st.playing;
+    if (st.playing) { m->line = st.line; m->percent = st.percent; m->elapsed_s = st.elapsed_s; }
+    if (st.halt) panel_model_set_alarm(m, st.halt, z1_halt_text(st.halt));
+    else if (m->state != PM_ALARM) m->alarm_code = 0;
+    if (m->state == PM_CHANGE && prev != PM_CHANGE)
+        ESP_LOGI(TAG, "tool change: load T%d (T%d coming out)", m->to_load, m->current);
+    panel_model_unlock();
+    const char *model = model_name(st.model);
+    if (model) panel_id_set_model(model);       // after the model lock: panel_id takes it itself
+}
+
+static void on_info_line(const char *line)
+{
+    // "version = 1.1.4.0.1.13": the reply to a read-only "version" query, whether an
+    // app asked or the bridge did (z1_bridge.c, once per link, no app connected).
+    if (!strncmp(line, "version = ", 10)) {
+        char fw[24];
+        strlcpy(fw, line + 10, sizeof(fw));
+        for (char *e = fw + strlen(fw); e > fw && (e[-1] == ' ' || e[-1] == '\r'); ) *--e = 0;
+        if (fw[0]) panel_id_set_firmware(fw);
+        z1_bridge_identity_reply();
+        return;
+    }
+    if (!strncmp(line, "ALARM", 5) || !strncmp(line, "Alarm", 5) ||
+        !strncmp(line, "ERROR", 5) || !strncmp(line, "error", 5) || !strncmp(line, "HALTED", 6)) {
+        panel_model_t *m = panel_model_lock();
+        panel_model_set_alarm(m, m->alarm_code, line);
+        panel_model_unlock();
+    }
+    // TODO(hw): the reply to "progress" names the running file ("file: <path>, N % complete");
+    // learn job_path from it when an app asked (bitcue does the same). Passive only.
+}
+
+void z1_on_machine_frame(uint8_t type, const uint8_t *p, size_t n)
+{
+    switch (type) {
+    case Z1F_STATUS_RES:
+        on_status(p, n);
+        break;
+    case Z1F_NORMAL_INFO:
+        for (size_t i = 0; i < n; i++) {
+            char c = (char)p[i];
+            if (c == '\n' || c == '\r') {
+                if (s_info_len) { s_info_line[s_info_len] = 0; on_info_line(s_info_line); }
+                s_info_len = 0;
+            } else if (s_info_len + 1 < sizeof(s_info_line)) s_info_line[s_info_len++] = c;
+        }
+        break;
+    case Z1F_FIRM_VER: {
+        char fw[24];
+        size_t k = n < sizeof(fw) - 1 ? n : sizeof(fw) - 1;
+        memcpy(fw, p, k);
+        fw[k] = 0;
+        panel_id_set_firmware(fw);
+        break;
+    }
+    default:
+        if (!z1f_is_file_type(type)) break;
+        note_transfer(false, type == Z1F_FILE_END || type == Z1F_FILE_CAN);
+        // Download (an app's read-back): the Z1 sends the data blocks.
+        if (type == Z1F_FILE_DATA && n >= 4) gscan_data(be32(p), p + 4, n - 4);
+        else if (type == Z1F_FILE_END) { gscan_end(true); panel_model_lock(); panel_model_unlock(); }
+        else if (type == Z1F_FILE_CAN) gscan_end(false);
+        break;
+    }
+}
+
+void z1_on_host_frame(uint8_t type, const uint8_t *p, size_t n)
+{
+    char text[GSCAN_PATH_MAX + 16];
+    size_t k = n < sizeof(text) - 1 ? n : sizeof(text) - 1;
+    memcpy(text, p, k);
+    text[k] = 0;
+
+    if (type == Z1F_CTRL_MULTI) {
+        const char *c = text;
+        if (!strncmp(c, "buffer ", 7)) c += 7;
+        if (!strncmp(c, "play ", 5)) {
+            panel_model_t *m = panel_model_lock();
+            strncpy(m->job_path, c + 5, sizeof(m->job_path) - 1);
+            m->job_path[sizeof(m->job_path) - 1] = 0;
+            panel_model_unlock();
+            ESP_LOGI(TAG, "app started %s", c + 5);
+        }
+    } else if (type == Z1F_FILE_START) {
+        note_transfer(true, false);
+        if (!strncmp(text, "upload ", 7)) gscan_begin(text + 7);
+        else if (!strncmp(text, "download ", 9)) gscan_begin(text + 9);
+    } else if (z1f_is_file_type(type)) {
+        note_transfer(false, type == Z1F_FILE_CAN);
+        // Upload: the app sends the data blocks.
+        if (type == Z1F_FILE_DATA && n >= 4) gscan_data(be32(p), p + 4, n - 4);
+        else if (type == Z1F_FILE_CAN) gscan_end(false);
+    }
+}
+
+// Makera's tool numbers: -1 the spindle is empty, 0 the probe, 8888 the laser module.
+static pm_tool_kind_t z1_tool_kind(int id)
+{
+    if (id < 0) return PM_TOOL_NONE;
+    if (id == Z1_TOOL_PROBE) return PM_TOOL_PROBE;
+    if (id == Z1_TOOL_LASER) return PM_TOOL_LASER;
+    return PM_TOOL_BIT;
+}
+
+const machine_adapter_t g_machine_adapter = {
+    .id = "makera-z1",
+    .display_name = "Makera Z1",
+    .fiq_protocol = "makera",
+    .consumable = PM_CONSUMABLE_TOOL,
+    .tool_kind = z1_tool_kind,
+    .start = z1_bridge_start,
+#if CONFIG_FILLA_PANEL_Z1_FEED_HOLD_BUTTON
+    .feed_hold = z1_bridge_feed_hold,
+#else
+    .feed_hold = NULL,
+#endif
+    .transfer_active = z1_bridge_busy,
+    .prepare_restart = z1_bridge_prepare_restart,
+};

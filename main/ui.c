@@ -1,0 +1,1947 @@
+// FillaPanel — the screens. Landscape 800x480, read from 1-2 m across a shop.
+//
+// Built on the Media Keypad's UI foundation (nuvoxel/MMKeypad firmware-idf/main/ui.c,
+// Apache-2.0): its Roboto + Lucide fonts rendered with lv_tiny_ttf (the keypad's
+// large-panel path), its design tokens (the indigo-to-blue ground, glass surfaces,
+// the C_* palette, filled-button and round-dot styles) and its layout habits (one
+// container per page, shown/hidden, labels updated in place). The type scale is the
+// keypad's 14/16/24/32 extended upward for distance reading. Roboto's figures are
+// tabular, so readouts do not jitter as digits change.
+//
+// The screen ideas (whole screen in the color of the bit to load, the bit cutting
+// now with the next one under it, "machine stopped" with the reason) follow
+// JourneyOnLabs/bitcue's screens; no bitcue code or assets are used.
+//
+// Threading: everything here runs on the LVGL task. An lv_timer reads a
+// panel_model snapshot every 200 ms; nothing else touches LVGL.
+#include "ui.h"
+#include "panel_model.h"
+#include "panel_id.h"
+#include "panel_wifi.h"
+#include "netcfg.h"
+#include "ota.h"
+#include "halo.h"
+#include "nuvoxel_logo.h"
+#include "fp_icons.h"
+#include "esp_app_desc.h"
+#include "fonts/mmk_roboto.h"
+#include "fonts/mmk_lucide.h"
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+#include "sdkconfig.h"
+
+#if !LV_USE_TINY_TTF
+#error "FillaPanel's screens need CONFIG_LV_USE_TINY_TTF=y (see sdkconfig.defaults)"
+#endif
+
+// ── Design tokens (from the Media Keypad's design system) ────────────────────
+#define C_BG_TOP     0x1F1B47   // ground gradient: deep indigo ...
+#define C_BG_BOT     0x16395C   // ... to deep blue
+#define C_TEXT       0xFFFFFF   // primary text
+#define C_SUBTLE     0xC9CFDC   // secondary text
+#define C_MUTED      0x8C95A8   // tertiary text, captions
+#define C_ACCENT     0x5AC8FA   // interactive tint / homing
+#define C_GREEN      0x3DDC97   // running / good
+#define C_RED        0xFF5A5F   // alarm
+#define C_WARN       0xFFC14D   // waiting for a person (hold, pause)
+#define C_GLASS      0xFFFFFF   // surfaces are this at low opacity, never a gray
+#define C_TRACK      0x3A4060   // progress track
+#define C_FILL_WARN  0xC77A00   // filled amber button (white text clears 3:1 at this size)
+#define C_LASER      0xFFB800   // laser warning amber (pm_consumable_color's laser color)
+#define OPA_SURFACE        20   // ~8%  resting card
+#define OPA_SURFACE_ACTIVE 46   // ~18% emphasized card
+#define OPA_SURFACE_PRESS  64   // ~25% finger down
+
+#define W_SCR   800
+#define H_SCR   480
+#define PAD     24
+#define BAR_H   52              // status bar
+#define TOP     (BAR_H + 8)     // first body row
+
+// ── Type scale ──────────────────────────────────────────────────────────────
+// The keypad's roles (caption 14/16, body 16, title 24, head 32) scaled for
+// distance: nothing smaller than 18 px, readouts 32-48, headlines 56-96, and the
+// bit to load at 200.
+static const lv_font_t *T_CAPTION;   // 18 regular   captions (uppercase, muted)
+static const lv_font_t *T_SMALL;     // 20 regular   status bar
+static const lv_font_t *T_BODY;      // 24 regular   sentences
+static const lv_font_t *T_TITLE;     // 32 medium    values, instructions
+static const lv_font_t *T_READ;      // 48 medium    position readouts
+static const lv_font_t *T_HEAD;      // 56 medium    headlines
+static const lv_font_t *T_BIG;       // 96 medium    "Ready", percent
+static const lv_font_t *T_BIT;       // 120 medium   the bit cutting now
+static const lv_font_t *T_HERO;      // 200 medium   the bit to load
+static const lv_font_t *I_SMALL;     // Lucide 22    status bar icons
+static const lv_font_t *I_MID;       // Lucide 52    headline icons
+static const lv_font_t *I_BIG;       // Lucide 112   disconnected
+
+// Lucide glyphs (all in the keypad's embedded subset, tools/fonts/embed-lucide.sh).
+#define G_PLUG   "\xEE\x8D\xBF"   // plug        USB link
+#define G_WIFI   "\xEE\x86\xAE"   // wifi        TCP / Wi-Fi link
+#define G_SCREEN "\xEE\x86\x95"   // tv          a host app connected
+#define G_BELL   "\xEE\x88\xA4"   // bell-ring   alarm
+#define G_PAUSE  "\xEE\x84\xAE"   // pause       hold
+#define G_PLAY   "\xEE\x84\xBC"   // play        running
+#define G_MOON   "\xEE\x84\x9E"   // moon        asleep
+#define G_CHECK  "\xEE\x81\xAC"   // check       ready
+#define G_INFO   "\xEE\x83\xB9"   // info
+
+static const lv_font_t *ttf(const uint8_t *data, unsigned len, int px, size_t cache)
+{
+    lv_font_t *f = lv_tiny_ttf_create_data_ex(data, len, px, LV_FONT_KERNING_NONE, cache);
+    return f ? f : LV_FONT_DEFAULT;
+}
+
+static void fonts_init(void)
+{
+    T_CAPTION = ttf(mmk_roboto_regular, mmk_roboto_regular_len, 18, 64);
+    T_SMALL   = ttf(mmk_roboto_regular, mmk_roboto_regular_len, 20, 64);
+    T_BODY    = ttf(mmk_roboto_regular, mmk_roboto_regular_len, 24, 96);
+    T_TITLE   = ttf(mmk_roboto_medium,  mmk_roboto_medium_len,  32, 96);
+    T_READ    = ttf(mmk_roboto_medium,  mmk_roboto_medium_len,  48, 32);
+    T_HEAD    = ttf(mmk_roboto_medium,  mmk_roboto_medium_len,  56, 64);
+    T_BIG     = ttf(mmk_roboto_medium,  mmk_roboto_medium_len,  96, 24);
+    T_BIT     = ttf(mmk_roboto_medium,  mmk_roboto_medium_len, 120, 16);
+    T_HERO    = ttf(mmk_roboto_medium,  mmk_roboto_medium_len, 200, 12);
+    I_SMALL   = ttf(mmk_lucide, mmk_lucide_len, 22, 8);
+    I_MID     = ttf(mmk_lucide, mmk_lucide_len, 52, 8);
+    I_BIG     = ttf(mmk_lucide, mmk_lucide_len, 112, 4);
+}
+
+// ── Widgets (the keypad's idioms) ────────────────────────────────────────────
+static lv_obj_t *box(lv_obj_t *parent, int x, int y, int w, int h)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    return o;
+}
+
+// The keypad's uiSurface(): white at low opacity, no border, rounded.
+static void surface(lv_obj_t *o, int radius, bool active)
+{
+    lv_obj_set_style_bg_color(o, lv_color_hex(C_GLASS), 0);
+    lv_obj_set_style_bg_opa(o, active ? OPA_SURFACE_ACTIVE : OPA_SURFACE, 0);
+    lv_obj_set_style_border_width(o, 0, 0);
+    lv_obj_set_style_radius(o, radius, 0);
+}
+
+static lv_obj_t *card(lv_obj_t *parent, int x, int y, int w, int h)
+{
+    lv_obj_t *o = box(parent, x, y, w, h);
+    surface(o, 20, false);
+    return o;
+}
+
+static lv_obj_t *lbl(lv_obj_t *parent, const lv_font_t *f, uint32_t color, const char *text)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
+    lv_label_set_text(l, text);
+    return l;
+}
+
+// A filled round dot (the keypad's uiRoundStyle, filled): tool color swatches.
+static lv_obj_t *dot(lv_obj_t *parent, int size)
+{
+    lv_obj_t *o = box(parent, 0, 0, size, size);
+    lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(o, lv_color_hex(C_GLASS), 0);
+    lv_obj_set_style_border_opa(o, LV_OPA_50, 0);
+    lv_obj_set_style_border_width(o, size >= 40 ? 3 : 2, 0);
+    return o;
+}
+
+// One line, cut with "..." (DOTS alone keeps wrapping while the height is content-sized).
+static void one_line(lv_obj_t *l, int w)
+{
+    lv_obj_set_width(l, w);
+    lv_obj_set_height(l, lv_font_get_line_height(lv_obj_get_style_text_font(l, 0)));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+}
+
+static void set_text(lv_obj_t *l, const char *s)
+{
+    if (strcmp(lv_label_get_text(l), s)) lv_label_set_text(l, s);
+}
+
+static void set_vis(lv_obj_t *o, bool on)
+{
+    if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
+static uint32_t hex3(uint8_t r, uint8_t g, uint8_t b) { return ((uint32_t)r << 16) | ((uint32_t)g << 8) | b; }
+
+// Black or white text on a fill, whichever reads (relative luminance, sRGB-ish).
+static uint32_t text_on(uint32_t c)
+{
+    unsigned r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+    return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? 0x000000 : 0xFFFFFF;
+}
+
+static uint32_t item_color(pm_consumable_t kind, int id)
+{
+    uint8_t r, g, b;
+    pm_consumable_color(kind, id, &r, &g, &b);
+    return hex3(r, g, b);
+}
+
+static bool is_laser(pm_consumable_t kind, int id) { return pm_tool_kind(kind, id) == PM_TOOL_LASER; }
+
+// The catalog's description, else what the adapter says the number is ("Laser module").
+// A probe and an empty spindle are already named by pm_consumable_name().
+static const char *item_desc(pm_consumable_t kind, int id, char *buf, int len)
+{
+    if (pm_consumable_desc(id, buf, len) && buf[0]) return buf;
+    snprintf(buf, len, "%s", is_laser(kind, id) ? pm_tool_kind_label(PM_TOOL_LASER) : "");
+    return buf;
+}
+
+// What to call a tool, big and small. A bit is its number ("T4") with its name under it;
+// the laser and the probe are their name ("Laser", "Probe") with the number small ("T8888").
+// Returns true for those, whose number matters less than what they are.
+static bool tool_words(pm_consumable_t kind, int id, char *big, int bn, char *small, int sn)
+{
+    pm_tool_kind_t k = pm_tool_kind(kind, id);
+    if (kind == PM_CONSUMABLE_TOOL && (k == PM_TOOL_LASER || k == PM_TOOL_PROBE) && id >= 0) {
+        snprintf(big, bn, "%s", k == PM_TOOL_LASER ? "Laser" : "Probe");
+        char d[64] = "";
+        if (k == PM_TOOL_PROBE) pm_probe(d, sizeof(d));
+        else pm_consumable_desc(id, d, sizeof(d));
+        if (d[0] && strcmp(d, big) != 0) snprintf(small, sn, "T%d  \xC2\xB7  %s", id, d);
+        else snprintf(small, sn, "T%d", id);
+        return true;
+    }
+    pm_consumable_name(kind, id, big, bn);
+    item_desc(kind, id, small, sn);
+    return false;
+}
+
+// An A8 icon image (fp_icons.c), colored like a glyph.
+static lv_obj_t *icon(lv_obj_t *parent, const lv_image_dsc_t *src, uint32_t color)
+{
+    lv_obj_t *i = lv_image_create(parent);
+    lv_image_set_src(i, src);
+    lv_obj_set_style_image_recolor(i, lv_color_hex(color), 0);
+    lv_obj_set_style_image_recolor_opa(i, LV_OPA_COVER, 0);
+    return i;
+}
+
+// ── A bit, drawn from its geometry ──────────────────────────────────────────
+// Side view, tip down, to scale: a stub of shank with a chamfered end, the taper to
+// the cutting diameter, the fluted length, then the end (square, ball, V or drill
+// point). Round parts are shaded as lit cylinders: LVGL here has two-stop gradients,
+// so each band is four gradient strips following a lighting curve (dark rim, bright
+// highlight left of center, falling off to the right). Cones and balls, whose width
+// changes, are shaded row by row. Flutes are helical grooves (their count sets the
+// pitch), a corn bit is knurled, and the coating colors the cutting part.
+typedef struct { pm_bit_geom_t g; uint32_t fg, bg; bool have; } bit_art_t;
+
+typedef struct { int r, g, b; } rgb_t;
+
+static const rgb_t M_SHANK  = { 178, 182, 190 };   // polished steel / carbide shank
+static const rgb_t M_BLACK  = {  40,  40,  44 };   // the laser's nozzle
+static rgb_t coat_rgb(uint8_t coat)
+{
+    switch (coat) {
+    case PM_COAT_TIN:   return (rgb_t){ 214, 170,  62 };
+    case PM_COAT_BLUE:  return (rgb_t){  64, 112, 205 };
+    case PM_COAT_DLC:   return (rgb_t){  58,  54,  70 };
+    case PM_COAT_ALTIN: return (rgb_t){ 96,  86, 112 };
+    default:            return (rgb_t){ 150, 154, 162 };   // bare carbide
+    }
+}
+
+static uint32_t rgb_hex(rgb_t c)
+{
+    c.r = LV_CLAMP(0, c.r, 255); c.g = LV_CLAMP(0, c.g, 255); c.b = LV_CLAMP(0, c.b, 255);
+    return ((uint32_t)c.r << 16) | ((uint32_t)c.g << 8) | (uint32_t)c.b;
+}
+
+static rgb_t scale_rgb(rgb_t c, float k) { return (rgb_t){ (int)(c.r * k), (int)(c.g * k), (int)(c.b * k) }; }
+
+// A cylinder's color at u (-1 left rim .. 1 right rim), lit from the upper left front.
+static uint32_t lit(rgb_t base, float u)
+{
+    float n = sqrtf(LV_MAX(0.0f, 1.0f - u * u));
+    float diff = LV_MAX(0.0f, -0.45f * u + 0.89f * n);
+    float h = LV_MAX(0.0f, -0.25f * u + 0.97f * n);
+    float spec = powf(h, 24.0f) * 0.55f;
+    float k = 0.22f + 0.78f * diff;
+    rgb_t c = { (int)(base.r * k + 255 * spec), (int)(base.g * k + 255 * spec), (int)(base.b * k + 255 * spec) };
+    return rgb_hex(c);
+}
+
+static void grad_rect(lv_layer_t *l, int x1, int y1, int x2, int y2, uint32_t c1, uint32_t c2)
+{
+    if (x2 < x1 || y2 < y1) return;
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_opa = LV_OPA_COVER;
+    d.bg_color = lv_color_hex(c1);
+    d.bg_grad.dir = LV_GRAD_DIR_HOR;
+    d.bg_grad.stops_count = 2;
+    d.bg_grad.stops[0].color = lv_color_hex(c1);
+    d.bg_grad.stops[0].opa = LV_OPA_COVER;
+    d.bg_grad.stops[0].frac = 0;
+    d.bg_grad.stops[1].color = lv_color_hex(c2);
+    d.bg_grad.stops[1].opa = LV_OPA_COVER;
+    d.bg_grad.stops[1].frac = 255;
+    lv_area_t a = { x1, y1, x2, y2 };
+    lv_draw_rect(l, &d, &a);
+}
+
+static void fill_rect(lv_layer_t *l, int x1, int y1, int x2, int y2, uint32_t c, lv_opa_t opa, int r)
+{
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.bg_color = lv_color_hex(c);
+    d.bg_opa = opa;
+    d.radius = r;
+    lv_area_t a = { x1, y1, x2, y2 };
+    lv_draw_rect(l, &d, &a);
+}
+
+static void fill_tri(lv_layer_t *l, int ax, int ay, int bx, int by, int cx, int cy, uint32_t c, lv_opa_t opa)
+{
+    lv_draw_triangle_dsc_t d;
+    lv_draw_triangle_dsc_init(&d);
+    d.color = lv_color_hex(c);
+    d.opa = opa;
+    d.p[0].x = ax; d.p[0].y = ay;
+    d.p[1].x = bx; d.p[1].y = by;
+    d.p[2].x = cx; d.p[2].y = cy;
+    lv_draw_triangle(l, &d);
+}
+
+static void line(lv_layer_t *l, int x1, int y1, int x2, int y2, int w, uint32_t c, lv_opa_t opa)
+{
+    lv_draw_line_dsc_t d;
+    lv_draw_line_dsc_init(&d);
+    d.color = lv_color_hex(c);
+    d.opa = opa;
+    d.width = w;
+    d.p1.x = x1; d.p1.y = y1;
+    d.p2.x = x2; d.p2.y = y2;
+    lv_draw_line(l, &d);
+}
+
+// The lighting curve's knots across a cylinder: four strips between them.
+static const float KNOT[5] = { -1.0f, -0.38f, 0.15f, 0.7f, 1.0f };
+
+// One row band of a lit cylinder of half-width r about cx, from y1 to y2.
+static void shade_rows(lv_layer_t *l, int cx, int y1, int y2, float r, rgb_t base)
+{
+    if (r < 0.5f) { fill_rect(l, cx, y1, cx, y2, lit(base, -0.3f), LV_OPA_COVER, 0); return; }
+    for (int k = 0; k < 4; k++) {
+        int xa = cx + (int)lroundf(KNOT[k] * r), xb = cx + (int)lroundf(KNOT[k + 1] * r) - (k < 3 ? 1 : 0);
+        grad_rect(l, xa, y1, xb, y2, lit(base, KNOT[k]), lit(base, KNOT[k + 1]));
+    }
+}
+
+// A body of revolution whose half-width goes from rt (at y1) to rb (at y2) linearly.
+static void shade_cone(lv_layer_t *l, int cx, int y1, int y2, float rt, float rb, rgb_t base)
+{
+    if (y2 < y1) return;
+    if (fabsf(rt - rb) < 0.5f) { shade_rows(l, cx, y1, y2, rt, base); return; }
+    for (int y = y1; y <= y2; y++) {
+        float t = y2 > y1 ? (float)(y - y1) / (float)(y2 - y1) : 0;
+        shade_rows(l, cx, y, y, rt + (rb - rt) * t, base);
+    }
+}
+
+// The laser module, front view, after the Makera 5 W module: a black body under a
+// yellow warning label, the black nozzle below and the air fitting on its right.
+static void draw_laser(lv_layer_t *l, const lv_area_t *box)
+{
+    const int W = lv_area_get_width(box), H = lv_area_get_height(box);
+    int nozzle_h = H / 7;
+    int bw = LV_MIN(W * 92 / 100, (int)((H - nozzle_h) * 0.78f)), bh = (int)(bw / 0.78f);
+    int x0 = box->x1 + (W - bw) / 2, y0 = box->y1 + (H - bh - nozzle_h) / 2;
+    const int cx = x0 + bw / 2;
+    bool detail = bh >= 60;
+
+    // Nozzle and fitting first, the body over their tops.
+    int nt = y0 + bh - 2, nb = nt + nozzle_h;
+    shade_cone(l, cx, nt, nb, bw * 0.16f, bw * 0.10f, M_BLACK);
+    if (detail) {
+        int fy = nt + nozzle_h / 4, fh = LV_MAX(nozzle_h / 3, 3);
+        int fx = cx + (int)(bw * 0.16f) + 2;
+        grad_rect(l, fx, fy, fx + bw / 10, fy + fh, 0xE6E8EC, 0x8A8E96);        // hex nut
+        grad_rect(l, fx + bw / 10 + 1, fy + fh / 4, fx + bw / 10 + bw / 8, fy + fh - fh / 4, 0xD8DADF, 0x7E828A);
+        fill_rect(l, cx - 1, nb - 1, cx + 1, nb + 1, 0x3B6CFF, LV_OPA_COVER, LV_RADIUS_CIRCLE);
+    }
+    // Body.
+    lv_draw_rect_dsc_t d;
+    lv_draw_rect_dsc_init(&d);
+    d.radius = LV_MAX(bw * 6 / 100, 2);
+    d.bg_opa = LV_OPA_COVER;
+    d.bg_grad.dir = LV_GRAD_DIR_VER;
+    d.bg_grad.stops_count = 2;
+    d.bg_grad.stops[0].color = lv_color_hex(0x2E2E31); d.bg_grad.stops[0].opa = LV_OPA_COVER; d.bg_grad.stops[0].frac = 0;
+    d.bg_grad.stops[1].color = lv_color_hex(0x121214); d.bg_grad.stops[1].opa = LV_OPA_COVER; d.bg_grad.stops[1].frac = 255;
+    lv_area_t body = { x0, y0, x0 + bw - 1, y0 + bh - 1 };
+    // A dark rim and a light hairline outside it, so the module reads on any card,
+    // the amber "laser in use" one included.
+    if (detail) {
+        lv_draw_rect_dsc_t o;
+        lv_draw_rect_dsc_init(&o);
+        o.radius = d.radius + 2;
+        o.bg_opa = LV_OPA_TRANSP;
+        o.border_color = lv_color_hex(0xF4F4F2);
+        o.border_opa = LV_OPA_60;
+        o.border_width = 1;
+        lv_area_t ring = { x0 - 2, y0 - 2, x0 + bw + 1, y0 + bh + 1 };
+        lv_draw_rect(l, &o, &ring);
+    }
+    lv_draw_rect(l, &d, &body);
+    // The yellow label.
+    int m = LV_MAX(bw * 10 / 100, 2);
+    int lx1 = x0 + m, lx2 = x0 + bw - 1 - m, ly1 = y0 + m, ly2 = y0 + bh - 1 - m;
+    const uint32_t Y = 0xF3E31C, INK = 0x3A3A36, RED = 0xD93A3A;
+    fill_rect(l, lx1, ly1, lx2, ly2, Y, LV_OPA_COVER, 1);
+    if (!detail) return;
+    const int lw = lx2 - lx1, lh = ly2 - ly1;
+    #define LY(f) (ly1 + (int)(lh * (f)))
+    #define BAR(f, wf, hf) fill_rect(l, cx - (int)(lw * (wf)) / 2, LY(f), cx + (int)(lw * (wf)) / 2, LY(f) + LV_MAX((int)(lh * (hf)), 1), INK, LV_OPA_COVER, 1)
+    BAR(0.04f, 0.62f, 0.035f);           // WAVELENGTH
+    BAR(0.10f, 0.66f, 0.035f);           // PEAK POWER
+    BAR(0.16f, 0.58f, 0.018f);           // the standards, small
+    BAR(0.20f, 0.52f, 0.018f);
+    // Four panels: laser triangle, DANGER class 4, two prohibitions.
+    int py1 = LY(0.25f), py2 = LY(0.42f), pw = lw / 4;
+    line(l, lx1, py1, lx2, py1, 1, INK, LV_OPA_70);
+    line(l, lx1, py2, lx2, py2, 1, INK, LV_OPA_70);
+    for (int i = 0; i < 4; i++) {
+        int px1 = lx1 + i * pw + 1, px2 = lx1 + (i + 1) * pw - 1, pcx = (px1 + px2) / 2, pcy = (py1 + py2) / 2;
+        int ph = py2 - py1, rr = LV_MIN(px2 - px1, ph) * 38 / 100;
+        fill_rect(l, px1, py1 + 1, px2, py2 - 1, 0xF4F4F2, LV_OPA_COVER, 0);
+        if (i == 0) {
+            fill_tri(l, pcx, pcy - rr, pcx - rr, pcy + rr * 8 / 10, pcx + rr, pcy + rr * 8 / 10, INK, LV_OPA_COVER);
+            int ir = rr * 7 / 10;
+            fill_tri(l, pcx, pcy - ir + 1, pcx - ir, pcy + ir * 8 / 10, pcx + ir, pcy + ir * 8 / 10, Y, LV_OPA_COVER);
+            fill_rect(l, pcx - 1, pcy, pcx + 1, pcy + 2, INK, LV_OPA_COVER, LV_RADIUS_CIRCLE);
+        } else if (i == 1) {
+            fill_rect(l, px1, py1 + 1, px2, py1 + ph / 4, RED, LV_OPA_COVER, 0);
+            fill_rect(l, pcx - pw / 4, py1 + ph * 45 / 100, pcx + pw / 4, py1 + ph * 55 / 100, INK, LV_OPA_COVER, 0);
+            fill_rect(l, pcx - 1, py1 + ph * 65 / 100, pcx + 1, py1 + ph * 85 / 100, INK, LV_OPA_COVER, 0);
+        } else {
+            fill_rect(l, pcx - rr, pcy - rr, pcx + rr, pcy + rr, RED, LV_OPA_COVER, LV_RADIUS_CIRCLE);
+            int ir = rr - LV_MAX(rr / 4, 1);
+            fill_rect(l, pcx - ir, pcy - ir, pcx + ir, pcy + ir, 0xF4F4F2, LV_OPA_COVER, LV_RADIUS_CIRCLE);
+            fill_rect(l, pcx - ir / 2, pcy - 1, pcx + ir / 2, pcy + 1, INK, LV_OPA_80, 0);
+            line(l, pcx - ir * 7 / 10, pcy - ir * 7 / 10, pcx + ir * 7 / 10, pcy + ir * 7 / 10, LV_MAX(rr / 4, 1), RED, LV_OPA_COVER);
+        }
+    }
+    BAR(0.49f, 0.84f, 0.028f);           // AVOID EYE OR SKIN EXPOSURE
+    BAR(0.55f, 0.84f, 0.028f);
+    line(l, lx1, LY(0.62f), lx2, LY(0.62f), 1, INK, LV_OPA_70);
+    BAR(0.67f, 0.74f, 0.038f);           // AVOID EXPOSURE - LASER
+    BAR(0.74f, 0.66f, 0.038f);           // RADIATION IS EMITTED
+    fill_rect(l, lx1 + lw / 10, LY(0.81f), cx - lw / 12, LY(0.81f) + LV_MAX((int)(lh * 0.038f), 1), INK, LV_OPA_COVER, 1);
+    fill_rect(l, cx + lw / 12, LY(0.81f), lx2 - lw / 10, LY(0.81f) + LV_MAX((int)(lh * 0.038f), 1), INK, LV_OPA_COVER, 1);
+    int ay = LY(0.86f), ah = LV_MAX(lh / 12, 4);                              // the arrow to the aperture
+    fill_rect(l, cx - 1, ay, cx + 1, ay + ah / 2, INK, LV_OPA_COVER, 0);
+    fill_tri(l, cx - ah / 3, ay + ah / 2, cx + ah / 3, ay + ah / 2, cx, ay + ah, INK, LV_OPA_COVER);
+    #undef BAR
+    #undef LY
+}
+
+// The probes, after Spinnvill's library models: a stack of round parts, top down.
+typedef struct { float h, d_top, d_bot; rgb_t c; } rev_t;
+
+static const rgb_t P_RUBY = { 190, 24, 60 };
+
+static void draw_probe(lv_layer_t *l, const lv_area_t *box, uint8_t style)
+{
+    // Wired probe, after the real one: the steel shank pin through a flange into a glossy
+    // black clamp block (a slot window on its face, a hump with two screws where the coiled
+    // cable leaves), then the long steel nose, its chamfer and the gold spring pin.
+    static const rev_t wired[] = {
+        { 10.0f, 3.175f, 3.175f, { 186, 190, 198 } },   // shank pin
+        { 1.0f,  4.6f,   4.6f,   { 170, 176, 186 } },   // flange ring
+        { 13.0f, 10.0f,  10.0f,  { 30, 31, 35 } },      // clamp block
+        { 17.0f, 6.0f,   6.0f,   { 176, 180, 188 } },   // nose
+        { 1.5f,  6.0f,   3.4f,   { 176, 180, 188 } },
+        { 0.6f,  2.0f,   2.0f,   { 214, 168, 70 } },    // gold pin's collar
+        { 2.4f,  1.4f,   1.4f,   { 214, 168, 70 } },    // gold spring pin
+    };
+    static const rev_t touch[] = {
+        { 8.5f,  3.175f, 3.175f, { 160, 166, 176 } },   // shank
+        { 2.0f,  2.5f,   2.5f,   { 160, 166, 176 } },
+        { 0.4f,  10.4f,  10.4f,  { 160, 166, 176 } },
+        { 0.6f,  16.5f,  17.7f,  { 186, 190, 198 } },   // body, chamfered both ends
+        { 20.0f, 17.7f,  17.7f,  { 186, 190, 198 } },
+        { 0.9f,  17.7f,  15.9f,  { 186, 190, 198 } },
+        { 1.8f,  4.6f,   4.6f,   { 160, 166, 176 } },   // stylus mount
+        { 3.0f,  3.0f,   3.0f,   { 160, 166, 176 } },
+        { 2.0f,  3.0f,   1.0f,   { 160, 166, 176 } },
+        { 5.4f,  1.0f,   1.0f,   { 160, 166, 176 } },   // stylus, the ball below it
+    };
+    // The rod: a plain 1/8" pin through a black molded T-block whose cable leaves its side.
+    static const rev_t rod[] = {
+        { 0.4f,  2.6f,   3.175f, { 186, 190, 198 } },   // chamfer
+        { 42.2f, 3.175f, 3.175f, { 186, 190, 198 } },   // the pin, the block drawn over it
+        { 0.4f,  3.175f, 2.6f,   { 186, 190, 198 } },
+    };
+    const rev_t *parts = style == PM_PROBE_WIRED ? wired : style == PM_PROBE_ROD ? rod : touch;
+    int n = style == PM_PROBE_WIRED ? 7 : style == PM_PROBE_ROD ? 3 : 10;
+    float len = 0, wide = 0;
+    for (int i = 0; i < n; i++) { len += parts[i].h; wide = LV_MAX(wide, LV_MAX(parts[i].d_top, parts[i].d_bot)); }
+    float tail = style == PM_PROBE_3D ? 2.0f : 0.0f;                                    // the ruby ball
+    if (style == PM_PROBE_ROD) wide = 8.0f;                                             // the T-block
+    float room_w = style == PM_PROBE_3D ? wide : wide * 1.7f;                           // the cables go off to the right
+    const int W = lv_area_get_width(box), H = lv_area_get_height(box);
+    float k = LV_MIN(W * 0.94f / room_w, H / (len + tail));
+    int cx = box->x1 + (style == PM_PROBE_3D ? W / 2 : (int)(W / 2 - wide * k * 0.3f));
+    float y = box->y1 + (H - (len + tail) * k) * 0.5f;
+    float ybody = 0, body_h = 0;
+    for (int i = 0; i < n; i++) {
+        const rev_t *r = &parts[i];
+        int y1 = (int)y, y2 = (int)(y + r->h * k);
+        shade_cone(l, cx, y1, LV_MAX(y2 - 1, y1), LV_MAX(r->d_top * k * 0.5f, 0.6f), LV_MAX(r->d_bot * k * 0.5f, 0.6f), r->c);
+        if ((r->h >= 13.0f && r->d_top >= 9.0f) && !body_h) { ybody = y; body_h = r->h * k; }
+        y += r->h * k;
+    }
+    float bw = 0;
+    for (int i = 0; i < n; i++) bw = LV_MAX(bw, parts[i].d_top);
+    if (style == PM_PROBE_3D) {
+        // After the probe itself: the green LED ring a little below the middle, the USB-C
+        // port in the upper half, a set screw by the top edge, the ruby ball on the stylus.
+        float br = 17.7f * k * 0.5f;
+        int gy = (int)(ybody + body_h * 0.47f), gh = LV_MAX((int)(0.8f * k), 2);
+        shade_rows(l, cx, gy, gy + gh, br - LV_MAX(0.3f * k, 1.0f), (rgb_t){ 90, 200, 110 });   // the LED ring, green
+        int pw = (int)(8.6f * k * 0.5f), ph = LV_MAX((int)(3.0f * k * 0.5f), 2), py = (int)(ybody + body_h * 0.22f);
+        fill_rect(l, cx - pw, py - ph, cx + pw, py + ph, 0x16171A, LV_OPA_COVER, ph);
+        if (ph >= 3) fill_rect(l, cx - pw * 6 / 10, py - 1, cx + pw * 6 / 10, py + 1, 0x9A9EA6, LV_OPA_COVER, 1);
+        int sr = LV_MAX((int)(0.9f * k), 1), sy = (int)(ybody + body_h * 0.07f) + sr;
+        fill_rect(l, cx + (int)(br * 0.55f) - sr, sy - sr, cx + (int)(br * 0.55f) + sr, sy + sr, 0x141416, LV_OPA_COVER, LV_RADIUS_CIRCLE);
+        float rr = LV_MAX(1.0f * k, 1.5f);
+        int by = (int)(y + rr) - 1;
+        for (int yy = (int)(by - rr); yy <= (int)(by + rr); yy++) {
+            float dy = (float)(yy - by);
+            shade_rows(l, cx, yy, yy, sqrtf(LV_MAX(0.0f, rr * rr - dy * dy)), P_RUBY);
+        }
+        fill_rect(l, cx - (int)(rr * 0.5f), by - (int)(rr * 0.55f), cx - (int)(rr * 0.5f) + LV_MAX((int)(rr * 0.35f), 1),
+                  by - (int)(rr * 0.55f) + LV_MAX((int)(rr * 0.35f), 1), 0xFFE6EC, LV_OPA_80, LV_RADIUS_CIRCLE);
+    } else if (style == PM_PROBE_ROD) {
+        // The T-block over the pin, 12 to 26 mm down, its stem and cable off the right side.
+        int top = (int)(box->y1 + (H - (len + tail) * k) * 0.5f);
+        int by1 = top + (int)(12.0f * k), by2 = top + (int)(26.0f * k);
+        float hw = 3.5f * k;
+        shade_rows(l, cx, by1, by2, hw, (rgb_t){ 40, 42, 46 });
+        int sy1 = by1 + (int)(4.5f * k), sy2 = by1 + (int)(9.5f * k), sx = cx + (int)hw;
+        fill_rect(l, sx - 1, sy1, sx + (int)(3.0f * k), sy2, 0x2C2E32, LV_OPA_COVER, LV_MAX((int)(0.8f * k), 1));
+        int cw = LV_MAX((int)(3.0f * k), 2), cyy = (sy1 + sy2) / 2;
+        int ex = sx + (int)(3.0f * k), mx = LV_MIN(ex + (int)(4.0f * k), box->x2 - cw);
+        line(l, ex, cyy, mx, cyy - (int)(2.0f * k), cw, 0x121214, LV_OPA_COVER);
+        line(l, mx, cyy - (int)(2.0f * k), box->x2 - cw / 2, box->y1 + 2, cw, 0x121214, LV_OPA_COVER);
+        if (k > 2.0f) line(l, mx - 1, cyy - (int)(2.0f * k) - cw / 3, box->x2 - cw / 2 - cw / 3, box->y1 + 2, 1, 0x5A5C62, LV_OPA_70);
+    } else {
+        // The block's hump on the right: out 4 mm over its top 7 mm, a slanted underside.
+        float br = 5.0f * k;
+        int bx = cx + (int)br, by = (int)ybody, ho = (int)(4.0f * k);
+        // A light hairline round the black block and hump, so they read on a dark screen.
+        {
+            lv_draw_rect_dsc_t o;
+            lv_draw_rect_dsc_init(&o);
+            o.bg_opa = LV_OPA_TRANSP;
+            o.border_color = lv_color_hex(0xC8CCD4);
+            o.border_opa = LV_OPA_50;
+            o.border_width = 1;
+            o.radius = 1;
+            lv_area_t ba = { cx - (int)br - 1, by - 1, bx + 1, by + (int)body_h };
+            lv_draw_rect(l, &o, &ba);
+            lv_area_t ha = { bx - 1, by - 1, bx + ho + 1, by + (int)(5.0f * k) + 1 };
+            lv_draw_rect(l, &o, &ha);
+            line(l, bx + ho, by + (int)(5.0f * k) + 1, bx, by + (int)(9.0f * k) + 1, 1, 0xC8CCD4, LV_OPA_50);
+        }
+        fill_rect(l, bx - 1, by, bx + ho, by + (int)(5.0f * k), 0x1E1F23, LV_OPA_COVER, LV_MAX((int)(0.6f * k), 1));
+        fill_tri(l, bx - 1, by + (int)(5.0f * k), bx + ho, by + (int)(5.0f * k), bx - 1, by + (int)(9.0f * k), 0x1E1F23, LV_OPA_COVER);
+        line(l, bx, by + 1, bx + ho - 1, by + 1, 1, 0x6A6C72, LV_OPA_60);                              // its glossy top edge
+        int sr = LV_MAX((int)(0.6f * k), 1);
+        for (int i = 0; i < 2; i++) {                                                                // two screws
+            int sx = bx + ho / 2, sy = by + (int)((1.6f + i * 2.4f) * k);
+            fill_rect(l, sx - sr, sy - sr, sx + sr, sy + sr, 0x5A5D64, LV_OPA_COVER, LV_RADIUS_CIRCLE);
+        }
+        // The slot window on the block's face, the steel inside showing.
+        int ww = LV_MAX((int)(1.2f * k), 1), wy1 = by + (int)(3.0f * k), wy2 = by + (int)(9.5f * k);
+        fill_rect(l, cx - ww, wy1, cx + ww, wy2, 0x9EA2AA, LV_OPA_COVER, ww);
+        if (k > 2.0f) fill_rect(l, cx - ww, wy1, cx - ww / 3, wy2, 0x5C6068, LV_OPA_80, ww);
+        // The coiled cable, out of the hump's side and up and away.
+        int x0 = bx + ho, y0 = by + (int)(2.5f * k), x1 = box->x2 - 2, y1 = box->y1 + 2;
+        int w = LV_MAX((int)(2.2f * k), 2);
+        line(l, x0, y0, x1, y1, w, 0x0E0E10, LV_OPA_COVER);
+        float dx = (float)(x1 - x0), dy = (float)(y1 - y0), L = LV_MAX(sqrtf(dx * dx + dy * dy), 1.0f);
+        float step = LV_MAX(1.6f * k, 3.0f), ux = dx / L, uy = dy / L, half = LV_MAX(1.8f * k, 2.0f);
+        for (float t = step * 0.5f; t < L; t += step) {
+            int px = x0 + (int)(ux * t), py = y0 + (int)(uy * t);
+            line(l, px - (int)(uy * half) - (int)(ux * half * 0.5f), py + (int)(ux * half) - (int)(uy * half * 0.5f),
+                    px + (int)(uy * half) + (int)(ux * half * 0.5f), py - (int)(ux * half) + (int)(uy * half * 0.5f),
+                    LV_MAX(w / 2, 1), 0x24262A, LV_OPA_COVER);
+            if (k > 2.0f)
+                line(l, px - (int)(uy * half * 0.6f), py + (int)(ux * half * 0.6f), px, py, 1, 0x6A6D74, LV_OPA_70);
+        }
+    }
+    (void)bw;
+}
+
+static void bit_art_draw(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_current_target(e);
+    const bit_art_t *a = lv_obj_get_user_data(o);
+    if (!a || !a->have) return;
+    lv_layer_t *l = lv_event_get_layer(e);
+    lv_area_t box;
+    lv_obj_get_content_coords(o, &box);
+    const pm_bit_geom_t *g = &a->g;
+    if (g->shape == PM_SHAPE_LASER) { draw_laser(l, &box); return; }
+    if (g->shape == PM_SHAPE_PROBE) { draw_probe(l, &box, g->probe); return; }
+    const int W = lv_area_get_width(&box), H = lv_area_get_height(&box);
+
+    float dia = g->diameter_mm;
+    float shank = g->shank_mm > 0 ? g->shank_mm : 3.175f;
+    if (g->shape == PM_SHAPE_VBIT && dia > shank) shank = dia;
+    float tip_deg = g->tip_deg > 0 && g->tip_deg < 170 ? g->tip_deg
+                  : g->shape == PM_SHAPE_DRILL ? 118.0f : 60.0f;
+    float half_tan = tanf(tip_deg * 0.5f * (float)M_PI / 180.0f);
+    // Lengths along the bit, in millimeters.
+    float taper = 0, flute = 0, point = 0, top_w = shank, cut_w = dia;
+    if (g->shape == PM_SHAPE_VBIT) {
+        float tip = g->tip_mm > 0 ? g->tip_mm : dia < shank ? dia : 0;
+        float wide = dia > tip * 1.5f && dia < shank ? shank : LV_MAX(dia, shank);
+        point = (wide - tip) * 0.5f / half_tan;
+        top_w = wide;
+        cut_w = tip;
+    } else {
+        if (dia < shank - 0.2f) taper = (shank - dia) * 0.5f / tanf(20.0f * (float)M_PI / 180.0f);
+        flute = g->flute_mm > 0 ? g->flute_mm : LV_MAX(dia * 3.0f, 2.0f);
+        if (g->shape == PM_SHAPE_DRILL) point = dia * 0.5f / half_tan;
+        if (g->shape == PM_SHAPE_BALL) flute = LV_MAX(flute, dia * 0.5f);
+    }
+    float body = taper + flute + point;
+    float stub = LV_MIN(LV_MAX(body * 0.8f, 6.0f), 14.0f);
+    float len = stub + body;
+    float scale = LV_MIN(W * 0.92f / LV_MAX(shank, LV_MAX(dia, top_w)), H / len);
+    const int cx = box.x1 + W / 2;
+    int y = box.y1 + (int)((H - len * scale) * 0.5f);
+    const rgb_t cut = coat_rgb(g->coating);
+
+    // Shank, its top edge chamfered.
+    float sr = LV_MAX(shank * scale * 0.5f, 2.0f);
+    int ch = LV_MAX((int)(sr * 0.25f), 1);
+    int y2 = y + (int)(stub * scale);
+    shade_cone(l, cx, y, y + ch, sr - ch, sr, M_SHANK);
+    shade_rows(l, cx, y + ch + 1, y2, sr, M_SHANK);
+    y = y2 + 1;
+    float cr = LV_MAX(dia * scale * 0.5f, 1.0f);
+    if (taper > 0) {
+        y2 = y + (int)(taper * scale);
+        shade_cone(l, cx, y, y2, sr, cr, cut);
+        y = y2 + 1;
+    }
+    if (g->shape == PM_SHAPE_VBIT) {
+        float tr = LV_MAX(top_w * scale * 0.5f, 2.0f), br = LV_MAX(cut_w * scale * 0.5f, 0.5f);
+        y2 = y + (int)(point * scale);
+        shade_cone(l, cx, y, y2, tr, br, cut);
+        // The flute face: one flat ground into the cone, in shadow.
+        fill_tri(l, cx, y, cx + (int)tr, y, cx + (int)br, y2, rgb_hex(scale_rgb(cut, 0.35f)), LV_OPA_60);
+        line(l, cx, y, cx + (int)br, y2, 1, lit(cut, -0.4f), LV_OPA_80);
+        return;
+    }
+    // The cutting body.
+    int fy1 = y, fy2 = y + (int)(flute * scale);
+    int ball = g->shape == PM_SHAPE_BALL ? (int)cr : 0;
+    shade_rows(l, cx, fy1, fy2 - ball, cr, cut);
+    for (int yy = fy2 - ball + 1; ball && yy <= fy2; yy++) {
+        float dy = (float)(yy - (fy2 - ball));
+        shade_rows(l, cx, yy, yy, sqrtf(LV_MAX(0.0f, cr * cr - dy * dy)), cut);
+    }
+    int cw = (int)(cr * 2);
+    int end = fy2 - ball;
+    uint32_t groove = rgb_hex(scale_rgb(cut, 0.28f));
+    if (g->corn && cw >= 5) {
+        // Knurled: diamonds both ways.
+        int step = LV_MAX(cw / 3, 3);
+        for (int sy = fy1 - cw; sy < end; sy += step) {
+            int ya = LV_MAX(sy, fy1), yb = LV_MIN(sy + cw, end);
+            if (yb <= ya) continue;
+            line(l, cx - (int)cr + (ya - sy), ya, cx - (int)cr + (yb - sy), yb, 1, groove, LV_OPA_80);
+            line(l, cx + (int)cr - (ya - sy), ya, cx + (int)cr - (yb - sy), yb, 1, groove, LV_OPA_80);
+        }
+    } else if (cw >= 5) {
+        // Helical flutes, traced row by row: at height y a flute's groove sits at angle
+        // phi = 2*pi*(y - top)/pitch (+ 2*pi*k/flutes); where it faces us (cos > 0) it
+        // shows at x = r*sin(phi). Each groove is shaded as the body is, darker, with a
+        // bright cutting edge on its leading side. A 45 degree helix: pitch = pi*D.
+        int nf = g->flutes ? g->flutes : 2;
+        float pitch = (float)M_PI * cr * 2.0f;
+        float gw = nf == 1 ? 0.8f * (float)M_PI : (2.0f * (float)M_PI / nf) * 0.42f;   // groove, radians
+        rgb_t dark = scale_rgb(cut, 0.45f);
+        for (int yy = fy1; yy <= end; yy++) {
+            float phi0 = 2.0f * (float)M_PI * (float)(yy - fy1) / pitch;
+            for (int k = 0; k < nf; k++) {
+                float c = phi0 + 2.0f * (float)M_PI * k / nf;
+                c = fmodf(c + (float)M_PI, 2.0f * (float)M_PI) - (float)M_PI;      // -pi..pi
+                float lo = LV_MAX(c - gw * 0.5f, -(float)M_PI * 0.5f), hi = LV_MIN(c + gw * 0.5f, (float)M_PI * 0.5f);
+                if (hi <= lo) continue;
+                float ua = sinf(lo), ub = sinf(hi);
+                int xa = cx + (int)lroundf(ua * cr), xb = cx + (int)lroundf(ub * cr);
+                if (xb > xa) grad_rect(l, xa, yy, xb, yy, lit(dark, ua), lit(dark, ub));
+                // The cutting edge: the groove's leading side, where it is still in view.
+                if (c + gw * 0.5f <= (float)M_PI * 0.5f) {
+                    int ex = cx + (int)lroundf(sinf(c + gw * 0.5f) * cr);
+                    fill_rect(l, ex, yy, LV_MIN(ex + 1, cx + (int)cr), yy, lit(scale_rgb(cut, 1.25f), ub), LV_OPA_COVER, 0);
+                }
+            }
+        }
+    }
+    if (g->shape == PM_SHAPE_DRILL) {
+        int py = fy2 + (int)(point * scale);
+        shade_cone(l, cx, fy2, py, cr, 0.5f, cut);
+        line(l, cx, fy2, cx, py, 1, rgb_hex(scale_rgb(cut, 0.4f)), LV_OPA_60);
+    } else if (g->shape == PM_SHAPE_FLAT) {
+        line(l, cx - (int)cr, fy2, cx + (int)cr, fy2, 1, rgb_hex(scale_rgb(cut, 0.3f)), LV_OPA_COVER);
+    }
+}
+
+static lv_obj_t *bit_art(lv_obj_t *parent, bit_art_t *a)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_remove_style_all(o);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_user_data(o, a);
+    lv_obj_add_event_cb(o, bit_art_draw, LV_EVENT_DRAW_MAIN, NULL);
+    return o;
+}
+
+// Shows tool `id`'s drawing in fg on a bg card; hides it when its geometry is unknown.
+// Returns whether it shows.
+static bool bit_art_set(lv_obj_t *o, bit_art_t *a, int id, uint32_t fg, uint32_t bg)
+{
+    pm_bit_geom_t g = {0};
+    bool have;
+    pm_tool_kind_t tk = pm_tool_kind(PM_CONSUMABLE_TOOL, id);
+    if (tk == PM_TOOL_LASER) { g.shape = PM_SHAPE_LASER; have = true; }
+    else if (tk == PM_TOOL_PROBE) { g.shape = PM_SHAPE_PROBE; g.probe = pm_probe(NULL, 0); have = g.probe != PM_PROBE_UNKNOWN; }
+    else have = pm_bit_geom(id, &g);
+    if (have != a->have || (have && (memcmp(&g, &a->g, sizeof(g)) || fg != a->fg || bg != a->bg))) {
+        a->have = have;
+        if (have) a->g = g;
+        a->fg = fg;
+        a->bg = bg;
+        lv_obj_invalidate(o);
+    }
+    lv_obj_set_flag(o, LV_OBJ_FLAG_HIDDEN, !have);
+    return have;
+}
+
+// ── Formatting ──────────────────────────────────────────────────────────────
+static const char *fmt_int(uint32_t v, char *buf, int len)   // 18820 -> "18,820"
+{
+    char raw[16];
+    int n = snprintf(raw, sizeof(raw), "%lu", (unsigned long)v), o = 0;
+    for (int i = 0; i < n && o < len - 1; i++) {
+        if (i && (n - i) % 3 == 0 && o < len - 2) buf[o++] = ',';
+        buf[o++] = raw[i];
+    }
+    buf[o] = 0;
+    return buf;
+}
+
+static const char *fmt_dur(uint32_t s, char *buf, int len)   // 6120 -> "1:42:00", 365 -> "6:05"
+{
+    if (s >= 3600) snprintf(buf, len, "%lu:%02lu:%02lu", (unsigned long)(s / 3600),
+                            (unsigned long)(s / 60 % 60), (unsigned long)(s % 60));
+    else snprintf(buf, len, "%lu:%02lu", (unsigned long)(s / 60), (unsigned long)(s % 60));
+    return buf;
+}
+
+static const char *job_name(const panel_model_t *m)
+{
+    static char title[64];
+    if (pm_job_title(m->job_path, title, sizeof(title))) return title;   // as the app calls it
+    if (!m->job_path[0]) return "Job started elsewhere";
+    const char *s = strrchr(m->job_path, '/');
+    return s ? s + 1 : m->job_path;
+}
+
+// ── State ───────────────────────────────────────────────────────────────────
+typedef enum { SCR_CONN = 0, SCR_IDLE, SCR_RUN, SCR_CHANGE, SCR_ALARM, SCR_N } scr_t;
+
+static const machine_adapter_t *s_adapter;
+static lv_obj_t *s_root;
+static lv_obj_t *s_scr[SCR_N];
+static scr_t     s_cur_scr = SCR_N;
+static uint32_t  s_seen_version = UINT32_MAX;
+
+// status bar
+static lv_obj_t *s_sb, *s_sb_dot, *s_sb_state, *s_sb_idbox, *s_sb_name, *s_sb_id, *s_sb_right;
+static lv_obj_t *s_sb_demo, *s_sb_app_i, *s_sb_app, *s_sb_link_i, *s_sb_link;
+static lv_obj_t *s_sb_armed, *s_sb_gp_i, *s_sb_gp;   // the Bluetooth gamepad
+
+// boot splash
+static lv_obj_t *s_sp;
+static uint32_t  s_sp_t0;
+
+// firmware update / restart overlay
+static lv_obj_t *s_ov, *s_ov_logo, *s_ov_icon, *s_ov_head, *s_ov_sub, *s_ov_bar;
+
+// settings (long-press the status bar)
+static lv_obj_t *s_set, *s_set_info, *s_set_ssid, *s_set_pass, *s_set_msg, *s_set_kb, *s_set_pair;
+
+// connection screen
+static lv_obj_t *s_cn_icon, *s_cn_head, *s_cn_sub, *s_cn_net;
+
+// idle screen
+static lv_obj_t *s_id_icon, *s_id_head, *s_id_sub, *s_id_tool_dot, *s_id_tool, *s_id_tool_desc, *s_id_conn;
+static lv_obj_t *s_id_tool_card, *s_id_tool_cap, *s_id_tool_zap;
+static lv_obj_t *s_id_pos_cap, *s_id_pos[3];
+
+// running screen
+static lv_obj_t *s_rn_card, *s_rn_cap, *s_rn_bit, *s_rn_desc, *s_rn_zap, *s_rn_next_card, *s_rn_quiet;
+static lv_obj_t *s_rn_art, *s_id_art;          // the bit, drawn (bit_art)
+static bit_art_t s_rn_art_d, s_id_art_d;
+#define ART_RN_W 64                            // the drawing's column in the run card
+#define ART_ID_W 56                            // and in the idle tool card
+static lv_obj_t *s_rn_row_cap[3];
+static lv_obj_t *s_rn_strip_cap[5];
+static lv_obj_t *s_rn_next_cap, *s_rn_next_dot, *s_rn_next, *s_rn_next_at, *s_rn_next_msg;
+static lv_obj_t *s_rn_job, *s_rn_pct, *s_rn_bar;
+static lv_obj_t *s_rn_row_val[3];
+static lv_obj_t *s_rn_strip_val[5];
+static lv_obj_t *s_rn_hold;
+
+// tool change screen
+static lv_obj_t *s_ch_cap, *s_ch_load, *s_ch_out, *s_ch_out_lbl, *s_ch_bit, *s_ch_desc, *s_ch_rule, *s_ch_do, *s_ch_after;
+static lv_obj_t *s_ch_zap, *s_ch_art, *s_rn_next_art;
+static bit_art_t s_ch_art_d, s_rn_next_art_d;
+#define ART_CH_W 100                           // the bit to load, on the change screen
+#define ART_NX_W 30                            // the next bit, in the NEXT card
+
+// alarm screen
+static lv_obj_t *s_al_text, *s_al_code, *s_al_strip_val[4];
+
+// ── Builders ────────────────────────────────────────────────────────────────
+static lv_obj_t *page(void)
+{
+    lv_obj_t *p = box(s_root, 0, 0, W_SCR, H_SCR);
+    lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
+    return p;
+}
+
+// A row of caption-over-value cells on one card (position strips).
+static void strip(lv_obj_t *parent, int x, int y, int w, int h, int n, const char *const *caps, lv_obj_t **vals,
+                  lv_obj_t **cap_out)
+{
+    lv_obj_t *c = card(parent, x, y, w, h);
+    int cw = w / n;
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *cell = box(c, i * cw, 0, cw, h);
+        lv_obj_t *cap = lbl(cell, T_CAPTION, C_MUTED, caps[i]);
+        lv_obj_set_pos(cap, 18, 10);
+        if (cap_out) cap_out[i] = cap;
+        vals[i] = lbl(cell, T_TITLE, C_TEXT, "-");
+        lv_obj_set_pos(vals[i], 18, 34);
+    }
+}
+
+static void open_settings(lv_event_t *e);
+
+static void build_status_bar(void)
+{
+    s_sb = box(s_root, 0, 0, W_SCR, BAR_H);
+    // Long-press anywhere on the bar opens the panel's settings: deliberate, and
+    // nowhere near the Hold button.
+    lv_obj_add_flag(s_sb, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_sb, open_settings, LV_EVENT_LONG_PRESSED, NULL);
+    s_sb_dot = dot(s_sb, 16);
+    lv_obj_set_style_border_width(s_sb_dot, 0, 0);
+    lv_obj_align(s_sb_dot, LV_ALIGN_LEFT_MID, PAD, 0);
+    s_sb_state = lbl(s_sb, T_TITLE, C_TEXT, "");
+    lv_obj_set_style_text_font(s_sb_state, T_BODY, 0);
+    lv_obj_align(s_sb_state, LV_ALIGN_LEFT_MID, PAD + 26, 0);
+    // Identity, two lines: "Panel for Makera_Z1P_000123" /
+    // "Wi-Fi 192.168.2.22  ·  this panel 192.168.1.52".
+    s_sb_idbox = box(s_sb, 0, 0, 300, BAR_H);
+    s_sb_name = lbl(s_sb_idbox, T_CAPTION, C_TEXT, "");
+    s_sb_id = lbl(s_sb_idbox, T_CAPTION, C_SUBTLE, "");
+    one_line(s_sb_name, 300);
+    one_line(s_sb_id, 300);
+    lv_obj_set_pos(s_sb_name, 0, 3);
+    lv_obj_set_pos(s_sb_id, 0, 26);
+
+    s_sb_right = box(s_sb, 0, 0, LV_SIZE_CONTENT, BAR_H);
+    lv_obj_set_flex_flow(s_sb_right, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_sb_right, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(s_sb_right, 8, 0);
+    lv_obj_align(s_sb_right, LV_ALIGN_RIGHT_MID, -PAD, 0);
+
+    s_sb_demo = lbl(s_sb_right, T_SMALL, 0x000000, "DEMO");
+    lv_obj_set_style_bg_color(s_sb_demo, lv_color_hex(C_WARN), 0);
+    lv_obj_set_style_bg_opa(s_sb_demo, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_sb_demo, 6, 0);
+    lv_obj_set_style_pad_hor(s_sb_demo, 8, 0);
+    lv_obj_set_style_pad_ver(s_sb_demo, 2, 0);
+    lv_obj_set_style_margin_right(s_sb_demo, 10, 0);
+#if !CONFIG_FILLA_PANEL_UI_DEMO
+    lv_obj_add_flag(s_sb_demo, LV_OBJ_FLAG_HIDDEN);
+#endif
+    // The gamepad: ARMED (Spinnvill's last ack), the pad icon, then battery or pairing.
+    s_sb_armed = lbl(s_sb_right, T_SMALL, 0x000000, "ARMED");
+    lv_obj_set_style_bg_color(s_sb_armed, lv_color_hex(C_WARN), 0);
+    lv_obj_set_style_bg_opa(s_sb_armed, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_sb_armed, 6, 0);
+    lv_obj_set_style_pad_hor(s_sb_armed, 8, 0);
+    lv_obj_set_style_pad_ver(s_sb_armed, 2, 0);
+    lv_obj_add_flag(s_sb_armed, LV_OBJ_FLAG_HIDDEN);
+    s_sb_gp_i = icon(s_sb_right, &fp_icon_gamepad_26, C_SUBTLE);
+    s_sb_gp   = lbl(s_sb_right, T_SMALL, C_SUBTLE, "");
+    lv_obj_set_style_margin_right(s_sb_gp, 14, 0);
+    lv_obj_add_flag(s_sb_gp_i, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_sb_gp, LV_OBJ_FLAG_HIDDEN);
+
+    s_sb_app_i  = lbl(s_sb_right, I_SMALL, C_SUBTLE, G_SCREEN);
+    s_sb_app    = lbl(s_sb_right, T_SMALL, C_SUBTLE, "");
+    lv_obj_set_style_margin_right(s_sb_app, 14, 0);
+    s_sb_link_i = lbl(s_sb_right, I_SMALL, C_SUBTLE, G_PLUG);
+    s_sb_link   = lbl(s_sb_right, T_SMALL, C_SUBTLE, "");
+}
+
+static void build_conn(void)
+{
+    lv_obj_t *p = s_scr[SCR_CONN] = page();
+    s_cn_icon = lbl(p, I_BIG, C_MUTED, G_PLUG);
+    lv_obj_align(s_cn_icon, LV_ALIGN_TOP_MID, 0, 74);
+    s_cn_head = lbl(p, T_HEAD, C_TEXT, "");
+    lv_obj_set_width(s_cn_head, W_SCR - 2 * PAD);
+    lv_obj_set_style_text_align(s_cn_head, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_cn_head, LV_ALIGN_TOP_MID, 0, 206);
+    s_cn_sub = lbl(p, T_BODY, C_SUBTLE, "");
+    lv_obj_set_width(s_cn_sub, W_SCR - 2 * PAD);
+    lv_obj_set_style_text_align(s_cn_sub, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_cn_sub, LV_ALIGN_TOP_MID, 0, 284);
+    s_cn_net = lbl(p, T_BODY, C_MUTED, "");
+    lv_obj_set_width(s_cn_net, W_SCR - 2 * PAD);
+    lv_obj_set_style_text_align(s_cn_net, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_cn_net, LV_ALIGN_BOTTOM_MID, 0, -28);
+}
+
+static void build_idle(void)
+{
+    lv_obj_t *p = s_scr[SCR_IDLE] = page();
+    const int lw = 456;                      // left column width
+    s_id_icon = lbl(p, I_MID, C_GREEN, G_CHECK);
+    lv_obj_set_pos(s_id_icon, PAD, TOP + 34);
+    s_id_head = lbl(p, T_BIG, C_TEXT, "Ready");
+    lv_obj_set_pos(s_id_head, PAD + 70, TOP - 4);
+    s_id_sub = lbl(p, T_BODY, C_SUBTLE, "");
+    one_line(s_id_sub, lw);
+    lv_obj_set_pos(s_id_sub, PAD, TOP + 112);
+
+    lv_obj_t *tc = s_id_tool_card = card(p, PAD, TOP + 156, lw, 148);
+    lv_obj_set_style_border_color(tc, lv_color_hex(C_LASER), 0);
+    s_id_tool_cap = lbl(tc, T_CAPTION, C_MUTED, "IN THE SPINDLE");
+    lv_obj_set_pos(s_id_tool_cap, 20, 12);
+    s_id_tool_dot = dot(tc, 64);
+    lv_obj_set_pos(s_id_tool_dot, 20, 50);
+    s_id_tool_zap = icon(tc, &fp_icon_zap_56, C_LASER);   // the laser module, in place of the swatch
+    lv_obj_set_pos(s_id_tool_zap, 24, 52);
+    s_id_tool = lbl(tc, T_HEAD, C_TEXT, "");
+    lv_obj_set_pos(s_id_tool, 100, 34);
+    s_id_tool_desc = lbl(tc, T_BODY, C_SUBTLE, "");
+    one_line(s_id_tool_desc, lw - 120);
+    lv_obj_set_pos(s_id_tool_desc, 100, 104);
+    s_id_art = bit_art(tc, &s_id_art_d);
+    lv_obj_set_size(s_id_art, ART_ID_W, 148 - 20);
+    lv_obj_set_pos(s_id_art, lw - ART_ID_W - 16, 10);
+    lv_obj_add_flag(s_id_art, LV_OBJ_FLAG_HIDDEN);
+
+    s_id_conn = lbl(p, T_BODY, C_SUBTLE, "");
+    lv_obj_set_width(s_id_conn, lw);
+    lv_obj_set_pos(s_id_conn, PAD, TOP + 320);
+
+    const int px = PAD + lw + 20, pw = W_SCR - PAD - px;
+    lv_obj_t *pc = card(p, px, TOP + 4, pw, H_SCR - TOP - 4 - PAD);
+    s_id_pos_cap = lbl(pc, T_CAPTION, C_MUTED, "WORK POSITION");
+    lv_obj_set_pos(s_id_pos_cap, 20, 14);
+    static const char *const ax[3] = {"X", "Y", "Z"};
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *a = lbl(pc, T_TITLE, C_MUTED, ax[i]);
+        lv_obj_set_pos(a, 20, 66 + i * 112);
+        s_id_pos[i] = lbl(pc, T_READ, C_TEXT, "");
+        lv_obj_set_width(s_id_pos[i], pw - 64);
+        lv_obj_set_style_text_align(s_id_pos[i], LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_pos(s_id_pos[i], 44, 54 + i * 112);
+    }
+}
+
+static void hold_cb(lv_event_t *e)
+{
+    (void)e;
+    // Long-press only (LV_EVENT_LONG_PRESSED), so a brush of the screen does nothing.
+    if (s_adapter->feed_hold) s_adapter->feed_hold();
+}
+
+static void build_run(void)
+{
+    lv_obj_t *p = s_scr[SCR_RUN] = page();
+    const int lw = 480;
+    s_rn_card = box(p, PAD, TOP + 4, lw, 196);
+    lv_obj_set_style_radius(s_rn_card, 20, 0);
+    lv_obj_set_style_bg_opa(s_rn_card, LV_OPA_COVER, 0);
+    s_rn_cap = lbl(s_rn_card, T_CAPTION, C_TEXT, "CUTTING NOW");
+    lv_obj_set_pos(s_rn_cap, 22, 14);
+    s_rn_bit = lbl(s_rn_card, T_BIT, C_TEXT, "");
+    lv_obj_set_pos(s_rn_bit, 16, 30);
+    s_rn_desc = lbl(s_rn_card, T_BODY, C_TEXT, "");
+    lv_label_set_long_mode(s_rn_desc, LV_LABEL_LONG_MODE_WRAP);
+    s_rn_zap = icon(s_rn_card, &fp_icon_zap_56, 0x000000);
+    lv_obj_set_pos(s_rn_zap, 18, 50);
+    s_rn_art = bit_art(s_rn_card, &s_rn_art_d);
+    lv_obj_set_pos(s_rn_art, lw - ART_RN_W - 18, 14);
+    lv_obj_add_flag(s_rn_art, LV_OBJ_FLAG_HIDDEN);
+
+    // When the job's file never crossed the panel, the NEXT card goes and the tool card
+    // takes its place; this one quiet line says why.
+    s_rn_quiet = lbl(p, T_BODY, C_MUTED, "");
+    one_line(s_rn_quiet, lw);
+    lv_obj_set_pos(s_rn_quiet, PAD + 4, TOP + 284);
+
+    lv_obj_t *nc = s_rn_next_card = card(p, PAD, TOP + 212, lw, 104);
+    s_rn_next_cap = lbl(nc, T_CAPTION, C_MUTED, "NEXT");
+    lv_obj_set_pos(s_rn_next_cap, 20, 12);
+    s_rn_next_dot = dot(nc, 40);
+    lv_obj_set_pos(s_rn_next_dot, 20, 46);
+    s_rn_next = lbl(nc, T_TITLE, C_TEXT, "");
+    lv_obj_set_pos(s_rn_next, 74, 46);
+    s_rn_next_at = lbl(nc, T_BODY, C_SUBTLE, "");
+    one_line(s_rn_next_at, 260);
+    lv_obj_set_style_text_align(s_rn_next_at, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_pos(s_rn_next_at, lw - 20 - 260, 52);
+    s_rn_next_art = bit_art(nc, &s_rn_next_art_d);
+    lv_obj_set_size(s_rn_next_art, ART_NX_W, 104 - 20);
+    lv_obj_set_pos(s_rn_next_art, lw - ART_NX_W - 16, 10);
+    lv_obj_add_flag(s_rn_next_art, LV_OBJ_FLAG_HIDDEN);
+    s_rn_next_msg = lbl(nc, T_BODY, C_SUBTLE, "");
+    lv_obj_set_width(s_rn_next_msg, lw - 40);
+    lv_obj_set_pos(s_rn_next_msg, 20, 40);
+
+    const int rx = PAD + lw + 20, rw = W_SCR - PAD - rx;
+    s_rn_job = lbl(p, T_SMALL, C_SUBTLE, "");
+    one_line(s_rn_job, rw);
+    lv_obj_set_pos(s_rn_job, rx, TOP + 2);
+    s_rn_pct = lbl(p, T_BIG, C_TEXT, "");
+    lv_obj_set_pos(s_rn_pct, rx - 4, TOP + 16);
+    s_rn_bar = lv_bar_create(p);
+    lv_obj_remove_style_all(s_rn_bar);
+    lv_obj_set_pos(s_rn_bar, rx, TOP + 132);
+    lv_obj_set_size(s_rn_bar, rw, 18);
+    lv_obj_set_style_bg_color(s_rn_bar, lv_color_hex(C_TRACK), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_rn_bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_rn_bar, 9, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_rn_bar, lv_color_hex(C_GREEN), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(s_rn_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(s_rn_bar, 9, LV_PART_INDICATOR);
+    lv_bar_set_range(s_rn_bar, 0, 100);
+
+    static const char *const rows[3] = {"ELAPSED", "LEFT (EST.)", "LINE"};
+    int nrows = s_adapter->feed_hold ? 2 : 3;      // the hold button takes the third row's place
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *c = s_rn_row_cap[i] = lbl(p, T_CAPTION, C_MUTED, rows[i]);
+        lv_obj_set_pos(c, rx, TOP + 172 + i * 46);
+        s_rn_row_val[i] = lbl(p, T_TITLE, C_TEXT, "");
+        lv_obj_set_width(s_rn_row_val[i], rw - 100);
+        lv_obj_set_style_text_align(s_rn_row_val[i], LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_pos(s_rn_row_val[i], rx + 100, TOP + 160 + i * 46);
+        if (i >= nrows) { set_vis(c, false); set_vis(s_rn_row_val[i], false); s_rn_row_cap[i] = NULL; }
+    }
+
+    static const char *const caps[5] = {"X", "Y", "Z", "FEED", "SPINDLE"};
+    strip(p, PAD, TOP + 328, W_SCR - 2 * PAD, H_SCR - TOP - 328 - PAD + 4, 5, caps, s_rn_strip_val, s_rn_strip_cap);
+
+    s_rn_hold = NULL;
+    if (s_adapter->feed_hold) {
+        // The keypad's filled button (uiBtnStyle), amber, long-press only.
+        s_rn_hold = lv_button_create(p);
+        lv_obj_remove_style_all(s_rn_hold);
+        lv_obj_remove_flag(s_rn_hold, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_pos(s_rn_hold, rx, TOP + 254);
+        lv_obj_set_size(s_rn_hold, rw, 62);
+        lv_obj_set_style_radius(s_rn_hold, 16, 0);
+        lv_obj_set_style_bg_color(s_rn_hold, lv_color_hex(C_FILL_WARN), 0);
+        lv_obj_set_style_bg_opa(s_rn_hold, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(s_rn_hold, lv_color_darken(lv_color_hex(C_FILL_WARN), 60), LV_STATE_PRESSED);
+        lv_obj_t *l = lbl(s_rn_hold, T_BODY, C_TEXT, "Hold  \xC2\xB7  press 1 s");
+        lv_obj_center(l);
+        lv_obj_add_event_cb(s_rn_hold, hold_cb, LV_EVENT_LONG_PRESSED, NULL);
+    }
+}
+
+static void build_change(void)
+{
+    lv_obj_t *p = s_scr[SCR_CHANGE] = page();
+    s_ch_cap = lbl(p, T_BODY, C_TEXT, "");
+    lv_obj_set_pos(s_ch_cap, PAD, TOP + 2);
+    s_ch_load = lbl(p, T_HEAD, C_TEXT, "LOAD");
+    lv_obj_set_pos(s_ch_load, PAD, TOP + 30);
+    s_ch_out = box(p, 0, 0, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_radius(s_ch_out, 14, 0);
+    lv_obj_set_style_bg_opa(s_ch_out, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_ch_out, 3, 0);
+    lv_obj_set_style_pad_hor(s_ch_out, 16, 0);
+    lv_obj_set_style_pad_ver(s_ch_out, 8, 0);
+    s_ch_out_lbl = lbl(s_ch_out, T_TITLE, C_TEXT, "");
+    lv_obj_align(s_ch_out, LV_ALIGN_TOP_RIGHT, -PAD, TOP + 38);
+    s_ch_bit = lbl(p, T_HERO, C_TEXT, "");
+    lv_obj_set_pos(s_ch_bit, PAD - 10, TOP + 70);
+    s_ch_zap = icon(p, &fp_icon_zap_112, 0x000000);
+    lv_obj_set_pos(s_ch_zap, PAD - 6, TOP + 134);
+    s_ch_desc = lbl(p, T_TITLE, C_TEXT, "");
+    lv_label_set_long_mode(s_ch_desc, LV_LABEL_LONG_MODE_WRAP);
+    s_ch_art = bit_art(p, &s_ch_art_d);
+    lv_obj_set_size(s_ch_art, ART_CH_W, 368 - (TOP + 100) - 12);
+    lv_obj_set_pos(s_ch_art, W_SCR - PAD - ART_CH_W, TOP + 100);
+    lv_obj_add_flag(s_ch_art, LV_OBJ_FLAG_HIDDEN);
+    s_ch_rule = box(p, PAD, 368, W_SCR - 2 * PAD, 3);
+    lv_obj_set_style_bg_opa(s_ch_rule, LV_OPA_70, 0);
+    s_ch_do = lbl(p, T_TITLE, C_TEXT, "");
+    one_line(s_ch_do, W_SCR - 2 * PAD);
+    lv_obj_set_pos(s_ch_do, PAD, 382);
+    s_ch_after = lbl(p, T_BODY, C_TEXT, "");
+    one_line(s_ch_after, W_SCR - 2 * PAD);
+    lv_obj_set_pos(s_ch_after, PAD, 428);
+}
+
+static void build_alarm(void)
+{
+    lv_obj_t *p = s_scr[SCR_ALARM] = page();
+    lv_obj_t *frame = box(p, 0, 0, W_SCR, H_SCR);
+    lv_obj_set_style_border_color(frame, lv_color_hex(C_RED), 0);
+    lv_obj_set_style_border_width(frame, 8, 0);
+    lv_obj_t *ic = lbl(p, I_MID, C_RED, G_BELL);
+    lv_obj_set_pos(ic, PAD + 4, TOP + 12);
+    lv_obj_set_pos(lbl(p, T_HEAD, C_RED, "Machine stopped"), PAD + 78, TOP);
+    s_al_text = lbl(p, T_READ, C_TEXT, "");
+    lv_obj_set_width(s_al_text, W_SCR - 2 * PAD - 8);
+    lv_label_set_long_mode(s_al_text, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_pos(s_al_text, PAD + 4, TOP + 82);
+    s_al_code = lbl(p, T_BODY, C_SUBTLE, "");
+    lv_obj_set_width(s_al_code, W_SCR - 2 * PAD - 8);
+    lv_label_set_long_mode(s_al_code, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_pos(s_al_code, PAD + 4, TOP + 222);
+    static const char *const caps[4] = {"X", "Y", "Z", "TOOL"};
+    strip(p, PAD + 4, TOP + 328, W_SCR - 2 * PAD - 8, H_SCR - TOP - 328 - PAD - 4, 4, caps, s_al_strip_val, NULL);
+}
+
+// ── Refresh ─────────────────────────────────────────────────────────────────
+static void set_ground(uint32_t solid)   // solid == UINT32_MAX: the keypad's gradient
+{
+    if (solid == UINT32_MAX) {
+        lv_obj_set_style_bg_color(s_root, lv_color_hex(C_BG_TOP), 0);
+        lv_obj_set_style_bg_grad_color(s_root, lv_color_hex(C_BG_BOT), 0);
+        lv_obj_set_style_bg_grad_dir(s_root, LV_GRAD_DIR_VER, 0);
+    } else {
+        lv_obj_set_style_bg_color(s_root, lv_color_hex(solid), 0);
+        lv_obj_set_style_bg_grad_dir(s_root, LV_GRAD_DIR_NONE, 0);
+    }
+}
+
+static void show(scr_t s)
+{
+    if (s == s_cur_scr) return;
+    for (int i = 0; i < SCR_N; i++) set_vis(s_scr[i], i == (int)s);
+    s_cur_scr = s;
+}
+
+static void fmt_pos(const panel_model_t *m, int axis, char *b, int n)
+{
+    if (m->has_pos) snprintf(b, n, "%.3f", (double)m->pos[axis]);
+    else snprintf(b, n, "-");
+}
+
+// "this panel 192.168.1.52" (Ethernet first; Wi-Fi when that is all there is).
+static void panel_addr(const panel_model_t *m, char *b, size_t n)
+{
+    if (m->eth_up && m->my_ip[0] && m->wifi_up) snprintf(b, n, "%s, %s", m->my_ip, m->wifi_ip);
+    else if (m->eth_up && m->my_ip[0]) snprintf(b, n, "%s", m->my_ip);
+    else if (m->wifi_up) snprintf(b, n, "%s", m->wifi_ip);
+    else snprintf(b, n, "no network");
+}
+
+static void update_status_bar(const panel_model_t *m, const char *state, uint32_t dot_color, uint32_t fg)
+{
+    char b[128], a[40];
+    lv_obj_set_style_bg_color(s_sb_dot, lv_color_hex(dot_color), 0);
+    lv_obj_set_style_border_color(s_sb_dot, lv_color_hex(fg), 0);
+    lv_obj_set_style_border_width(s_sb_dot, dot_color == fg || (dot_color & 0xFFFFFF) == 0 ? 0 : 2, 0);
+    set_text(s_sb_state, state);
+    lv_obj_update_layout(s_sb_state);
+
+    uint32_t sub = fg == 0xFFFFFF ? C_SUBTLE : fg;
+    uint32_t warn = fg == 0xFFFFFF ? C_WARN : fg;
+    uint32_t line1 = fg;
+    if (m->pair == PM_PAIR_MISMATCH) {
+        snprintf(b, sizeof(b), "Different machine: %s (paired: %s)", m->machine_name, m->paired_name);
+        line1 = warn;
+    } else if (m->sys == PM_SYS_UPDATE_PENDING) {
+        snprintf(b, sizeof(b), "Update ready \xC2\xB7 %s", m->sys_msg);
+        line1 = warn;
+    } else {
+        snprintf(b, sizeof(b), "Panel for %s", m->machine_name);
+    }
+    set_text(s_sb_name, b);
+    lv_obj_set_style_text_color(s_sb_name, lv_color_hex(line1), 0);
+    panel_addr(m, a, sizeof(a));
+    if (m->mach_wifi_ip[0] && m->pair != PM_PAIR_MISMATCH)
+        snprintf(b, sizeof(b), "Wi-Fi %s  \xC2\xB7  this panel %s", m->mach_wifi_ip, a);
+    else snprintf(b, sizeof(b), "this panel %s", a);
+    set_text(s_sb_id, b);
+    lv_obj_set_style_text_color(s_sb_id, lv_color_hex(sub), 0);
+
+    if (m->client) snprintf(b, sizeof(b), "%s", m->client_ip[0] ? m->client_ip : "App");
+    else b[0] = 0;
+    set_text(s_sb_app, b);
+    set_vis(s_sb_app, m->client);
+    bool usb = !strncmp(m->link_desc, "USB", 3);
+    set_text(s_sb_link_i, usb ? G_PLUG : G_WIFI);
+    set_text(s_sb_link, m->link != PM_LINK_UP ? "No link" : usb ? "USB" : "Wi-Fi");
+
+    lv_obj_set_style_text_color(s_sb_state, lv_color_hex(fg), 0);
+    lv_obj_t *dim[] = {s_sb_app_i, s_sb_app, s_sb_link_i, s_sb_link};
+    for (size_t i = 0; i < sizeof(dim) / sizeof(dim[0]); i++)
+        lv_obj_set_style_text_color(dim[i], lv_color_hex(sub), 0);
+    // An app on the bridge is worth seeing at a glance.
+    if (m->client) { lv_obj_set_style_text_color(s_sb_app_i, lv_color_hex(fg == 0xFFFFFF ? C_GREEN : fg), 0); }
+
+    // The gamepad: hidden until one is paired or pairing; green while it drives a
+    // Spinnvill, dim while it is away.
+    bool gp = m->gp != PM_GP_NONE;
+    set_vis(s_sb_gp_i, gp);
+    set_vis(s_sb_gp, gp);
+    set_vis(s_sb_armed, m->gp == PM_GP_CONNECTED && m->gp_linked && m->gp_armed);
+    uint32_t gpc = sub;
+    if (m->gp == PM_GP_PAIRING) {
+        snprintf(b, sizeof(b), "Pairing\xE2\x80\xA6 %d s", m->gp_pair_left_s);
+        gpc = fg == 0xFFFFFF ? C_ACCENT : fg;
+    } else if (m->gp == PM_GP_CONNECTED) {
+        if (m->gp_battery >= 0) snprintf(b, sizeof(b), "%d%%", m->gp_battery);
+        else b[0] = 0;
+        if (m->gp_linked) gpc = fg == 0xFFFFFF ? C_GREEN : fg;
+        else gpc = fg;
+    } else {
+        snprintf(b, sizeof(b), "Away");
+        gpc = fg == 0xFFFFFF ? C_MUTED : fg;
+    }
+    set_text(s_sb_gp, b);
+    lv_obj_set_style_text_color(s_sb_gp, lv_color_hex(gpc), 0);
+    lv_obj_set_style_image_recolor(s_sb_gp_i, lv_color_hex(gpc), 0);
+    if (m->gp == PM_GP_CONNECTED && m->gp_battery >= 0 && m->gp_battery <= 15 && fg == 0xFFFFFF)
+        lv_obj_set_style_text_color(s_sb_gp, lv_color_hex(C_WARN), 0);
+
+    // The identity block gets whatever room the right-hand group leaves.
+    lv_obj_update_layout(s_sb);
+    int nx = lv_obj_get_x(s_sb_state) + lv_obj_get_width(s_sb_state) + 16;
+    int w = LV_MAX(0, lv_obj_get_x(s_sb_right) - nx - 16);
+    lv_obj_set_pos(s_sb_idbox, nx, 0);
+    lv_obj_set_width(s_sb_idbox, w);
+    lv_obj_set_width(s_sb_name, w);
+    lv_obj_set_width(s_sb_id, w);
+}
+
+static void refresh_conn(const panel_model_t *m)
+{
+    char b[160];
+    // The paired machine's name once known ("Looking for Makera_Z1P_000123").
+    const char *name = strcmp(m->machine_name, "Machine") ? m->machine_name : s_adapter->display_name;
+    if (m->link == PM_LINK_DOWN) {
+        snprintf(b, sizeof(b), "Looking for the %s", name);
+        set_text(s_cn_icon, G_PLUG);
+    } else if (m->link == PM_LINK_CONNECTING) {
+        snprintf(b, sizeof(b), "Connecting to the %s", name);
+        set_text(s_cn_icon, G_PLUG);
+    } else if (m->transfer_active) {
+        snprintf(b, sizeof(b), "Transferring a file");
+        set_text(s_cn_icon, G_INFO);
+    } else {
+        snprintf(b, sizeof(b), "Waiting for the %s", name);
+        set_text(s_cn_icon, G_INFO);
+    }
+    set_text(s_cn_head, b);
+
+    if (m->link == PM_LINK_UP) {
+        if (m->have_status && m->status_age_ms != UINT32_MAX)
+            snprintf(b, sizeof(b), "Linked (%s), no status for %lu s", m->link_desc, (unsigned long)(m->status_age_ms / 1000));
+        else snprintf(b, sizeof(b), "Linked (%s), no status yet", m->link_desc);
+    } else {
+        snprintf(b, sizeof(b), "%s", m->link_desc[0] ? m->link_desc : "Check that the machine is on and its cable is in.");
+    }
+    set_text(s_cn_sub, b);
+
+    if (m->eth_up) snprintf(b, sizeof(b), "Ethernet %s  \xC2\xB7  %s.local", m->my_ip, m->hostname);
+    else if (m->wifi_up) snprintf(b, sizeof(b), "Wi-Fi %s  \xC2\xB7  %s.local", m->wifi_ip, m->hostname);
+    else snprintf(b, sizeof(b), "No network link");
+    set_text(s_cn_net, b);
+}
+
+static void refresh_idle(const panel_model_t *m)
+{
+    char b[96], n[16];
+    const char *head = "Ready", *icon = G_CHECK;
+    uint32_t ic = C_GREEN;
+    switch (m->state) {
+    case PM_HOMING: head = "Homing"; icon = G_PLAY; ic = C_ACCENT; break;
+    case PM_SLEEP:  head = "Asleep"; icon = G_MOON; ic = C_MUTED; break;
+    case PM_IDLE:   break;
+    default:        head = m->state_word[0] ? m->state_word : "Unknown"; icon = G_INFO; ic = C_MUTED; break;
+    }
+    set_text(s_id_head, head);
+    set_text(s_id_icon, icon);
+    lv_obj_set_style_text_color(s_id_icon, lv_color_hex(ic), 0);
+    const char *model = m->mach_model[0] ? m->mach_model : s_adapter->display_name;
+    if (m->pair == PM_PAIR_MISMATCH) snprintf(b, sizeof(b), "Not the paired machine: hold the top bar to pair");
+    else if (m->firmware[0]) snprintf(b, sizeof(b), "%s  \xC2\xB7  firmware %s", model, m->firmware);
+    else snprintf(b, sizeof(b), "%s", model);
+    set_text(s_id_sub, b);
+    lv_obj_set_style_text_color(s_id_sub, lv_color_hex(m->pair == PM_PAIR_MISMATCH ? C_WARN : C_SUBTLE), 0);
+
+    pm_tool_kind_t tk = pm_tool_kind(m->kind, m->current);
+    bool laser = tk == PM_TOOL_LASER, loaded = tk != PM_TOOL_NONE;
+    bool named = tool_words(m->kind, m->current, n, sizeof(n), b, sizeof(b));
+    set_text(s_id_tool, n);
+    set_text(s_id_tool_cap, "IN THE SPINDLE");
+    set_vis(s_id_tool_cap, !laser);   // the laser's frame and drawing say it is fitted
+    set_vis(s_id_tool_dot, loaded && !named);
+    set_vis(s_id_tool_zap, false);
+    lv_obj_set_style_border_width(s_id_tool_card, laser ? 3 : 0, 0);
+    lv_obj_set_style_bg_color(s_id_tool_dot, lv_color_hex(item_color(m->kind, m->current)), 0);
+    // Without its caption the laser's name and number sit centered in the card.
+    lv_obj_set_pos(s_id_tool, loaded && !named ? 100 : 20, laser ? 20 : 34);
+    lv_obj_set_style_text_color(s_id_tool, lv_color_hex(loaded ? C_TEXT : C_SUBTLE), 0);
+    if (!b[0] && !loaded) snprintf(b, sizeof(b), "The spindle is empty");
+    set_text(s_id_tool_desc, b);
+    bool art = m->kind == PM_CONSUMABLE_TOOL && loaded &&
+               bit_art_set(s_id_art, &s_id_art_d, m->current, C_TEXT, C_BG_TOP);
+    if (!art) lv_obj_add_flag(s_id_art, LV_OBJ_FLAG_HIDDEN);
+    // A long name (a V-bit's angle and tip) takes two smaller lines rather than losing its end.
+    int dw = (loaded && !named ? 456 - 120 : 456 - 40) - (art ? ART_ID_W + 16 : 0);
+    lv_point_t sz;
+    lv_text_get_size(&sz, b, T_BODY, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    bool two = sz.x > dw;
+    const lv_font_t *df = two ? T_SMALL : T_BODY;
+    lv_obj_set_style_text_font(s_id_tool_desc, df, 0);
+    lv_label_set_long_mode(s_id_tool_desc, two ? LV_LABEL_LONG_MODE_WRAP : LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_size(s_id_tool_desc, dw, lv_font_get_line_height(df) * (two ? 2 : 1));
+    lv_obj_set_pos(s_id_tool_desc, loaded && !named ? 100 : 22, (two ? 96 : 104) - (laser ? 14 : 0));
+    lv_obj_set_style_text_color(s_id_tool_desc, lv_color_hex(laser ? C_LASER : C_SUBTLE), 0);
+
+    char a[40];
+    panel_addr(m, a, sizeof(a));
+    if (m->fiq_code[0]) snprintf(b, sizeof(b), "%s\nFilla IQ pairing code %s", m->client ? "App connected" : "No app connected", m->fiq_code);
+    else if (m->client) b[0] = 0;   // the header's app icon and address already say so
+    else if (m->eth_up || m->wifi_up) snprintf(b, sizeof(b), "No app connected\nApps connect to %s", a);
+    else snprintf(b, sizeof(b), "No app connected\nNo network link");
+    set_text(s_id_conn, b);
+    set_vis(s_id_conn, b[0] != 0);
+
+    set_text(s_id_pos_cap, m->pos_is_work ? "WORK POSITION" : "MACHINE POSITION");
+    for (int i = 0; i < 3; i++) { fmt_pos(m, i, b, sizeof(b)); set_text(s_id_pos[i], b); }
+}
+
+static void refresh_run(const panel_model_t *m)
+{
+    char b[96], n[16], t[24];
+    bool tool = m->kind == PM_CONSUMABLE_TOOL;
+    bool held = m->state != PM_RUNNING;
+    bool laser = is_laser(m->kind, m->current);
+    // The panel saw this job's file (gcode_scan learned its changes): show what comes
+    // next. If not, drop the NEXT card, give its room to the tool card and say why once.
+    bool seen = m->job_known;
+
+    uint32_t c = item_color(m->kind, m->current);
+    lv_obj_set_style_bg_color(s_rn_card, lv_color_hex(c), 0);
+    lv_obj_set_height(s_rn_card, seen ? 196 : 268);
+    uint32_t fg = text_on(c);
+    set_text(s_rn_cap, m->state == PM_HOLD ? "HELD WITH" : m->state == PM_PAUSED ? "PAUSED WITH"
+                      : m->state == PM_WAITING ? "WAITING WITH" : laser ? "LASER IN USE"
+                      : tool ? "CUTTING NOW" : "PRINTING WITH");
+    lv_obj_set_style_text_color(s_rn_cap, lv_color_hex(fg), 0);
+    lv_obj_set_style_text_opa(s_rn_cap, LV_OPA_80, 0);
+    tool_words(m->kind, m->current, n, sizeof(n), b, sizeof(b));
+    set_text(s_rn_bit, n);
+    lv_obj_set_style_text_color(s_rn_bit, lv_color_hex(fg), 0);
+    bool small = strlen(n) > 4;
+    lv_obj_set_style_text_font(s_rn_bit, small ? T_HEAD : T_BIT, 0);
+    set_vis(s_rn_zap, false);
+    lv_obj_set_pos(s_rn_bit, 16, small ? 48 : 30);
+    set_text(s_rn_desc, b);
+    lv_obj_set_style_text_color(s_rn_desc, lv_color_hex(fg), 0);
+    bool art = tool && bit_art_set(s_rn_art, &s_rn_art_d, m->current, fg, c);
+    if (!art) lv_obj_add_flag(s_rn_art, LV_OBJ_FLAG_HIDDEN);
+    int card_h = seen ? 196 : 268, room = art ? ART_RN_W + 18 : 0;
+    lv_obj_set_size(s_rn_art, ART_RN_W, card_h - 28);
+    lv_obj_update_layout(s_rn_bit);
+    if (seen) {           // beside the number
+        int dx = lv_obj_get_x(s_rn_bit) + lv_obj_get_width(s_rn_bit) + 18;
+        lv_obj_set_style_text_font(s_rn_desc, T_BODY, 0);
+        lv_obj_set_width(s_rn_desc, LV_MAX(120, 480 - dx - 20 - room));
+        lv_obj_set_pos(s_rn_desc, dx, small ? 64 : 74);
+    } else {              // the taller card: under it, larger
+        lv_obj_set_style_text_font(s_rn_desc, T_TITLE, 0);
+        lv_obj_set_width(s_rn_desc, 480 - 44 - room);
+        lv_obj_set_pos(s_rn_desc, 22, small ? 128 : 160);
+    }
+
+    // Next change.
+    set_vis(s_rn_next_card, seen);
+    set_vis(s_rn_quiet, !seen);
+    if (!seen)
+        set_text(s_rn_quiet, m->job_path[0] ? "File sent another way \xC2\xB7 next tool not known"
+                                            : "Started another way \xC2\xB7 next tool not known");
+    if (m->changes_total > 0)
+        snprintf(b, sizeof(b), "NEXT  \xC2\xB7  %d OF %d CHANGES DONE", m->changes_done, m->changes_total);
+    else snprintf(b, sizeof(b), "NEXT");
+    set_text(s_rn_next_cap, b);
+    bool have_next = seen && m->next >= 0;
+    set_vis(s_rn_next_dot, have_next);
+    set_vis(s_rn_next, have_next);
+    set_vis(s_rn_next_at, have_next);
+    set_vis(s_rn_next_msg, !have_next);
+    bool next_art = have_next && tool &&
+                    bit_art_set(s_rn_next_art, &s_rn_next_art_d, m->next, C_TEXT, C_BG_TOP);
+    if (!next_art) lv_obj_add_flag(s_rn_next_art, LV_OBJ_FLAG_HIDDEN);
+    if (have_next) {
+        lv_obj_set_style_bg_color(s_rn_next_dot, lv_color_hex(item_color(m->kind, m->next)), 0);
+        char nd[64];
+        bool special = tool_words(m->kind, m->next, n, sizeof(n), nd, sizeof(nd));
+        if (special) snprintf(b, sizeof(b), "%s  \xC2\xB7  %s", n, nd);
+        else if (nd[0]) snprintf(b, sizeof(b), "%s  \xC2\xB7  %s", n, nd);
+        else snprintf(b, sizeof(b), "%s", n);
+        set_text(s_rn_next, b);
+        snprintf(b, sizeof(b), "at line %s", fmt_int(m->next_line, t, sizeof(t)));
+        set_text(s_rn_next_at, b);
+        // Named: the name takes the row and the line goes under it, smaller.
+        bool named = !special && nd[0];
+        int room = 480 - 74 - 20 - (next_art ? ART_NX_W + 16 : 0);
+        lv_obj_set_style_text_font(s_rn_next, named ? T_BODY : T_TITLE, 0);
+        one_line(s_rn_next, named ? room : 480 - 74 - 20 - 150);
+        lv_obj_set_pos(s_rn_next, 74, named ? 40 : 46);
+        lv_obj_set_style_text_font(s_rn_next_at, named ? T_SMALL : T_BODY, 0);
+        lv_obj_set_style_text_align(s_rn_next_at, named ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT, 0);
+        one_line(s_rn_next_at, named ? room : 260);
+        lv_obj_set_pos(s_rn_next_at, named ? 74 : 480 - 20 - 260, named ? 70 : 52);
+    } else {
+        set_text(s_rn_next_msg, tool ? "No more tool changes in this job" : "No more filament changes in this job");
+    }
+
+    // Progress.
+    set_text(s_rn_job, job_name(m));
+    snprintf(b, sizeof(b), "%d%%", m->percent);
+    set_text(s_rn_pct, b);
+    lv_bar_set_value(s_rn_bar, m->percent, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(s_rn_bar, lv_color_hex(held ? C_WARN : C_GREEN), LV_PART_INDICATOR);
+    set_text(s_rn_row_val[0], fmt_dur(m->elapsed_s, t, sizeof(t)));
+    // Time left only once it can be estimated; otherwise the row is not shown at all.
+    bool est = m->percent >= 3 && m->percent < 100 && m->elapsed_s >= 60;
+    if (est) {
+        uint32_t left = (uint32_t)((uint64_t)m->elapsed_s * (100 - m->percent) / m->percent);
+        snprintf(b, sizeof(b), "~%s", fmt_dur(left, t, sizeof(t)));
+        set_text(s_rn_row_val[1], b);
+    }
+    set_text(s_rn_row_val[2], fmt_int(m->line, t, sizeof(t)));
+    const int rx = PAD + 480 + 20;
+    for (int i = 0, row = 0; i < 3; i++) {
+        if (!s_rn_row_cap[i]) continue;              // given to the Hold button
+        bool on = i != 1 || est;
+        set_vis(s_rn_row_cap[i], on);
+        set_vis(s_rn_row_val[i], on);
+        if (!on) continue;
+        lv_obj_set_pos(s_rn_row_cap[i], rx, TOP + 172 + row * 46);
+        lv_obj_set_pos(s_rn_row_val[i], rx + 100, TOP + 160 + row * 46);
+        row++;
+    }
+
+    for (int i = 0; i < 3; i++) { fmt_pos(m, i, b, sizeof(b)); set_text(s_rn_strip_val[i], b); }
+    if (m->feed > 0) snprintf(b, sizeof(b), "%.0f", (double)m->feed); else snprintf(b, sizeof(b), "-");
+    set_text(s_rn_strip_val[3], b);
+    // With the laser fitted the last cell is its power, not the spindle's RPM.
+    set_text(s_rn_strip_cap[4], laser ? "LASER" : "SPINDLE");
+    lv_obj_set_style_text_color(s_rn_strip_cap[4], lv_color_hex(laser ? C_LASER : C_MUTED), 0);
+    if (laser) {
+        if (m->laser_pct >= 0) snprintf(b, sizeof(b), "%.0f%%", (double)m->laser_pct); else snprintf(b, sizeof(b), "-");
+    } else if (m->spindle > 0) fmt_int((uint32_t)m->spindle, b, sizeof(b));
+    else snprintf(b, sizeof(b), "-");
+    set_text(s_rn_strip_val[4], b);
+
+    if (s_rn_hold) set_vis(s_rn_hold, m->state == PM_RUNNING);
+}
+
+static void refresh_change(const panel_model_t *m, uint32_t bg, uint32_t fg)
+{
+    char b[96], n[16], d[64], t[24];
+    bool tool = m->kind == PM_CONSUMABLE_TOOL;
+    lv_obj_t *fgs[] = {s_ch_cap, s_ch_load, s_ch_bit, s_ch_desc, s_ch_do, s_ch_after};
+    for (size_t i = 0; i < sizeof(fgs) / sizeof(fgs[0]); i++)
+        lv_obj_set_style_text_color(fgs[i], lv_color_hex(fg), 0);
+    lv_obj_set_style_bg_color(s_ch_rule, lv_color_hex(fg), 0);
+
+    if (m->changes_total > 0)
+        snprintf(b, sizeof(b), "%s CHANGE %d OF %d", tool ? "TOOL" : "FILAMENT",
+                 LV_MIN(m->changes_done + 1, m->changes_total), m->changes_total);
+    else snprintf(b, sizeof(b), "%s CHANGE", tool ? "TOOL" : "FILAMENT");
+    set_text(s_ch_cap, b);
+
+    tool_words(m->kind, m->to_load, n, sizeof(n), d, sizeof(d));
+    set_text(s_ch_bit, m->to_load >= 0 ? n : "?");
+    lv_obj_set_style_text_font(s_ch_bit, strlen(n) > 4 ? T_BIG : T_HERO, 0);
+    lv_obj_set_pos(s_ch_bit, PAD - 10, strlen(n) > 4 ? TOP + 130 : TOP + 70);
+    set_vis(s_ch_zap, false);
+    set_text(s_ch_desc, d);
+    lv_obj_update_layout(s_ch_bit);
+    int dx = lv_obj_get_x(s_ch_bit) + lv_obj_get_width(s_ch_bit) + 20;
+    bool art = tool && m->to_load >= 0 && bit_art_set(s_ch_art, &s_ch_art_d, m->to_load, fg, bg);
+    if (!art) lv_obj_add_flag(s_ch_art, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_width(s_ch_desc, LV_MAX(160, W_SCR - PAD - dx - (art ? ART_CH_W + 20 : 0)));
+    lv_obj_set_pos(s_ch_desc, dx, TOP + 190);
+
+    // What comes out: a chip in its own color.
+    bool out = m->current >= 0 && m->current != m->to_load;
+    set_vis(s_ch_out, out);
+    if (out) {
+        uint32_t oc = item_color(m->kind, m->current);
+        if (is_laser(m->kind, m->current)) snprintf(n, sizeof(n), "%s", pm_tool_kind_label(PM_TOOL_LASER));
+        else pm_consumable_name(m->kind, m->current, n, sizeof(n));
+        snprintf(b, sizeof(b), "%s comes out", n);
+        set_text(s_ch_out_lbl, b);
+        lv_obj_set_style_bg_color(s_ch_out, lv_color_hex(oc), 0);
+        lv_obj_set_style_border_color(s_ch_out, lv_color_hex(fg), 0);
+        lv_obj_set_style_text_color(s_ch_out_lbl, lv_color_hex(text_on(oc)), 0);
+    }
+
+    pm_consumable_name(m->kind, m->to_load, n, sizeof(n));
+    pm_tool_kind_t lk = pm_tool_kind(m->kind, m->to_load);
+    if (tool && lk == PM_TOOL_PROBE) snprintf(b, sizeof(b), "Fit the probe, then confirm on the machine.");
+    else if (tool && lk == PM_TOOL_LASER) snprintf(b, sizeof(b), "Fit the laser module, then confirm on the machine.");
+    else snprintf(b, sizeof(b), "Load %s, then confirm on the machine.", n);
+    set_text(s_ch_do, b);
+
+    if (m->job_known && m->next >= 0) {
+        pm_consumable_name(m->kind, m->next, n, sizeof(n));
+        item_desc(m->kind, m->next, d, sizeof(d));
+        snprintf(b, sizeof(b), "After this: %s%s%s at line %s", n,
+                 d[0] ? "  \xC2\xB7  " : "", d,
+                 fmt_int(m->next_line, t, sizeof(t)));
+    } else if (m->job_known) snprintf(b, sizeof(b), "This is the last change in this job.");
+    else snprintf(b, sizeof(b), "What comes after this is not known.");
+    set_text(s_ch_after, b);
+}
+
+static void refresh_alarm(const panel_model_t *m)
+{
+    char b[160], n[16];
+    if (m->alarm_text[0]) set_text(s_al_text, m->alarm_text);
+    else {
+        snprintf(b, sizeof(b), "The machine reported an alarm%s%s%s.", m->state_word[0] ? " (" : "",
+                 m->state_word, m->state_word[0] ? ")" : "");
+        set_text(s_al_text, b);
+    }
+    int k = 0;
+    if (m->alarm_code) k = snprintf(b, sizeof(b), "Alarm %d.  ", m->alarm_code);
+    snprintf(b + k, sizeof(b) - k, "Clear it on the machine or in the app that is connected to it, then start the job again.");
+    set_text(s_al_code, b);
+    for (int i = 0; i < 3; i++) { fmt_pos(m, i, b, sizeof(b)); set_text(s_al_strip_val[i], b); }
+    set_text(s_al_strip_val[3], pm_consumable_name(m->kind, m->current, n, sizeof(n)));
+}
+
+// ── Firmware update / restart overlay ───────────────────────────────────────
+static void build_overlay(void)
+{
+    s_ov = box(s_root, 0, 0, W_SCR, H_SCR);
+    lv_obj_set_style_bg_color(s_ov, lv_color_hex(C_BG_TOP), 0);
+    lv_obj_set_style_bg_grad_color(s_ov, lv_color_hex(C_BG_BOT), 0);
+    lv_obj_set_style_bg_grad_dir(s_ov, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_opa(s_ov, LV_OPA_COVER, 0);
+    lv_obj_add_flag(s_ov, LV_OBJ_FLAG_CLICKABLE);         // swallow touches while it shows
+    s_ov_icon = lbl(s_ov, I_BIG, C_ACCENT, G_INFO);
+    lv_obj_align(s_ov_icon, LV_ALIGN_TOP_MID, 0, 60);
+    s_ov_logo = lv_image_create(s_ov);                    // "Restarting…" shows the splash's logo
+    lv_image_set_src(s_ov_logo, &nuvoxel_logo);
+    lv_obj_align(s_ov_logo, LV_ALIGN_TOP_MID, 0, 96);
+    s_ov_head = lbl(s_ov, T_HEAD, C_TEXT, "");
+    lv_obj_set_width(s_ov_head, W_SCR - 2 * PAD);
+    lv_obj_set_style_text_align(s_ov_head, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_ov_head, LV_ALIGN_TOP_MID, 0, 196);
+    s_ov_sub = lbl(s_ov, T_BODY, C_SUBTLE, "");
+    lv_obj_set_width(s_ov_sub, W_SCR - 2 * PAD);
+    lv_obj_set_style_text_align(s_ov_sub, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_ov_sub, LV_ALIGN_TOP_MID, 0, 272);
+    s_ov_bar = lv_bar_create(s_ov);
+    lv_obj_remove_style_all(s_ov_bar);
+    lv_obj_set_size(s_ov_bar, W_SCR - 8 * PAD, 18);
+    lv_obj_align(s_ov_bar, LV_ALIGN_TOP_MID, 0, 340);
+    lv_obj_set_style_bg_color(s_ov_bar, lv_color_hex(C_TRACK), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_ov_bar, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_radius(s_ov_bar, 9, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_ov_bar, lv_color_hex(C_ACCENT), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_opa(s_ov_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(s_ov_bar, 9, LV_PART_INDICATOR);
+    lv_bar_set_range(s_ov_bar, 0, 100);
+    lv_obj_add_flag(s_ov, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void refresh_overlay(const panel_model_t *m)
+{
+    bool on = m->sys == PM_SYS_UPDATING || m->sys == PM_SYS_RESTARTING;
+    set_vis(s_ov, on);
+    if (!on) return;
+    bool upd = m->sys == PM_SYS_UPDATING;
+    char b[32];
+    if (upd && m->sys_pct >= 0) snprintf(b, sizeof(b), "Updating firmware  %d%%", m->sys_pct);
+    else snprintf(b, sizeof(b), "%s", upd ? "Updating firmware" : "Restarting\xE2\x80\xA6");
+    set_text(s_ov_head, b);
+    set_text(s_ov_sub, m->sys_msg);
+    set_vis(s_ov_icon, upd);
+    set_vis(s_ov_logo, !upd);
+    set_vis(s_ov_bar, upd);
+    if (upd) lv_bar_set_value(s_ov_bar, m->sys_pct < 0 ? 0 : m->sys_pct, LV_ANIM_OFF);
+}
+
+// ── Boot splash ─────────────────────────────────────────────────────────────
+// The NuVoxel logo, "FillaPanel" and the firmware version over everything at boot,
+// after the Media Keypad's boot splash (MMKeypad firmware-idf/main/ui.c ui_splash():
+// the logo centered on a full-screen layer over the already-built UI, removed by an
+// LVGL timer). Here it sits on the panel's own ground rather than the keypad's white
+// field, stays at least SPLASH_MIN_MS and until the machine's first status (capped
+// at SPLASH_MAX_MS), then fades to the screen that is already live underneath.
+// UI only: the network, the bridge and the adapter start beside it, not after it.
+#define SPLASH_MIN_MS  2000
+#define SPLASH_MAX_MS  4000
+#define SPLASH_FADE_MS  400
+
+static void splash_opa(void *obj, int32_t v)
+{
+    lv_obj_t *o = obj;
+    lv_obj_set_style_bg_opa(o, (lv_opa_t)v, 0);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(o); i++) {
+        lv_obj_t *c = lv_obj_get_child(o, (int32_t)i);
+        lv_obj_set_style_image_opa(c, (lv_opa_t)v, 0);
+        lv_obj_set_style_text_opa(c, (lv_opa_t)v, 0);
+    }
+}
+
+static void splash_gone(lv_anim_t *a)
+{
+    (void)a;
+    lv_obj_delete(s_sp);
+    s_sp = NULL;
+}
+
+static void splash_tick(lv_timer_t *t)
+{
+    panel_model_t m;
+    panel_model_snapshot(&m);
+    uint32_t up = lv_tick_elaps(s_sp_t0);
+    if (up < SPLASH_MIN_MS || (!m.have_status && up < SPLASH_MAX_MS)) return;
+    lv_timer_delete(t);
+    // Fade by opacity per part (ground, image, text) rather than lv_obj's whole-object
+    // opa, which would render a full-screen layer for every frame of the fade.
+    lv_obj_remove_flag(s_sp, LV_OBJ_FLAG_CLICKABLE);       // touches reach the screen now
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_sp);
+    lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
+    lv_anim_set_duration(&a, SPLASH_FADE_MS);
+    lv_anim_set_exec_cb(&a, splash_opa);
+    lv_anim_set_completed_cb(&a, splash_gone);
+    lv_anim_start(&a);
+}
+
+static void build_splash(void)
+{
+    s_sp = box(s_root, 0, 0, W_SCR, H_SCR);
+    lv_obj_set_style_bg_color(s_sp, lv_color_hex(C_BG_TOP), 0);
+    lv_obj_set_style_bg_grad_color(s_sp, lv_color_hex(C_BG_BOT), 0);
+    lv_obj_set_style_bg_grad_dir(s_sp, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_opa(s_sp, LV_OPA_COVER, 0);
+    lv_obj_add_flag(s_sp, LV_OBJ_FLAG_CLICKABLE);          // swallow touches while it shows
+
+    lv_obj_t *logo = lv_image_create(s_sp);
+    lv_image_set_src(logo, &nuvoxel_logo);
+    lv_obj_align(logo, LV_ALIGN_TOP_MID, 0, 138);
+    lv_obj_t *name = lbl(s_sp, T_HEAD, C_TEXT, "FillaPanel");
+    lv_obj_align(name, LV_ALIGN_TOP_MID, 0, 238);
+    char b[64];
+    snprintf(b, sizeof(b), "Firmware %s  \xC2\xB7  %s", esp_app_get_description()->version, s_adapter->display_name);
+    lv_obj_t *ver = lbl(s_sp, T_BODY, C_MUTED, b);
+    lv_obj_align(ver, LV_ALIGN_TOP_MID, 0, 318);
+
+    s_sp_t0 = lv_tick_get();
+    lv_timer_create(splash_tick, 100, NULL);
+    // One white-headed sweep in the logo's blue, then the ring goes back to its state.
+    halo_sweep((halo_rgb_t){0x3A, 0x81, 0xC3}, 1600);
+}
+
+// ── Settings (long-press the status bar) ────────────────────────────────────
+// The panel's own settings: its Wi-Fi, and pairing with the attached machine.
+// Read-mostly; nothing here talks to the machine.
+static lv_obj_t *button(lv_obj_t *parent, int x, int y, int w, int h, const char *text, lv_event_cb_t cb)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_pos(b, x, y);
+    lv_obj_set_size(b, w, h);
+    surface(b, 14, true);
+    lv_obj_set_style_bg_opa(b, OPA_SURFACE_PRESS, LV_STATE_PRESSED);
+    lv_obj_t *l = lbl(b, T_BODY, C_TEXT, text);
+    lv_obj_center(l);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    return b;
+}
+
+static lv_obj_t *field(lv_obj_t *parent, int x, int y, int w, const char *placeholder, bool password);
+
+static void kb_show(lv_obj_t *ta)
+{
+    lv_keyboard_set_textarea(s_set_kb, ta);
+    set_vis(s_set_kb, ta != NULL);
+}
+
+static void ta_event(lv_event_t *e)
+{
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_FOCUSED || c == LV_EVENT_CLICKED) kb_show(lv_event_get_target(e));
+}
+
+static void kb_event(lv_event_t *e)
+{
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_READY || c == LV_EVENT_CANCEL) kb_show(NULL);
+}
+
+static lv_obj_t *field(lv_obj_t *parent, int x, int y, int w, const char *placeholder, bool password)
+{
+    lv_obj_t *t = lv_textarea_create(parent);
+    lv_obj_set_pos(t, x, y);
+    lv_obj_set_size(t, w, 52);
+    lv_textarea_set_one_line(t, true);
+    lv_textarea_set_password_mode(t, password);
+    lv_textarea_set_placeholder_text(t, placeholder);
+    lv_obj_set_style_text_font(t, T_BODY, 0);
+    lv_obj_set_style_text_color(t, lv_color_hex(C_TEXT), 0);
+    lv_obj_set_style_bg_color(t, lv_color_hex(C_GLASS), 0);
+    lv_obj_set_style_bg_opa(t, OPA_SURFACE_ACTIVE, 0);
+    lv_obj_set_style_border_width(t, 0, 0);
+    lv_obj_set_style_radius(t, 12, 0);
+    lv_obj_set_style_text_color(t, lv_color_hex(C_MUTED), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_add_event_cb(t, ta_event, LV_EVENT_ALL, NULL);
+    return t;
+}
+
+static void set_msg(const char *text, uint32_t color)
+{
+    set_text(s_set_msg, text);
+    lv_obj_set_style_text_color(s_set_msg, lv_color_hex(color), 0);
+}
+
+static void close_settings(lv_event_t *e)
+{
+    (void)e;
+    kb_show(NULL);
+    lv_textarea_set_text(s_set_pass, "");
+    set_vis(s_set, false);
+}
+
+static void save_wifi(lv_event_t *e)
+{
+    (void)e;
+    char code[32], msg[112];
+    const char *ssid = lv_textarea_get_text(s_set_ssid);
+    if (!ssid[0]) { set_msg("Type the network name first.", C_WARN); return; }
+    bool ok = panel_wifi_change(ssid, lv_textarea_get_text(s_set_pass), code, msg, sizeof(msg));
+    lv_textarea_set_text(s_set_pass, "");
+    kb_show(NULL);
+    if (ok) set_msg("Saved. Joining\xE2\x80\xA6", C_GREEN);
+    else set_msg(msg, C_WARN);
+}
+
+static void forget_wifi(lv_event_t *e)
+{
+    (void)e;
+    char code[32], msg[112];
+    kb_show(NULL);
+    if (panel_wifi_change(NULL, NULL, code, msg, sizeof(msg))) {
+        lv_textarea_set_text(s_set_ssid, "");
+        set_msg("Panel Wi-Fi forgotten.", C_GREEN);
+    } else {
+        set_msg(msg, C_WARN);
+    }
+}
+
+static void pair_machine(lv_event_t *e)
+{
+    (void)e;
+    set_msg(panel_id_accept() ? "Paired with the attached machine." : "No identified machine is attached.", C_GREEN);
+}
+
+static void build_settings(void)
+{
+    s_set = box(s_root, 0, BAR_H, W_SCR, H_SCR - BAR_H);
+    lv_obj_set_style_bg_color(s_set, lv_color_hex(C_BG_TOP), 0);
+    lv_obj_set_style_bg_grad_color(s_set, lv_color_hex(C_BG_BOT), 0);
+    lv_obj_set_style_bg_grad_dir(s_set, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_opa(s_set, LV_OPA_COVER, 0);
+    lv_obj_add_flag(s_set, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(lbl(s_set, T_TITLE, C_TEXT, "Panel settings"), PAD, 6);
+    button(s_set, W_SCR - PAD - 140, 2, 140, 48, "Close", close_settings);
+
+    s_set_info = lbl(s_set, T_SMALL, C_SUBTLE, "");
+    lv_obj_set_width(s_set_info, 404);
+    lv_obj_set_pos(s_set_info, PAD, 62);
+
+    const int x = 448, w = W_SCR - PAD - x;
+    lv_obj_set_pos(lbl(s_set, T_CAPTION, C_MUTED, "THIS PANEL'S WI-FI"), x, 62);
+    s_set_ssid = field(s_set, x, 88, w, "Network name", false);
+    s_set_pass = field(s_set, x, 148, w, "Password (blank: keep or open)", true);
+    button(s_set, x, 210, (w - 12) / 2, 52, "Save", save_wifi);
+    button(s_set, x + (w - 12) / 2 + 12, 210, (w - 12) / 2, 52, "Forget", forget_wifi);
+    s_set_msg = lbl(s_set, T_SMALL, C_SUBTLE, "");
+    lv_obj_set_width(s_set_msg, w);
+    lv_obj_set_pos(s_set_msg, x, 272);
+    s_set_pair = button(s_set, x, 338, w, 52, "Pair with this machine", pair_machine);
+
+    s_set_kb = lv_keyboard_create(s_set);
+    lv_obj_set_size(s_set_kb, W_SCR, 214);
+    lv_obj_align(s_set_kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+    // The keyboard's keys use LVGL's symbol glyphs (backspace, OK, arrows), which
+    // Roboto lacks: its own Roboto instance falls back to Montserrat for them.
+    lv_font_t *kbf = lv_tiny_ttf_create_data_ex(mmk_roboto_regular, mmk_roboto_regular_len, 24, LV_FONT_KERNING_NONE, 64);
+    if (kbf) kbf->fallback = &lv_font_montserrat_24;
+    lv_obj_set_style_text_font(s_set_kb, kbf ? kbf : T_BODY, LV_PART_ITEMS);
+    lv_obj_add_event_cb(s_set_kb, kb_event, LV_EVENT_ALL, NULL);
+    lv_obj_add_flag(s_set_kb, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_set, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void open_settings(lv_event_t *e)
+{
+    (void)e;
+    char ssid[33];
+    netcfg_wifi_ssid(ssid, sizeof(ssid));
+    lv_textarea_set_text(s_set_ssid, ssid);
+    lv_textarea_set_text(s_set_pass, "");
+    set_msg(panel_wifi_available() ? "Changes apply at once. Refused while the machine is busy."
+                                   : "This firmware has no panel Wi-Fi.", C_MUTED);
+    kb_show(NULL);
+    set_vis(s_set, true);
+}
+
+static void refresh_settings(const panel_model_t *m)
+{
+    if (lv_obj_has_flag(s_set, LV_OBJ_FLAG_HIDDEN)) return;
+    static const char *const pair[] = {"not identified", "paired", "paired (new)", "DIFFERENT machine"};
+    char wifi[80], b[640];
+    if (!m->wifi_ssid[0]) snprintf(wifi, sizeof(wifi), "not configured");
+    else if (m->wifi_up) snprintf(wifi, sizeof(wifi), "%s, %s", m->wifi_ssid, m->wifi_ip);
+    else snprintf(wifi, sizeof(wifi), "%s, not connected", m->wifi_ssid);
+    snprintf(b, sizeof(b),
+             "FillaPanel %s (%s, %s)\n"
+             "%s.local\n"
+             "Ethernet %s\n"
+             "Wi-Fi %s\n"
+             "Machine %s\n"
+             "%s%s%s%s%s\n"
+             "Machine Wi-Fi %s\n"
+             "Pairing: %s%s%s\n"
+             "HTTP API :%d, admin token %s%s%s",
+             esp_app_get_description()->version, ota_running_partition(), ota_image_state(),
+             m->hostname,
+             m->eth_up && m->my_ip[0] ? m->my_ip : "no link",
+             wifi,
+             m->machine_name,
+             m->mach_model[0] ? m->mach_model : "", m->firmware[0] ? "  \xC2\xB7  fw " : "", m->firmware,
+             m->mach_serial[0] ? "  \xC2\xB7  USB serial " : "", m->mach_serial,
+             m->mach_wifi_ip[0] ? m->mach_wifi_ip : "unknown",
+             pair[m->pair], m->paired_name[0] ? " with " : "", m->paired_name,
+             CONFIG_FILLA_PANEL_HTTP_PORT, netcfg_token_configured() ? "set" : "none (open)",
+             m->fiq_code[0] ? "\nFilla IQ pairing code " : "", m->fiq_code);
+    set_text(s_set_info, b);
+    set_vis(s_set_pair, m->pair == PM_PAIR_MISMATCH);
+}
+
+static void refresh(lv_timer_t *timer)
+{
+    (void)timer;
+    panel_model_t m;
+    panel_model_snapshot(&m);
+    // Ages and the demo's creeping values change every tick; redraw at least once a second.
+    static uint32_t ticks;
+    if (m.version == s_seen_version && (++ticks % 5)) return;
+    s_seen_version = m.version;
+
+    bool fresh = m.link == PM_LINK_UP && m.have_status && m.status_age_ms <= 5000;
+    scr_t s;
+    if (!fresh) s = SCR_CONN;
+    else if (m.state == PM_ALARM) s = SCR_ALARM;
+    else if (m.state == PM_CHANGE) s = SCR_CHANGE;
+    else if (m.state == PM_RUNNING || m.state == PM_HOLD || m.state == PM_PAUSED || m.state == PM_WAITING) s = SCR_RUN;
+    else s = SCR_IDLE;
+
+    uint32_t fg = C_TEXT, dotc = C_MUTED;
+    const char *state;
+    if (m.link == PM_LINK_DOWN) state = "Not connected";
+    else if (m.link == PM_LINK_CONNECTING) state = "Connecting";
+    else if (!fresh) state = m.transfer_active ? "Transferring" : "No status";
+    else state = pm_state_name(m.state);
+
+    switch (s) {
+    case SCR_CHANGE: {
+        uint32_t bg = item_color(m.kind, m.to_load);
+        fg = text_on(bg);
+        dotc = bg;
+        state = m.kind == PM_CONSUMABLE_TOOL ? "Tool change" : "Filament change";
+        set_ground(bg);
+        refresh_change(&m, bg, fg);
+        break;
+    }
+    case SCR_ALARM: dotc = C_RED;  set_ground(UINT32_MAX); refresh_alarm(&m); break;
+    case SCR_RUN:   dotc = m.state == PM_RUNNING ? C_GREEN : C_WARN; set_ground(UINT32_MAX); refresh_run(&m); break;
+    case SCR_IDLE:  dotc = m.state == PM_HOMING ? C_ACCENT : C_TEXT; set_ground(UINT32_MAX); refresh_idle(&m); break;
+    default:        set_ground(UINT32_MAX); refresh_conn(&m); break;
+    }
+    update_status_bar(&m, state, dotc, fg);
+    show(s);
+    refresh_settings(&m);
+    refresh_overlay(&m);
+}
+
+void ui_start(lv_display_t *disp, const machine_adapter_t *adapter)
+{
+    (void)disp;
+    s_adapter = adapter;
+    fonts_init();
+    s_root = lv_screen_active();
+    lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(s_root, 0, 0);
+    lv_obj_remove_flag(s_root, LV_OBJ_FLAG_SCROLLABLE);
+    set_ground(UINT32_MAX);
+
+    build_conn();
+    build_idle();
+    build_run();
+    build_change();
+    build_alarm();
+    build_settings();            // over the pages, under the status bar
+    build_status_bar();          // drawn over every page
+    build_overlay();             // update / restart covers every screen
+    build_splash();              // last: over everything, gone after a few seconds
+
+    refresh(NULL);
+    lv_timer_create(refresh, 200, NULL);
+}

@@ -1,0 +1,20 @@
+NuVoxel Panel
+Copyright 2026 NuVoxel
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This firmware includes or derives from:
+
+* Roboto font (main/fonts/mmk_roboto.c), Copyright Google LLC, Apache License 2.0.
+* Lucide icons (main/fonts/mmk_lucide.c, main/fp_icons.c), Copyright Lucide
+  Contributors, ISC License; portions derived from Feather, Copyright Cole
+  Bemis, MIT License.
+* nv_update (github.com/nuvoxel/nv-update), Apache License 2.0, built in as a
+  component.
+
+It is built with ESP-IDF and components from the Espressif and LVGL component
+registries, each under its own license (see COMPONENTS.md).
+
+Makera, Z1 and Carvera are trademarks of Makera Inc. This project is not
+affiliated with or endorsed by Makera. The Z1 protocol notes in docs/ were
+written from observation and from Makera's published open-source firmware.
