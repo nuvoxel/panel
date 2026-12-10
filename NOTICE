@@ -9,6 +9,10 @@ This firmware includes or derives from:
 * Lucide icons (main/fonts/mmk_lucide.c, main/fp_icons.c), Copyright Lucide
   Contributors, ISC License; portions derived from Feather, Copyright Cole
   Bemis, MIT License.
+* The screen's machine-control rules (main/adapters/makera_z1/z1_policy.c and
+  test/host/test_policy.c) are ported from Chris (didlawowo)'s Pi panel relay for
+  OpenSpindle (github.com/didlawowo/openspindle, tools/pi-panel/policy.py and
+  test_policy.py), Copyright (c) 2026 OpenSpindle contributors, MIT License.
 * nv_update (github.com/nuvoxel/nv-update), Apache License 2.0, built in as a
   component.
 
