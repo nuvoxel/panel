@@ -29,12 +29,13 @@ static const char *TAG = "fiq";
 
 static esp_mqtt_client_handle_t s_client;
 static volatile bool s_connected;
-static char s_hw[16];                 // "panel-" + last 3 MAC bytes, like Scan's "scan-XXXXXX"
+static char s_hw[20];                 // "panel-" + the full MAC (the server's unique key)
 static char s_secret[65];             // 32 random bytes as hex: the MQTT password
 static const char *s_protocol;
 static char s_token[72];
 static volatile bool s_paired;
 static char s_machine_id[48];
+static volatile bool s_token_changed; // a new registration issued a new token: reconnect MQTT
 
 
 bool fiq_report_enabled(void) { return true; }
@@ -142,6 +143,7 @@ static bool do_register(void)
     bool ok = false;
     const cJSON *tok = r ? cJSON_GetObjectItem(r, "deviceToken") : NULL;
     if (st == 200 && cJSON_IsString(tok)) {
+        if (strcmp(s_token, tok->valuestring)) s_token_changed = true;   // every POST issues a new token
         strlcpy(s_token, tok->valuestring, sizeof(s_token));
         s_paired = cJSON_IsTrue(cJSON_GetObjectItem(r, "paired"));
         const cJSON *code = cJSON_GetObjectItem(r, "pairingCode");
@@ -151,6 +153,9 @@ static bool do_register(void)
         if (s_paired) ESP_LOGI(TAG, "registered (already paired)");
         else ESP_LOGW(TAG, "enter pairing code %s on nuvoxel.com to add this panel",
                       cJSON_IsString(code) ? code->valuestring : "?");
+    } else if (st == 403) {
+        ESP_LOGE(TAG, "nuvoxel.com refused this panel's identity (HTTP 403): its device secret changed. "
+                      "Remove the station on nuvoxel.com to pair it again.");
     } else {
         ESP_LOGW(TAG, "registration failed (HTTP %d)", st);
     }
@@ -176,10 +181,15 @@ static void on_message(const char *channel, const char *data, int len)
         const cJSON *code = cJSON_GetObjectItem(o, "pairingCode");
         if (paired && !s_paired) { s_paired = true; nvs_save(); ESP_LOGI(TAG, "paired with nuvoxel.com"); }
         set_code(paired ? NULL : cJSON_IsString(code) ? code->valuestring : NULL);
-    } else if (!strcmp(channel, "config")) {
-        const cJSON *mid = cJSON_GetObjectItem(o, "machineId");
-        if (cJSON_IsString(mid) && strcmp(mid->valuestring, s_machine_id)) {
-            strlcpy(s_machine_id, mid->valuestring, sizeof(s_machine_id));
+    } else if (!strncmp(channel, "machine/", 8)) {
+        // fiq/s/<hw>/machine/<machineId>/config (retained): the owner picked this
+        // panel under "Connected through" for that machine.
+        const char *id = channel + 8, *end = strchr(id, '/');
+        size_t n = end ? (size_t)(end - id) : 0;
+        if (end && !strcmp(end, "/config") && n > 0 && n < sizeof(s_machine_id) &&
+            (strlen(s_machine_id) != n || strncmp(s_machine_id, id, n))) {
+            memcpy(s_machine_id, id, n);
+            s_machine_id[n] = 0;
             nvs_save();
             ESP_LOGI(TAG, "reporting for machine %s", s_machine_id);
         }
@@ -308,12 +318,19 @@ static void cloud_task(void *arg)
             if (!last_reg || now - last_reg > 5LL * 60 * 1000000) { last_reg = now; do_register(); }
             if (!s_token[0]) continue;
         }
+        if (s_client && s_token_changed) {               // MQTT logs in with the token: use the new one
+            esp_mqtt_client_stop(s_client);
+            esp_mqtt_client_destroy(s_client);
+            s_client = NULL;
+            s_connected = false;
+        }
+        s_token_changed = false;
         if (!s_client) start_mqtt();
         if (!s_paired && m.fiq_code[0] == 0 && now - last_reg > 15LL * 60 * 1000000) {
             last_reg = now; do_register();               // codes expire after 15 min: get a fresh one
         }
 
-        if (!s_connected) continue;
+        if (!s_connected || !s_paired) continue;         // unpaired: only "status" and "pair" are allowed
         if (now - last_tel > 30LL * 1000000) {
             last_tel = now;
             char t[384];
@@ -345,7 +362,7 @@ void fiq_report_start(const char *fiq_protocol)
     s_protocol = fiq_protocol;
     uint8_t mac[6];
     esp_efuse_mac_get_default(mac);
-    snprintf(s_hw, sizeof(s_hw), "panel-%02x%02x%02x", mac[3], mac[4], mac[5]);
+    snprintf(s_hw, sizeof(s_hw), "panel-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     nvs_load();
     if (strlen(s_secret) != 64) {        // first boot: make the device secret (kept in NVS, never shown)
         uint8_t r[32];
