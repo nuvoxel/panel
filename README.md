@@ -1,0 +1,38 @@
+# NuVoxel Panel
+
+Firmware for the NuVoxel Panel: a 4.3" touch screen with PoE that sits next to a
+machine, shows what it is doing, and bridges apps to it. The first machine it
+supports is the Makera Z1 (over USB), with a bridge that lets Makera's app and
+NuVoxel Machines reach the Z1 through the panel.
+
+Hardware: Waveshare ESP32-P4 4.3" (ws43) with the PoE back box. Target: ESP32-P4,
+ESP-IDF v5.5.5.
+
+* **docs/FILLA-PANEL.md**: how the panel works, its HTTP API, serial console,
+  firmware updates and rollback.
+* **docs/FILLA-PANEL-MAKERA-Z1.md**: the Z1 link and protocol notes.
+
+## Build
+
+```sh
+source ~/esp/esp-idf/export.sh
+git clone https://github.com/nuvoxel/nv-update ~/git/nv-update        # or set NV_UPDATE_DIR
+idf.py set-target esp32p4 && idf.py build
+```
+
+The build is offline: it takes LVGL and the Espressif components from an existing
+`managed_components/` folder (see COMPONENTS.md for the versions and
+`FILLA_PANEL_COMPONENT_CACHE`). The first install goes over USB with the
+bootloader (`idf.py flash`); later ones can go over the network.
+
+## Updates
+
+The panel checks this repo's [Releases](https://github.com/nuvoxel/panel/releases)
+once a day and installs when you ask it to (`update install` on the serial
+console, or `POST /api/v1/update/install`). Releases signed with NuVoxel's key are
+marked official; your own builds still install after a confirmation, and USB
+flashing always works. See [nv-update](https://github.com/nuvoxel/nv-update).
+
+## License
+
+Apache-2.0. See LICENSE and NOTICE.

@@ -1,0 +1,787 @@
+# FillaPanel — machine-side panel
+
+**SKU:** `filla-panel`
+
+A touch screen with an LED ring that lives **on** a machine: a CNC, a printer, a laser.
+It does three things:
+
+1. **Shows the job.** Machine state, big enough to read from across the shop (idle,
+   running, hold, change, alarm and why), position, the job's file, line and progress,
+   and what is loaded now and what to load next.
+2. **Bridges the machine onto wired Ethernet.** PoE in, one cable. Apps on the network
+   connect to the panel exactly as they would to the machine; the panel passes every byte
+   through unchanged.
+3. **Reports to Filla IQ** (optional). Live status over the same MQTT stack FillaScan
+   uses, so the dashboard's machine view and the bit / filament inventory can follow the
+   job.
+
+At a change — a bit on a CNC, a filament on a printer — the screen and the ring turn the
+color of what to load next, and the other half of the ring shows what comes out.
+
+It never starts, stops, moves or confirms anything on its own. E-stops stay hardwired.
+
+Each kind of machine is a **machine adapter**. The first is the **Makera Z1 / Z1 Pro**:
+see [FILLA-PANEL-MAKERA-Z1.md](FILLA-PANEL-MAKERA-Z1.md) for its feasibility study,
+protocol, safety rules and bench plan.
+
+## 1. Status
+
+**Firmware 0.2.0-dev. Bench: Ethernet → panel → USB → Z1 status works on a Z1 Pro, and
+the Z1's own Wi-Fi link (Spinnvill) and the panel's USB link work at the same time on an
+idle machine** ([Z1 §11](FILLA-PANEL-MAKERA-Z1.md#11-bench-test-plan-in-order-stop-at-the-first-failure)).
+
+| Part | State |
+|---|---|
+| Panel core (model, screen, halo, Ethernet, display, touch) | Builds offline for esp32p4. Board support is from the Media Keypad, where it is verified. Boots on the ws43 + backbox-poe (display, touch, halo, Ethernet bring-up). |
+| Machine-adapter interface | Written (`main/machine_adapter.h`); one adapter |
+| Identity and pairing | Learns the attached Z1's model, firmware and USB serial read-only; name and Wi-Fi address from its beacon or by hand; persisted, mismatch flagged (§11) |
+| HTTP API, updates, panel Wi-Fi | API v1 (Spinnvill's contract, §12), push and pull updates with rollback (§13), panel Wi-Fi over the C6 (§11). Builds clean; **not yet flashed** (first install is over USB) |
+| Makera Z1 adapter | Pass-through bridge + passive parser written; USB link **needs bench verification**; TCP relay link mirrors bitcue's proven arrangement. Protocol code has host tests. |
+| Filla IQ MQTT reporting | Written, off by default (`menuconfig`); registers like FillaScan (pairing code on screen), pulls updates once registered. Server side partly missing (§8). |
+| Bluetooth gamepad | BLE HID central on the P4 through the C6 (NimBLE over esp_hosted VHCI), pairing, bonds, standard-gamepad mapping, Spinnvill remote gamepad protocol v1 (§15). Protocol client tested against Spinnvill's own receiver; **Bluetooth untested on hardware**, and the ws43's factory C6 slave may not carry Bluetooth (§15) |
+| Screen | Six screens on the Media Keypad's fonts and theme (§5); boots on the ws43. A demo mode cycles them without a machine. Not yet seen against a live Z1 |
+| Enclosure | Parametric OpenSCAD; Z1 mount dimensions assumed, **measure before printing** |
+
+## 2. Hardware
+
+The same ws43 + backbox-poe stack as the Media Keypad, in a new printed housing.
+
+| Component | Part | Interface |
+|-----------|------|-----------|
+| MCU | ESP32-P4 on the ws43 (Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3), 360 MHz, 32 MB PSRAM, 16 MB flash | — |
+| Display | 4.3" 480×800 ST7701, run landscape 800×480 | 2-lane MIPI-DSI |
+| Touch | GT911 capacitive | I2C |
+| Ethernet | IP101GA on the backbox-poe carrier | RMII (P4 EMAC) |
+| Power | 802.3af PoE on the backbox-poe carrier → 5 V | RJ45 |
+| Status light | 24-LED halo ring (SK6812SIDE) behind a printed light guide | GPIO48 via 74AHCT |
+| Machine link | USB host on the ws43's native USB-C #1 (P4 HS OTG) | USB 2.0 HS |
+| Console | ws43 USB-C #2 (USB-UART) | UART0 |
+| Wi-Fi (optional) | ESP32-C6 on the ws43 via esp_hosted | SDIO, 4-bit, reset GPIO54 |
+| Bluetooth LE (gamepad) | the same C6, its controller reached over esp_hosted's VHCI (§15) | same SDIO link |
+| Unused | audio codecs, microSD | — |
+
+Pin map: `firmware/filla-panel/main/board.h`. Hardware details and open questions about
+VBUS on USB-C #1: [FILLA-PANEL-MAKERA-Z1.md §3](FILLA-PANEL-MAKERA-Z1.md#3-hardware-mapping).
+
+**Connectivity:** wired Ethernet (DHCP) is the panel's link. The panel's own Wi-Fi (through
+the C6) is optional and off until configured; Ethernet stays preferred (§11).
+
+**Firmware:** ESP-IDF 5.5.5 + LVGL 9 (FillaScan and FillaShelf use PlatformIO/Arduino; the
+P4's MIPI-DSI, EMAC and USB host need IDF directly).
+
+## 3. Architecture
+
+```
+                 ┌──────────────────────── FillaPanel (ESP32-P4) ─────────────────────────┐
+ apps on the ──► │  machine adapter (exactly one compiled in)                             │ ──► machine
+ network         │    e.g. Makera Z1: TCP :2222 ⇄ pass-through ⇄ USB | TCP link           │
+ (Ethernet, PoE) │        │ observes (passive)                                            │
+                 │        ▼                                                               │
+                 │  panel_model — state, position, current / to-load / next, job, alarm   │
+                 │        │                     │                       │                 │
+                 │        ▼                     ▼                       ▼                 │
+                 │   LVGL screen           24-LED halo         Filla IQ reporter (MQTT)   │
+                 └────────────────────────────────────────────────────────────────────────┘
+```
+
+- **`machine_adapter_t`** (`main/machine_adapter.h`) — what an adapter provides: an id, a
+  display name, the Filla IQ protocol it reports as, what gets swapped at a change (tool
+  or filament), `start()`, and optional operator actions (today only `feed_hold`, which
+  must refuse unless it is safe right now; NULL hides the button).
+- **`panel_model`** (`main/panel_model.h`) — the machine-independent picture. The adapter
+  writes it under a lock; the screen, halo and reporter read snapshots and never know
+  which machine is behind it. States: idle, running, hold, paused, change, waiting,
+  homing, alarm, asleep.
+- **`gcode_scan`** — a generic streaming scanner that learns a job's change sequence
+  (M6 / T*n*) from file bytes an adapter sees, so the panel can show the *next* bit before
+  the machine stops for it.
+
+**Single owner.** The app connected through the panel owns the machine. The panel
+observes; the only bytes it may originate are the adapter's documented status polls and,
+if enabled, a feed hold. The Z1 adapter's rules are in
+[FILLA-PANEL-MAKERA-Z1.md §8](FILLA-PANEL-MAKERA-Z1.md#8-safety-rules).
+
+## 4. Firmware
+
+`firmware/filla-panel/` — ESP-IDF project, target esp32p4.
+
+| File | Role |
+|---|---|
+| `main/main.c` | bring-up: NVS/netif → model → settings → mDNS → identity → update guard → halo/display/UI → adapter → Ethernet → panel Wi-Fi → HTTP API → Filla IQ → console |
+| `main/panel_id.c` | which machine is attached, pairing, mismatch, hostname (§11) |
+| `main/netcfg.c` | the panel's settings in NVS: Wi-Fi, hostname, admin token, gamepad target |
+| `main/panel_wifi.c` | the panel's Wi-Fi station over esp_hosted (§11) |
+| `main/mdns_lite.c` | minimal mDNS responder: `<hostname>.local` |
+| `main/webapi.c` | the HTTP API (§12) |
+| `main/ota.c` | idle gate and screen glue over nv_update (writer, restart, rollback) (§13) |
+| `main/update.c` | release checks and installs from GitHub (§13) |
+| `main/release_key.h` | public key that marks official releases (§13) |
+| `main/console.c` | serial console (§14) |
+| `main/gamepad.c` | the pad as it is now, the pairing window, the link task that sends it to Spinnvill (§15) |
+| `main/gp_ble.c` | the Bluetooth LE transport: NimBLE central, bonding, HID-over-GATT, battery, signal (§15) |
+| `main/gp_hid.c` | HID Report Map parser and standard-gamepad mapping (pure C, host-tested) |
+| `main/rgp.c` | Spinnvill's remote gamepad protocol v1 (pure C, host-tested; `test/host/rgp-spinnvill.sh` runs it against Spinnvill's receiver) |
+| `tools/panelctl.py`, `tools/ota-push.sh` | push updates, reboot, Wi-Fi, pairing from a computer (§13) |
+| `main/machine_adapter.h` | the adapter interface |
+| `main/panel_model.c` | the model; derives the halo pattern; consumable colors |
+| `main/gcode_scan.c` | streaming change-sequence scanner |
+| `main/ui.c` | LVGL screens (§5) |
+| `main/nuvoxel_logo.c`, `tools/gen-logo.py` | the boot splash's NuVoxel logo, generated from nuvoxel.com's SVG (§5) |
+| `main/ui_demo.c` | UI demo mode: made-up machine data, off by default (§5) |
+| `main/fonts/` | Roboto + Lucide TTFs, embedded; from the Media Keypad |
+| `main/fp_icons.c`, `tools/gen-icons.py` | Lucide icons the keypad's font subset lacks (zap, now unused, and gamepad-2 for the pad), as A8 images generated from Lucide's SVGs |
+| `main/fiq_report.c` | Filla IQ registration, MQTT reporter, update pull (§8, §13) |
+| `main/bsp_ws43.c`, `eth.c`, `halo.c`, `board.h` | board support, from the Media Keypad (Apache-2.0) |
+| `main/adapters/makera_z1/` | the Makera Z1 adapter ([details](FILLA-PANEL-MAKERA-Z1.md#5-firmware-structure-this-adapter)) |
+| `test/host/` | host-compiled checks of the protocol code |
+| `COMPONENTS.md` | third-party components and where the offline build finds them |
+
+```sh
+source ~/esp/esp-idf/export.sh
+cd firmware/filla-panel
+idf.py set-target esp32p4 && idf.py build     # Makera Z1 adapter, USB link (default)
+idf.py menuconfig                             # FillaPanel → Machine, Filla IQ reporting, Z1 adapter options
+./test/host/run.sh                            # protocol checks, no IDF needed
+```
+
+The build is offline: the IDF Component Manager is disabled, and the display/LED
+components come from an existing local cache (`COMPONENTS.md`,
+`FILLA_PANEL_COMPONENT_CACHE`). MQTT, cJSON and TLS are IDF's built-in components.
+
+**Adding an adapter:** a folder under `main/adapters/<name>/` with a `g_machine_adapter`
+definition, a choice entry under *FillaPanel → Machine* in `Kconfig.projbuild`, and an
+`elseif()` in `main/CMakeLists.txt`.
+
+**Updates, network, API:** §11–§14.
+
+## 5. Screens (landscape 800×480)
+
+Readable from 1–2 m across a shop: nothing smaller than 18 px, readouts 32–48 px,
+headlines 56–96 px, the bit to load 200 px. Roboto's figures are tabular, so numbers
+do not jitter as they count. The look is the Media Keypad's (§10): its indigo-to-blue
+ground, glass cards, palette and fonts, laid out for landscape.
+
+The screen is chosen from `panel_model` alone — no machine commands — by an `lv_timer`
+on the LVGL task that reads a snapshot every 200 ms (`refresh()` in `main/ui.c`).
+
+**Boot splash:** at power-on the NuVoxel logo, "FillaPanel" and "Firmware *version* ·
+*machine*" cover the screen on the usual ground, while the halo does one sweep round the
+ring in the logo's blue with a white head, then returns to its state (§6). The splash
+stays at least 2 s and until the machine's first status, but never more than 4 s, then
+fades (0.4 s) to whichever screen is already live underneath. It is UI only: the
+network, the bridge and the adapter start beside it, and the screens refresh under it.
+`build_splash()` in `main/ui.c`. The logo is `main/nuvoxel_logo.c` (520×63 ARGB8888,
+~128 KiB of flash), generated by `tools/gen-logo.py` from nuvoxel.com's
+`apps/web/public/nuvoxel-logo.svg` with the navy "NU" recolored white for the dark
+ground (needs `rsvg-convert` and Pillow; rerun it if the logo changes).
+
+**Status bar (every screen):** a state dot and word, the machine name; on the right
+the gamepad once one is paired (§15: its icon and battery, green while it drives a
+Spinnvill, "Away" when it is not connected, "Pairing… 42 s" while pairing, and an amber
+**ARMED** chip while Spinnvill's last ack said armed), whether an app is connected through
+the panel (its address), the link to the machine (USB / Wi-Fi) and the panel's Ethernet address.
+
+| Screen | When | Shows |
+|---|---|---|
+| **Not connected** | no link, connecting, or linked with no status for 5 s | "Looking for / Connecting to / Waiting for the *machine*", the link detail, the panel's Ethernet address |
+| **Ready** | idle, homing, asleep | "Ready" (or Homing / Asleep), firmware, the tool in the spindle with its color and description ("No tool" when nothing is loaded, the probe and the laser named, their number small under the name: "Probe · T9999", "Laser · T8888" in an amber frame, no caption, with the module's drawing), work or machine position X/Y/Z, and with no app connected the address to connect to (a connected app shows only in the header, as its icon and address) |
+| **Running** | running, feed hold, paused, waiting | the bit cutting now on a card in its color ("Held with" / "Paused with" when stopped; the laser module as "LASER IN USE · Laser", its number small, the module's drawing on an amber card), the next change and its line (or "no more changes"), job name, percent and bar (amber while held), elapsed, time left (estimated from elapsed and percent; the row is hidden until it can be estimated), line, then X/Y/Z, feed and spindle RPM, or **LASER** power % with the laser fitted. When the job's file did not cross the panel the NEXT card is dropped, the tool card takes its room, and one quiet line says "File sent another way · next tool not known" ("Started another way" when even the file name is unknown) |
+| **Tool change** | change | the whole screen in the color of the bit to load: "Tool change *k* of *n*", LOAD, the bit number at 200 px and its description, a chip in the color of the bit coming out, "Load T*n*, then confirm on the machine", and what comes after. A change to the laser module: amber screen, "Laser" with T8888 small beside it, the module's drawing, "Fit the laser module, then confirm on the machine". The halo matches (§6) |
+| **Machine stopped** | alarm | red frame, the alarm text large, the code and what to do, position and tool |
+
+For a filament adapter the same screens say "Filament change", "Printing with", F*n*.
+
+Over every screen: the **status bar** (state, "Panel for *machine*" / "Wi-Fi *its address* ·
+this panel *address*", app and link icons; long-press opens **Panel settings**: identity,
+version, partition, addresses, the panel's Wi-Fi with an on-screen keyboard, and "Pair with
+this machine" when a different machine is attached), and the **update overlay** (progress
+bar while an update is written; "Restarting…" under the splash's NuVoxel logo before a
+restart). §11, §13.
+
+The touch **Hold** button (long-press 1 s) appears on the Running screen only while
+running, and only when the adapter offers a feed hold
+(`FILLA_PANEL_Z1_FEED_HOLD_BUTTON`, off by default).
+
+**Orientation:** menuconfig → *FillaPanel → Screen → Screen orientation*: landscape
+(default) or landscape flipped 180°. The screens are laid out for landscape only.
+
+**Demo mode:** menuconfig → *FillaPanel → Screen → UI demo* (`FILLA_PANEL_UI_DEMO`,
+off by default). The machine adapter and the Filla IQ reporter are **not started**;
+a task writes sample states into the model every 6 s (configurable) — not connected,
+connecting, no status, ready with no tool, ready with T1, running, feed hold, three
+tool changes (T2, the probe, T3), running the last bit, paused, alarm, a change to the laser
+module (T8888), lasering, a job whose file the panel never saw, a laser job started over
+Wi-Fi, homing — with a sample bit catalog and a synthetic job fed
+to `gcode_scan`, so the real screen and halo code render them. The status bar says
+DEMO. Turn it off for real use (`idf.py menuconfig`, or set
+`# CONFIG_FILLA_PANEL_UI_DEMO is not set` in `sdkconfig`, then build and flash).
+
+## 6. Halo states
+
+| Condition | Pattern | Color |
+|---|---|---|
+| Boot splash (once, 1.6 s, over whatever is underneath) | sweep: wipe round with a white head, then fade | NuVoxel blue |
+| Booting / no link to the machine | chase | blue |
+| Linked, no fresh status (>5 s) | chase | gray |
+| Idle | solid, dim | white |
+| Running | solid | green |
+| Hold / paused / waiting | breathe | amber |
+| **Change** | split ring: half **to load**, half coming out (breathe in the load color if nothing is in) | consumable colors (§8) |
+| Homing | chase | cyan |
+| Alarm | blink 2 Hz | red |
+| Asleep | off | — |
+
+Source of truth: `update_halo()` in `main/panel_model.c` (the boot sweep: `halo_sweep()`
+in `main/halo.c`, started by the splash); keep this table in step with it.
+
+## 7. Enclosure
+
+`hardware/filla-panel/` — parametric OpenSCAD, our own design after the concept of
+JourneyOnLabs/bitcue's housing (no files copied): a snap-together box that hangs on a
+tilt mount, or sits on a table stand. It keeps the Media Keypad's ws43 + backbox stack
+dimensions and the halo light guide, and adds the RJ45 (PoE) and ws43 USB-C #1 openings
+with strain relief, facing down and away from chips and dust.
+
+The box and the stand are machine-independent. The first mount is for the front of the
+Makera Z1's base (`z1mount`); its dimensions are assumed and listed in that folder's
+README for measuring. `./build.sh` writes `stl/filla-panel-*.stl`.
+
+## 8. Filla IQ reporting
+
+Optional (`menuconfig` → *FillaPanel → Filla IQ reporting*, off by default). The panel
+works fully without it.
+
+Same broker, auth and topic scheme as FillaScan (`firmware/scan-station/src/fiq_mqtt.cpp`):
+MQTT over TLS to `mqtts://mqtt.fillaiq.com:8883`, username = device token, hardware id =
+the eFuse MAC in lowercase hex.
+
+| Topic | QoS / retain | Payload |
+|---|---|---|
+| `fiq/d/<hw>/status` | 1 / retained (also the last will) | `{"online":true\|false}` |
+| `fiq/d/<hw>/telemetry` | 0, every 30 s | `{version, sku:"filla-panel", uptime, freeHeap, ipAddress, adapter}` |
+| `fiq/d/<hw>/machine/<machineId>` | 0, on change (≥ 2 s apart) and every 30 s | the panel model, below |
+
+```json
+{
+  "protocol": "makera", "adapter": "makera-z1", "machineName": "Z1-Workshop",
+  "firmware": "…", "linked": true, "fresh": true,
+  "state": "change", "stateWord": "Tool",
+  "position": {"x": 112.5, "y": 40.25, "z": 3.0, "work": true},
+  "feedRate": 0, "spindleRpm": 0,
+  "consumable": "tool", "current": 1, "toLoad": 3,
+  "job": {"active": true, "file": "gcodes/front-panel.nc", "line": 15433, "percent": 37,
+          "elapsedS": 6120, "next": 5, "nextLine": 18820, "changesTotal": 4, "changesDone": 1},
+  "alarm": {"code": 0, "message": ""}
+}
+```
+
+`machine/<machineId>` is the channel FillaScan already uses to relay Bambu status; the
+server's `handleMachineStatus()` stores it in `machines.liveStatus` after
+`normalizeStatus(machines.protocol, payload)`.
+
+**Server side — TODO, not built:**
+
+- a `makera` value in `machine_protocol` and a plugin in `web/src/lib/machines/plugins/`
+  that maps the payload above onto `NormalizedMachineStatus` (state words, `position`,
+  `spindleRpm`, `feedRate`, `error`);
+- registering a panel as a device: the panel now registers exactly as FillaScan does
+  (`POST /api/v1/devices/pair` with `{hardwareId, sku:"filla-panel", firmwareVersion,
+  firmwareChannel, capabilities}` → `{deviceToken, paired, pairingCode,
+  expiresInSeconds}`; the code is shown on the idle screen and in settings; pair status on
+  `fiq/s/<hw>/pair/status`, machine id on `fiq/s/<hw>/config`). Token, machine id and
+  paired flag persist in NVS (`fp_fiq`); the Kconfig token and machine id remain overrides.
+  But telemetry from a hardware id that is not a scan station is still ignored
+  server-side (`resolveStation()`);
+- Firmware updates do **not** come from the platform any more (no `/firmware/check`, no
+  `fiq/s/<hw>/ota`): they come from GitHub Releases, §13.
+- Unlike FillaScan the panel burns **no** eFuse HMAC key: its identity is the eFuse MAC
+  and the device token in NVS.
+
+Telemetry and the machine payload now also carry the identity: `machineModel`,
+`machineSerial`, `machineWifiIp`, `pairing`, `hostname`, `ethernetIp`, `wifiIp`.
+
+### Colors
+
+Placeholder palette today: T1 red, T2 orange, T3 yellow, T4 green, T5 blue, T6 violet,
+T7 pink, T8 teal (repeating); the probe white; no tool gray; the laser module warning amber
+(#FFB800) — which numbers are the probe, the laser and "none" is the adapter's to say
+(`machine_adapter_t.tool_kind`; the Z1's T0, T8888 and −1). The panel model has a
+small catalog (`panel_model_set_consumable_info()`: description and color per number,
+T0–T15) that overrides the palette and gives the screens a description ("60° V-bit,
+0.1 mm tip"). Spinnvill fills the descriptions and the bits' drawings through
+`PUT /job` (§12); colors still come only from the demo. The intent is that Filla IQ
+supplies colors too:
+
+- **Bits:** the CNC bit catalog (`cnc/bits.yaml`, heading for the inventory tables)
+  already records each bit's `ring_color`; the job's tool table maps T*n* to a bit key.
+  The panel would receive T*n* → {color, name, bin} for the running job on its config
+  topic, and could report the bits a job used so inventory sees wear.
+- **Filaments:** the spool's `color_hex` from Filla IQ inventory, or the AMS slot color a
+  Bambu adapter reports.
+
+## 9. Future adapters (notes only — nothing built)
+
+Filla IQ already talks to these machines from the server or from FillaScan; a panel
+adapter would observe the same data from beside the machine.
+
+- **Bambu** (local MQTT `device/<serial>/report`, as FillaScan's `bambu_mqtt.cpp` relays
+  today): state, layer progress, AMS tray in use and next tray → filament colors at a
+  change. Not a bridge — the printer has its own network; the panel would be a client.
+- **Klipper** (Moonraker websocket): print state, `print_stats`, toolchanger / MMU
+  status. Client, not bridge.
+- **GRBL / other serial CNCs:** the Z1 pattern again — a TCP-to-serial pass-through with a
+  passive parser, over the same USB host port.
+
+An adapter that is a client rather than a bridge simply does not open a northbound port.
+
+## 10. Credits
+
+- The screens' foundation: the Media Keypad's UI ([nuvoxel/MMKeypad](https://github.com/nuvoxel/MMKeypad)
+  `firmware-idf/main/ui.c`, Apache-2.0) — its design tokens (ground gradient, glass
+  surfaces, palette, button and dot styles), type roles extended for distance, and
+  its fonts copied unchanged into `main/fonts/`: the embedded Roboto Regular/Medium
+  TTFs (`mmk_roboto.c`; Roboto is Apache-2.0) and the Lucide icon subset
+  (`mmk_lucide.c`; Lucide is ISC/MIT), rendered with LVGL's Tiny TTF engine as the
+  keypad does on large panels.
+- The boot splash: the Media Keypad's NuVoxel splash (`ui_splash()` in
+  [nuvoxel/MMKeypad](https://github.com/nuvoxel/MMKeypad) `firmware-idf/main/ui.c`,
+  Apache-2.0) — a centered logo on a full-screen layer over the already-built UI,
+  removed by an LVGL timer. The keypad's `splash.png` bakes the logo onto a white field
+  and its `logo.png` has the navy "NU", which vanishes on this dark ground, so the panel
+  takes the same artwork from its vector source instead, the NuVoxel logo on nuvoxel.com
+  (`apps/web/public/nuvoxel-logo.svg`), with "NU" in white.
+- Board support (`bsp_ws43.c`, `eth.c` with the IP101 rev-C loopback fix, the halo LED
+  plumbing, pin map) and the light-guide outline: the Media Keypad,
+  [nuvoxel/MMKeypad](https://github.com/nuvoxel/MMKeypad) (Apache-2.0).
+- The idea of a relay with a screen that Makera Studio connects through, the bit-color
+  tool change, the screen set (cutting now / next, load in the bit's color with what
+  comes out, machine stopped with the reason) and the housing concept:
+  JourneyOnLabs/bitcue (GPL-3.0; no code, assets or 3D files copied — ours is written
+  from its README, screenshots and photos).
+- Makera protocol facts: MakeraInc/MakeraZ1Firmware, Carvera-Community/Carvera_Controller,
+  ChanSmith/z1-monitor, and Spinnvill's `src/machine/firmware/makera/`.
+
+## 11. Network, identity and pairing
+
+**Links.** Ethernet (DHCP) is the panel's link. Panel Wi-Fi runs **beside** it when
+configured, never instead: the Wi-Fi interface has route priority 10 against Ethernet's
+50, so the default route stays on Ethernet while it is up. The bridge (TCP 2222), the
+HTTP API (80), mDNS and the discovery beacon listen on every interface; the beacon goes to
+each interface's subnet. Nothing is forwarded between the two networks. Panel Wi-Fi is
+the **panel's** network; nothing here ever changes the Z1's own Wi-Fi.
+
+**Panel Wi-Fi** (`CONFIG_FILLA_PANEL_WIFI`, default on): the ws43's ESP32-C6 through
+esp_hosted 2.12.13 + esp_wifi_remote over SDIO (the Media Keypad's setup: 4-bit, 40 MHz,
+reset GPIO54 active-high). The hosted link to the C6 is brought up only when an SSID is
+configured (lazily, at the first `esp_wifi_init`); with no SSID the panel never starts Wi-Fi.
+The C6 runs the esp_hosted slave firmware the ws43 ships with, as on the Media Keypad;
+the same link carries the gamepad's Bluetooth (§15), and whichever starts first brings it up. Settings live
+in NVS (`fp_net`: `ssid`, `pass`); the password is never logged or returned. Changes apply
+at once, no restart, and are refused unless the machine is idle (the gate in §13). Set it
+by `POST /api/v1/wifi`, the settings screen (long-press the status bar; on-screen keyboard),
+or the console (`wifi set`). No static IP yet: DHCP only.
+
+**Hostname and mDNS.** `fillapanel-<machine slug>` (`Makera_Z1P_000123` →
+`fillapanel-z1p-000123`), or `fillapanel-<last 3 MAC bytes>` until a machine is known, or an
+override (`POST /api/v1/hostname`, console `hostname`). Used for DHCP (from the next lease)
+and answered by a small built-in mDNS responder as `<hostname>.local` (A records only).
+It is also the panel's **ID** in the API and for the remote gamepad.
+
+**Identity of the attached machine** (Z1 details: [Z1 §4.6](FILLA-PANEL-MAKERA-Z1.md#46-identity-read-only)).
+The adapter learns, read-only: model (status `C:`), firmware (`version`), and the USB
+serial string at enumeration. A Z1's **name** and **Wi-Fi address** come only from its UDP
+3333 beacon, which reaches the panel only when the panel shares the Z1's subnet (e.g.
+panel Wi-Fi on the Z1's network); otherwise set them by hand (`POST
+/api/v1/machine/pair {"name", "wifiIp"}`, console `pair name|wifi-ip`, or
+`CONFIG_FILLA_PANEL_Z1_MACHINE_NAME`).
+
+**Pairing.** NVS `fp_pair` keeps the machine the panel belongs to (name, model, firmware,
+Wi-Fi address, USB serial). The first identified machine is adopted (`new`, then `ok`).
+A different one (USB serial differs, else name differs) is `mismatch`: the status bar
+says "Different machine: … (paired: …)", `/info` says `"pair":"mismatch"`, and the pairing
+is **not** overwritten until someone accepts it (settings screen button, `POST
+/api/v1/machine/pair {"action":"accept"}`, console `pair accept`).
+
+**Discovery beacon** (UDP 3333, every second, each interface, only while the machine link
+is up), exactly the Z1's five-field form:
+
+```
+<Z1 name>_panel,<panel ip>,<bridge port>,<busy>,<Z1 state>
+Makera_Z1P_000123_panel,192.168.1.52,2222,0,Idle
+```
+
+`busy` is 1 while an app holds the bridge; the state is the Z1's state word, `Unknown`
+when stale. Until the name is known the hostname stands in
+(`fillapanel-a1b2c3_panel`). Spinnvill reads the `_panel` suffix as a route to the machine
+named before it, and its parser takes four or five fields only, so everything else is in
+`GET /api/v1/info`.
+
+**Status bar.** "Panel for Makera_Z1P_000123" over "Wi-Fi 192.168.2.22 · this panel
+192.168.1.52", the app and link icons on the right. Long-press the bar for settings.
+
+## 12. HTTP API (version 1)
+
+**One source of truth.** The contract is Spinnvill's *Panel API, version 1*
+(`docs/fillapanel.md` in Spinnvill, branch `spinnvill/feat/remote-gamepad`), which this
+firmware implements. This section mirrors it as built and adds the panel's
+**extensions**, which Spinnvill ignores. If the two disagree, change both.
+
+Plain HTTP on port 80 (`CONFIG_FILLA_PANEL_HTTP_PORT`), paths under `/api/v1`, JSON
+answers, `Cache-Control: no-store`, CORS `*`. Calls that change anything need
+`Authorization: Bearer <admin token>`: 16–64 printable ASCII characters without spaces,
+set by the console (`token set`) or `CONFIG_FILLA_PANEL_ADMIN_TOKEN` (NVS wins). It is
+compared in constant time (SHA-256 digests) and never logged; a wrong token costs 500 ms.
+The token is **optional**. The Z1 itself asks nothing of anyone on its network, so an
+open panel does the same: with no token configured, every call is accepted without one,
+and `/info` reports `adminConfigured: false`. Setting a token locks the changing calls.
+
+**Refusals:** any non-2xx with
+
+```json
+{ "error": "busy", "reason": "The machine is running a job.", "detail": "machine_running" }
+```
+
+| `error` | HTTP | `detail` (stable, extension) |
+|---|---|---|
+| `unauthorized` | 401 | `unauthorized` (missing or wrong token) |
+| `busy` | 409 | idle gate: `file_transfer`, `machine_state_unknown`, `machine_running`, `machine_hold`, `machine_paused`, `machine_tool_change`, `machine_alarm`, `machine_waiting`, `machine_homing`, `job_active`; panel: `update_in_progress`, `restart_pending`, `no_machine` |
+| `invalid` | 400 / 411 | `bad_request`, `bad_size`, `bad_image`, `incomplete` |
+| `unsupported` | 404 / 405 / 501 | `not_found`, `method_not_allowed`, `gamepad_unsupported`, `wifi_unavailable` |
+| `failed` | 500 | `write_failed`, `no_ota_slot`, `no_memory`, `no_session`, `save_failed` |
+
+`reason` is a sentence to show as written (≤ 200 characters). **Success** is 2xx with
+`{"message": "…"}` (≤ 300 characters) plus any fields listed below.
+
+### `GET /log` — never needs the token
+
+The panel's recent log (64 KiB by default, `CONFIG_FILLA_PANEL_LOGBUF_KB`) as plain text,
+colors stripped — the same lines the serial console prints. `?since=N` returns only text
+after byte offset N; the reply's `X-Log-Next` header is the N for the next call, and
+`X-Log-First` the oldest offset still held (a gap means older text was overwritten).
+`panelctl.py log HOST [-f]` prints it, and follows it with `-f`.
+
+### `GET /screen` — never needs the token
+
+What the display shows now, as a 24-bit BMP (800×480 landscape, about 1.15 MB), rendered
+again by LVGL (`lv_snapshot`) in the orientation a person facing the panel sees, with the
+top layer (settings page, keyboard) blended over the screen. `X-Screen-Seq` counts captures.
+It takes the LVGL lock for the render (tens of ms); poll it no faster than every second or two.
+
+### Halo over the API
+
+`/info` carries `"halo": {"pattern", "color", "color2", "brightness", "leds": 24}` — what
+the ring is showing now, so a client can draw a matching animation. The patterns, as
+`halo.c` renders them on a 25 ms tick:
+
+| pattern | what it does |
+|---|---|
+| `off` | dark |
+| `solid` | every LED `color` |
+| `breathe` | whole ring `color`, level 0.15 → 1 → 0.15 on a cosine, 2.5 s period |
+| `chase` | a comet in `color`: head moves one LED per 50 ms (1.2 s a lap), 6-LED linear fading tail |
+| `blink` | whole ring `color`, 250 ms on / 250 ms off |
+| `split` | LEDs 0–11 `color` (bit to load), 12–23 `color2` (bit coming out) |
+
+LED 0's physical position on the ring is not confirmed yet (see `halo.c`).
+
+### `GET /info` — no token
+
+```json
+{
+  "product": "FillaPanel", "api": 1, "id": "fillapanel-z1p-000123",
+  "version": "0.2.0-dev", "uptimeS": 5321,
+  "machine": {
+    "adapter": "makera-z1", "attached": true, "name": "Makera_Z1P_000123",
+    "model": "Z1 Pro", "wifiIp": "192.168.2.22", "link": "usb",
+    "pair": "ok", "pairedName": "Makera_Z1P_000123",
+    "firmware": "1.1.4.0.1.13", "serial": null, "linkState": "up",
+    "linkDetail": "USB 303a:4002", "fresh": true, "state": "idle",
+    "stateWord": "Idle", "jobActive": false
+  },
+  "network": {
+    "ethernet": { "up": true, "ip": "192.168.1.52" },
+    "wifi": { "configured": true, "up": false, "ssid": "Shop", "ip": null, "rssi": null,
+              "passwordSet": true, "available": true },
+    "httpPort": 80
+  },
+  "system": { "state": "normal", "progress": -1, "message": "" },
+  "idle": { "ok": true, "reason": null, "detail": null },
+  "adminConfigured": true,
+  "gamepad": { "supported": true, "checked": true, "pairing": false,
+               "paired": { "name": "Xbox Wireless Controller", "address": "a4:c1:38:00:00:01" },
+               "connected": true, "battery": 80, "rssi": -61,
+               "spinnvill": { "host": "192.168.1.10", "port": 7731, "linked": true, "armed": false },
+               "detail": "Gamepad connected", "pairingLeftS": 0 },
+  "panel": { "announcedAs": "Makera_Z1P_000123_panel", "hostname": "fillapanel-z1p-000123",
+             "sku": "filla-panel", "hardwareId": "30eda0a1b2c3", "project": "filla_panel",
+             "built": "Dec  8 2026 14:48:00", "idf": "v5.5.5", "partition": "ota_0",
+             "imageState": "valid" },
+  "bridge": { "port": 2222, "appConnected": true, "appIp": "192.168.1.10",
+              "transferActive": false },
+  "fillaiq": { "enabled": false, "registered": false, "pairingCode": null }
+}
+```
+
+Contract fields as Spinnvill specifies them: `machine.name` and `pairedName` are `""`
+when unknown; `machine.link` is how the panel is built to reach the machine (`usb` or
+`tcp`; `machine.attached` and the extension `linkState` say whether it is up); every IP is
+a private, link-local or loopback IPv4 or `null`; `system.state` is `normal`, `updating`,
+`update-pending` or `restarting`, `progress` 0–100 while updating else −1; `idle` is the gate
+in §13 plus the panel's own update/restart. `gamepad` is §15: `supported` is false when the
+firmware or the C6 has no working Bluetooth (the extension `detail` says why); the
+extension `checked` is false until Bluetooth has really been tried — the C6 is only woken
+when a pad is paired or bonded, so before that `supported: true` means "not ruled out", `connected`
+only while reports flow on a live link, `battery` and `rssi` `null` when unknown;
+`spinnvill` is the stored target with `linked` (a session is open: acked within the last
+second) and `armed` (that ack said armed), or `null`, never the key. Extensions: everything
+under `panel`, `bridge`, `fillaiq`, `network.httpPort`, `wifi.passwordSet`/`available`,
+`idle.detail`, `gamepad.detail`/`pairingLeftS`, and `machine.firmware`…`jobActive`.
+
+### Calls with the token
+
+| Call | Body | Success | Notes |
+|---|---|---|---|
+| `GET /auth` | — | 200 | checks the token |
+| `POST /wifi` | `{"ssid": "Shop", "password": "…"}` | 200 | idle gate; `ssid` ≤ 32, `""` forgets; `password` 8–63, or `""` = open network, or keep the stored password when the SSID is the stored one. Extension: `{"clear": true}` forgets |
+| `POST /reboot` | none (any body is ignored) | **202** | idle gate; the app's socket is closed first, screen shows "Restarting…"; the machine is never touched |
+| `POST /ota` | image, `application/octet-stream`, `Content-Length` required | 200 `{message, restart: "now"\|"deferred", waitingFor}` | §13 |
+| `GET /update` | — | 200 `{running, image, source, checked, checkedSecondsAgo, latest: {version, tag, official, newer, size, minDriverProto} \| null, error, errorCode, installing, restartPending}` | §13 |
+| `POST /update/check` | — | 202 `{message}` | §13 |
+| `POST /update/install` | `{allowUnofficial?}` | 202 `{message}`; 409 `confirm`/`unofficial`, 409 `busy` | §13 |
+| `POST /gamepad/pair` | — | 200 `{message}` | opens a 60 s pairing window (§15); a newly paired pad replaces the old one. 501 `unsupported` (`gamepad_unsupported`) when Bluetooth is not available, with the reason |
+| `DELETE /gamepad` | — | 200 `{message}` | forgets the pad (its bond too) and disconnects it; 501 as above when there is no Bluetooth and no pad |
+| `PUT /gamepad/spinnvill` | `{"host": "192.168.1.10", "port": 7731, "key": "<32 hex>"}` | 200 | stored in NVS (`fp_net`: `gp_host`, `gp_port`, `gp_key`); key never returned or logged. The panel says bye to the old destination, if any, and starts a session at once |
+| `DELETE /gamepad/spinnvill` | — | 200 | says bye, stops sending and forgets it |
+| `GET /wifi` (ext.) | — | 200, the `network.wifi` object | |
+| `POST /machine/pair` (ext.) | `{"action": "accept"\|"forget"}` or `{"name": "…", "wifiIp": "…"}` | 200 | `no_machine` (409) when accepting with nothing identified |
+| `POST /hostname` (ext.) | `{"hostname": "shop-z1"}` or `{"hostname": null}` | 200 `{message, hostname}` | 1–32 of `a-z0-9-`; null derives it again |
+| `PUT /job` (ext.) | `{"title": "…", "tools": [{"number", "name", "kind", "diameter", …}]}` | 200 | any machine state; see below |
+| `DELETE /job` (ext.) | — | 200 | forgets the job's tools and title |
+
+### `PUT /job` — what the app calls the job and its tools
+
+The Z1 only says which tool **number** is in the spindle. The app that sends a job knows
+what each number is, so it tells the panel, and the screens name the bit and draw it:
+"T4 · Corn bit Ø0.6 × 3 mm" beside a side view of a 1/8" shank tapering to a 0.6 mm cutter.
+The Ready screen's tool card, the run screen's tool card and its NEXT card, and the tool
+change screen (the bit to load, drawn large) all show them.
+Spinnvill sends it as each run starts, when it reaches the machine through the panel or
+finds the panel on the network.
+
+```json
+{ "title": "monitor-v1-board · Plate 1", "file": "spinnvill-….nc",
+  "tools": [ { "number": 4, "name": "Corn bit Ø0.6 × 3 mm", "kind": "flat end mill",
+               "diameter": 0.6, "fluteLength": 3, "shankDiameter": 3.175 },
+             { "number": 1, "name": "Triangular engraving bit 30° × 0.1 mm tip", "kind": "engraving",
+               "diameter": 0.1, "shankDiameter": 3.175, "tipAngle": 30, "tipDiameter": 0.1 } ] }
+```
+
+- **`tools`** (required, body ≤ 8 KB) replaces what the panel knew; numbers it leaves out
+  are forgotten. Numbers 0–15 are kept (`PM_CATALOG_MAX`); others (the Z1's T8888 laser,
+  T9999 probe rod) are skipped, as the screens already name them. `name` is shown as
+  given (≤ 63 bytes). Sizes are millimeters: `diameter` the cutting diameter (for a V-bit
+  its tip), `fluteLength`, `shankDiameter` (3.175 when absent), `tipAngle` the included
+  angle of a V-bit's or drill's point in degrees, `tipDiameter` the flat at a V-bit's point.
+- **`kind`** picks the drawing: *ball* → ball end; *drill* → 118° point (or `tipAngle`);
+  *engrav*, *chamfer*, *v-bit*, *dovetail*, *tapered* → a cone to the tip; *laser* and
+  *probe* → none; anything else → a flat end. No `diameter`, no drawing.
+- **`flutes`** (1–12) sets the helix: one wide spiral for an O-flute, more and narrower
+  grooves for more flutes (a 45° helix, drawn as it wraps the cylinder). A **corn** bit
+  (its name says so) is knurled instead. **`coating`** colors the cutting part: TiN gold,
+  blue ("Nano blue"), DLC near black, AlTiN/TiAlN violet-gray, else bare carbide; without
+  one, "TiN" in the name counts.
+- **Probes.** A tool whose `kind` says *probe* sets which probe the machine's probe number
+  (T9999 on the Z1) is, from its name: *rod* → the conductive probe rod, *wired probe*
+  (not 3D) → the wired Z probe, else the 3D touch probe. Each is drawn whole, after the
+  real parts: the 3D probe's steel body with its green LED ring, USB-C port and set screw, and
+  the ruby stylus; the wired probe's shank pin and flange, glossy black clamp block with its
+  slot window and screwed hump where the coiled cable leaves, steel nose and gold spring pin; the rod's plain 1/8" pin through a
+  black molded T-block whose cable leaves its side. With no job described
+  the probe is named but not drawn. Its name (without "Makera") is the small line.
+- **Names.** A bit goes by its number ("T4", big) with its name under it. The laser and the
+  probe go by what they are ("Laser", "Probe") with the number small ("T8888"): for them
+  the number is the machine's bookkeeping, not something to read across the room.
+- **Drawing.** Round parts are shaded as lit metal cylinders (dark rims, a highlight left of
+  center), the shank's top is chamfered, cones and balls are shaded row by row. LVGL here
+  has two-stop gradients (`CONFIG_LV_GRADIENT_MAX_STOPS=2`), so a cylinder is four
+  gradient strips along a lighting curve. The laser module (the adapter's laser number,
+  T8888 on the Z1) is drawn whole without any data: black body, yellow warning label,
+  nozzle and air fitting.
+- **`title`** replaces the uploaded file's name on the run screen. With `file` (a base
+  name) it applies only to that file; it is forgotten when the job ends.
+- The catalog lives in RAM: a restart forgets it until the next run sends it again.
+
+**Differences from Spinnvill's proposal, on purpose:**
+
+1. `POST /ota` is also refused (409 `busy`) while the machine is **not idle**, not only while
+   another update runs: writing flash stalls the panel's relay for milliseconds at a time,
+   and an app streaming a file through the bridge must not see that. Spinnvill shows the
+   reason; it does not need to change. The gate is checked again every 64 KiB.
+2. An image larger than the panel's OTA slot (**4 MB**, not 8 MB) is 400 `invalid`
+   (`bad_size`).
+3. Refusals carry an extra `detail` code; successes may carry extra fields.
+
+## 13. Firmware updates
+
+The writer, the idle-gated restart, the rollback guard and the release check are the
+shared **nv_update** component (github.com/nuvoxel/nv-update, Apache-2.0), the same on
+every NuVoxel device. `main/ota.c` is the Panel's glue (what idle means, what the screen
+shows); `main/update.c` pulls releases.
+
+**Partitions:** `ota_0` and `ota_1`, 4 MB each (an image is ~1.8 MB). The bootloader is
+built with **app rollback** (`CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`), so the **first
+install of this firmware must be over USB, bootloader included** (`idf.py flash`); after
+that every update can go over the network.
+
+**Idle gate** (`ota_gate()`): an update, a restart or a Wi-Fi change proceeds only when no
+app is moving a file through the bridge and the machine, if attached, has reported fresh
+status (≤ 5 s) and is Idle or Asleep with no job active. A machine that is not attached
+does not block. Refusals name the reason (codes in §12).
+
+**Push** (`POST /api/v1/ota`): the image's header is buffered and checked before anything
+is erased (ESP image magic, chip = ESP32-P4, app descriptor magic, project name
+`filla_panel`, size ≤ the slot), then streamed into the spare slot with
+`esp_ota_write`; `esp_ota_end` verifies the image's checksum/hash. The screen shows a
+progress bar. When the image is good the boot partition switches and the panel restarts
+at once if idle, otherwise it shows "Update ready · Restarts when idle: …" and restarts as
+soon as the gate passes.
+
+```sh
+export FILLA_PANEL_TOKEN=…            # or ~/.config/fillapanel/token
+tools/ota-push.sh 192.168.1.52      # build, then push and wait for the new version
+tools/ota-push.sh 192.168.1.52 --reboot
+tools/panelctl.py info|auth|push|reboot|wifi|pair|hostname 192.168.1.52 …
+```
+
+**Pull** (GitHub Releases): the panel reads
+`CONFIG_FILLA_PANEL_RELEASE_BASE/latest/download/manifest.json` (default
+`https://github.com/nuvoxel/panel/releases`) two minutes after the network comes up and
+then every `CONFIG_FILLA_PANEL_UPDATE_CHECK_H` (24) hours, and picks the build whose
+`image` is `CONFIG_FILLA_PANEL_IMAGE_ID` (`nuvoxel-panel-ws43`). No NuVoxel server is
+involved. The manifest format and release steps are in nv_update's `docs/`.
+
+* **Official builds:** a release whose `manifest.json.sig` verifies against NuVoxel's
+  release key (`main/release_key.h`, ECDSA P-256) is *official*. Anything else (a fork, an
+  owner's own build) installs only with an explicit confirmation. Nothing is locked: USB
+  flashing always works.
+* **Checks:** the download must match the manifest's sha256 and size, on top of the
+  header checks and the idle gate every 64 KiB.
+* **Installing** is a request, not automatic: `POST /api/v1/update/install`
+  (`{"allowUnofficial": true}` for unsigned builds; otherwise 409 `confirm` /
+  `unofficial`), console `update install [unofficial]`. `GET /api/v1/update` shows the last
+  check; `POST /api/v1/update/check` checks now. With `CONFIG_FILLA_PANEL_AUTO_UPDATE` (off
+  by default) the panel installs newer **official** releases by itself, only when idle.
+
+**Restart** (update, `POST /reboot`, console `reboot`): screen "Restarting…", the beacon
+stops, Filla IQ gets `online:false`, the bridge refuses new apps and **closes the app's
+socket** (shutdown, up to 500 ms), then `esp_restart()`. A panel restart sends nothing to
+the machine; over USB the Z1 sees only its host go away.
+
+**Rollback:** a new image boots `pending-verify`. It marks itself valid only once the
+screen is up, the HTTP API is listening and a network link has an address. If that has not
+happened within `CONFIG_FILLA_PANEL_OTA_VALIDATE_S` (180 s), or the image crashes first, the
+bootloader goes back to the previous one. `/info` shows `panel.partition` and
+`panel.imageState`.
+
+## 14. Serial console
+
+UART0 (the ws43's USB-C #2, 115200), prompt `panel>` (`CONFIG_FILLA_PANEL_CONSOLE`).
+Physical access is the authority: no token.
+
+| Command | |
+|---|---|
+| `info` | the `/info` document |
+| `wifi`, `wifi set <ssid> [password]`, `wifi clear` | the panel's Wi-Fi (gated) |
+| `token set <token>`, `token clear` | the admin token |
+| `hostname <name>\|auto` | hostname override |
+| `pair`, `pair accept\|forget`, `pair name <name>`, `pair wifi-ip <ip>` | machine pairing |
+| `gamepad`, `gamepad pair`, `gamepad forget` | the Bluetooth pad and its Spinnvill link (§15) |
+| `reboot [force]` | restart (gated unless `force`; the machine is never touched) |
+
+## 15. Bluetooth gamepad
+
+The panel pairs one Bluetooth LE game controller and forwards it to the Spinnvill it was
+linked to (`PUT /gamepad/spinnvill`), using Spinnvill's remote gamepad protocol v1
+(`docs/remote-gamepad.md` in Spinnvill). **The panel never moves the machine with the pad:**
+Spinnvill's gamepad rules decide (arming in its Jog card, LB held for every move, B halts).
+
+```
+pad ──BLE HID──▶ C6 controller ──VHCI/SDIO──▶ NimBLE (P4) ── gp_hid ──▶ gamepad.c ── rgp ──UDP──▶ Spinnvill
+```
+
+**Bluetooth.** NimBLE runs on the P4 as a central and observer only; the controller is the
+ws43's ESP32-C6, reached through esp_hosted's VHCI over the SDIO link the panel's Wi-Fi uses
+(`CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE`, `CONFIG_ESP_HOSTED_NIMBLE_HCI_VHCI`; the P4 has no
+radio of its own, so `CONFIG_BT_CONTROLLER_DISABLED`). Bluetooth starts only once a pad is
+bonded or someone asks to pair one: a wired panel nobody pairs a pad with never wakes the C6.
+
+- **Pairing** (`POST /gamepad/pair`, console `gamepad pair`): for 60 s the panel scans for a
+  connectable advertiser with the gamepad or joystick appearance (0x03C4/0x03C3), or the
+  HID service (0x1812) and no appearance, connects, and bonds: Just Works, LE Secure
+  Connections when the pad offers them, encryption and identity keys kept by NimBLE in NVS
+  (`CONFIG_BT_NIMBLE_NVS_PERSIST`, up to 3 bonds). The pad's name and address are in NVS
+  `fp_gp`. A new pad replaces the old one and its bond. Xbox Wireless Controller: hold the
+  pair button until the logo flashes fast. 8BitDo: start it in its BLE/Android mode.
+- **Reconnection**: a direct connect to the bonded address, re-armed every 10 s, so the pad
+  comes back when it wakes. Encryption with the stored keys comes first; a pad that lost
+  its pairing must be paired again.
+- **Setup**: services → HID characteristics → Battery Service → Report Map (long read, up
+  to 1 KiB) → each notifying Report's Report Reference and CCCD → notifications on every
+  input report. Battery Level is read at connect and every 30 s; RSSI every 200 ms.
+- **Link**: 7.5–15 ms interval, no slave latency, **500 ms supervision timeout**. A pad's
+  request for other parameters is accepted with the interval capped at 50 ms, latency 0
+  and the timeout held at 500 ms.
+- **Mapping** (`gp_hid.c`): the Report Map is parsed (report IDs, arrays, push/pop,
+  extended usages) and mapped to the W3C standard gamepad, 4 axes and buttons 0–16:
+  sticks on X/Y and Z/Rz (or Rx/Ry when there is no Z/Rz); the Brake and Accelerator
+  triggers as buttons 6/7 above half travel (a pad whose triggers are only HID buttons 9/10
+  gets them as buttons); the hat as 12–15; Android's button numbering (Xbox and 8BitDo in
+  BLE mode: 1 A, 2 B, 4 X, 5 Y, 7 LB, 8 RB, 11 View, 12 Menu, 13 Home, 14 L3, 15 R3) or
+  plain 1-based order otherwise; Home (Consumer AC Home or GD
+  System Main Menu) 16, AC Back 8. `test/host/test_gamepad.c` checks it on an Xbox map.
+
+**Fail-safe.** The pad counts as connected only while the link is up, its input reports
+are subscribed, and its RSSI was read within 750 ms. Otherwise everything reads
+`connected: false` with centered sticks and no buttons, and that goes to Spinnvill at
+once, not at the next period. Held sticks or buttons never carry across a reconnect.
+
+**Remote gamepad protocol** (`rgp.c`, driven by `gamepad.c`'s link task every ≤5 ms):
+`hello` every 500 ms until a `welcome` for this boot (a random 16-hex nonce per session);
+then a `state` every `periodMs` (10–20, from the welcome) and ≥10 ms after the last on any
+change, `connected:false` at once on pad loss; `hello` again after 1 s without an ack or on
+`rehello`; `bye` on `DELETE`/`PUT /gamepad/spinnvill`. Every datagram is
+HMAC-SHA256(key, body) in 64 lowercase hex then the JSON body; replies are accepted only
+from the configured address and port, with a valid tag (constant-time compare). `seq`
+rises by one per state or bye, `t` never decreases. `pad.rssi` is the pad's signal,
+`wifiRssi` the panel's own Wi-Fi when it is up. `test/host/rgp-spinnvill.sh <spinnvill
+checkout>` runs the client against Spinnvill's own receiver
+(`electron/main/remote-gamepad/receiver.ts`, Node ≥ 22.6) over UDP on 127.0.0.1: one
+session, nothing rejected, LB held seen, release on pad loss, bye.
+
+**The C6's firmware: the open question.** NimBLE on the P4 needs the C6's esp_hosted slave
+to carry a Bluetooth controller and pass HCI over SDIO. What is known, none of it measured
+on a FillaPanel yet:
+
+- On the Media Keypad (same ws43), the factory C6 slave reported capabilities `0xd`
+  (WLAN + BT over SDIO + BLE only), yet `esp_hosted_bt_controller_init()` timed out on
+  `Req_FeatureControl` (0x183), and its version could not always be read; the keypad
+  moved its C6 to a 2.12.x slave by host-driven OTA (`firmware-idf/main/c6_ota.c`,
+  `ble_spike.c`, `board.h` in MMKeypad).
+- esp_hosted added `FeatureControl`, `esp_hosted_bt_controller_init/enable` in **2.5.2**;
+  before it the slave's BT controller ran from boot (esp_hosted `CHANGELOG.md` 2.5.2,
+  `docs/bluetooth_design.md` §3.1).
+
+So `gp_ble.c` reads the slave's version: 2.5.2 or later, it enables the controller by RPC;
+older or unreadable, it tries and tolerates the timeout. Then NimBLE starts and waits 8 s
+to sync with the controller. **`supported` is true from boot on a firmware built with
+Bluetooth, and turns false with the reason in `detail`** (and `/log`) if the C6 does not
+answer SDIO, refuses to start its controller, or never answers HCI. If that happens on a
+FillaPanel, the fix is the keypad's: update the C6 to an esp_hosted 2.12.x slave with
+Bluetooth (ESP32-C6 `network_adapter.bin`, SDIO, BT over SDIO, NimBLE HCI) — over USB to
+the C6, or host-driven as `c6_ota.c` does. That is a separate, deliberate step; this
+firmware never updates the C6.
+
+**Untested:** all of it on hardware — the factory C6's Bluetooth, pairing and bonding with a
+real Xbox Series or 8BitDo pad, their actual Report Maps and advertising (a pad that puts
+its name only in the scan response is stored as "Bluetooth gamepad"), the reconnect timing,
+and NimBLE's memory alongside Wi-Fi.

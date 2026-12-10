@@ -1,0 +1,219 @@
+menu "FillaPanel"
+
+    choice FILLA_PANEL_ADAPTER
+        prompt "Machine"
+        default FILLA_PANEL_ADAPTER_MAKERA_Z1
+        help
+            The machine adapter compiled in. See main/machine_adapter.h.
+
+        config FILLA_PANEL_ADAPTER_MAKERA_Z1
+            bool "Makera Z1 / Z1 Pro (pass-through bridge)"
+    endchoice
+
+    config FILLA_PANEL_LOGBUF_KB
+        int "Log kept for GET /api/v1/log (KiB)"
+        range 4 256
+        default 64
+        help
+            How much recent log text the panel keeps in PSRAM to serve over HTTP.
+
+    menu "Screen"
+        choice FILLA_PANEL_ORIENT
+            prompt "Screen orientation"
+            default FILLA_PANEL_ORIENT_LANDSCAPE
+            help
+                The screens are laid out for landscape (800x480). Flip it if the
+                box is mounted the other way up.
+
+            config FILLA_PANEL_ORIENT_LANDSCAPE
+                bool "Landscape"
+            config FILLA_PANEL_ORIENT_LANDSCAPE_FLIPPED
+                bool "Landscape, flipped 180 degrees"
+        endchoice
+
+        config FILLA_PANEL_UI_DEMO
+            bool "UI demo: cycle every screen with made-up machine data"
+            default n
+            help
+                Bench preview without a machine. The machine adapter is NOT started
+                (nothing is bridged, nothing is sent to any machine); a demo task
+                writes sample states into the panel model instead, so the screen
+                and the halo go through idle, running, feed hold, tool change,
+                alarm and disconnected every few seconds. The screen says DEMO.
+                Turn it off for real use.
+
+        config FILLA_PANEL_UI_DEMO_STEP_MS
+            int "UI demo: time on each screen (ms)"
+            depends on FILLA_PANEL_UI_DEMO
+            default 6000
+            range 1000 60000
+    endmenu
+
+    menu "Network, HTTP API and updates"
+        config FILLA_PANEL_HTTP_PORT
+            int "HTTP API port (/api/v1/...)"
+            default 80
+            range 1 65535
+
+        config FILLA_PANEL_ADMIN_TOKEN
+            string "Admin token for the HTTP API (empty = admin endpoints disabled)"
+            default ""
+            help
+                Bearer token for POST /api/v1/ota, /reboot, /wifi, /pair, /hostname
+                (16-64 characters). A token set on the serial console ("token set")
+                is stored in NVS and takes precedence. Never logged, never returned.
+                This value is compiled into the image: prefer the console for units
+                that leave the bench, and keep sdkconfig out of git (it is ignored).
+
+        config FILLA_PANEL_OTA_VALIDATE_S
+            int "New firmware must bring up screen + HTTP + network within (s), else roll back"
+            default 180
+            range 30 1800
+            help
+                Needs CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE (on in sdkconfig.defaults)
+                and a bootloader built with it (flash the bootloader once over USB).
+
+        config FILLA_PANEL_RELEASE_BASE
+            string "Where releases are published (GitHub releases URL)"
+            default "https://github.com/nuvoxel/panel/releases"
+            help
+                The panel reads <base>/latest/download/manifest.json (see nv_update's
+                docs/MANIFEST.md). Point it at a fork's releases to follow the fork.
+
+        config FILLA_PANEL_IMAGE_ID
+            string "This firmware's image id in the release manifest"
+            default "nuvoxel-panel-ws43"
+
+        config FILLA_PANEL_UPDATE_CHECK_H
+            int "Check for a new release every (hours), 0 = only on request"
+            default 24
+            range 0 168
+
+        config FILLA_PANEL_AUTO_UPDATE
+            bool "Install new official releases by itself (only while the machine is idle)"
+            default n
+            help
+                Off by default: a check only reports that an update is available, and
+                installing is a request from the screen, the HTTP API or the console.
+
+        config FILLA_PANEL_WIFI
+            bool "Panel Wi-Fi through the ws43's ESP32-C6 (esp_hosted)"
+            default y
+            help
+                The PANEL's own Wi-Fi station, configured at run time over the HTTP
+                API, the touch settings screen or the serial console. The C6 link is
+                brought up only once a network is configured. Ethernet keeps the
+                default route whenever it has an address. Never touches the machine's
+                Wi-Fi.
+
+        config FILLA_PANEL_CONSOLE
+            bool "Serial console commands on UART0 (info, wifi, token, pair, reboot)"
+            default y
+    endmenu
+
+    menu "Filla IQ reporting"
+        config FILLA_PANEL_FIQ_ENABLE
+            bool "Report machine status to Filla IQ over MQTT"
+            default n
+            help
+                Publishes on the same topics FillaScan uses:
+                fiq/d/<hardwareId>/{status,telemetry,machine/<machineId>}.
+                The panel works fully without it.
+
+        config FILLA_PANEL_FIQ_BROKER_URL
+            string "Broker URL"
+            depends on FILLA_PANEL_FIQ_ENABLE
+            default "mqtts://mqtt.fillaiq.com:8883"
+
+        config FILLA_PANEL_FIQ_API_URL
+            string "API base URL (registration)"
+            depends on FILLA_PANEL_FIQ_ENABLE
+            default "https://www.fillaiq.com"
+
+        config FILLA_PANEL_FIQ_DEVICE_TOKEN
+            string "Device token override (empty = register like FillaScan)"
+            depends on FILLA_PANEL_FIQ_ENABLE
+            default ""
+            help
+                Leave empty: the panel registers itself (POST /api/v1/devices/pair),
+                shows a pairing code, and keeps the device token in NVS. Set only
+                to force a token on the bench.
+
+        config FILLA_PANEL_FIQ_MACHINE_ID
+            string "Filla IQ machine id (machines.id) this panel reports for"
+            depends on FILLA_PANEL_FIQ_ENABLE
+            default ""
+
+        config FILLA_PANEL_FIQ_STATUS_MIN_MS
+            int "Minimum interval between machine status messages (ms)"
+            depends on FILLA_PANEL_FIQ_ENABLE
+            default 2000
+    endmenu
+
+    menu "Makera Z1 adapter"
+        depends on FILLA_PANEL_ADAPTER_MAKERA_Z1
+
+        choice FILLA_PANEL_Z1_LINK
+            prompt "Link to the Z1 (southbound)"
+            default FILLA_PANEL_Z1_LINK_USB
+            help
+                How the bridge reaches the Z1. Either way, hosts see the same thing:
+                a Z1 on TCP :2222 (Makera framed protocol), announced on UDP :3333.
+
+            config FILLA_PANEL_Z1_LINK_USB
+                bool "USB host (ws43 native USB-C #1 -> Z1 USB port)"
+                help
+                    Wired. The Z1 does not need Wi-Fi. Pending bench verification
+                    (see docs/FILLA-PANEL-MAKERA-Z1.md, bench test plan).
+
+            config FILLA_PANEL_Z1_LINK_TCP
+                bool "TCP to the Z1's own Wi-Fi address (LAN relay, bitcue-style)"
+                help
+                    The Z1 stays on Wi-Fi; the bridge relays from its wired port.
+                    Byte-for-byte the protocol every Makera app already speaks.
+        endchoice
+
+        config FILLA_PANEL_Z1_HOST
+            string "Z1 IPv4 address (TCP link only; empty = learn from UDP :3333)"
+            depends on FILLA_PANEL_Z1_LINK_TCP
+            default ""
+
+        config FILLA_PANEL_Z1_PORT
+            int "Z1 TCP port (TCP link only)"
+            depends on FILLA_PANEL_Z1_LINK_TCP
+            default 2222
+
+        config FILLA_PANEL_Z1_LISTEN_PORT
+            int "Port the bridge serves the Makera protocol on"
+            default 2222
+
+        config FILLA_PANEL_Z1_ANNOUNCE
+            bool "Announce the bridge on UDP :3333 like a Z1 does"
+            default y
+
+        config FILLA_PANEL_Z1_MACHINE_NAME
+            string "Machine name to announce (empty = learn from the Z1)"
+            default ""
+
+        config FILLA_PANEL_Z1_NAME_SUFFIX
+            string "Suffix added to the announced name"
+            default "_panel"
+
+        config FILLA_PANEL_Z1_IDLE_POLL_MS
+            int "Status poll period while no app is connected (ms)"
+            default 1000
+            range 250 5000
+
+        config FILLA_PANEL_Z1_CLIENT_QUIET_POLL_MS
+            int "Poll for status if a connected app has not for this long (ms, 0 = never)"
+            default 2000
+
+        config FILLA_PANEL_Z1_FEED_HOLD_BUTTON
+            bool "Touch FEED HOLD button (injects one realtime '!' frame)"
+            default n
+            help
+                OFF by default. See docs/FILLA-PANEL-MAKERA-Z1.md "Safety": the only byte the bridge would
+                ever inject that changes machine state. Needs bench verification first.
+    endmenu
+
+endmenu

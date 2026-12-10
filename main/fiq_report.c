@@ -1,0 +1,364 @@
+// FillaPanel — platform registration and status reporting. See fiq_report.h.
+// Firmware updates no longer come from here: they come from GitHub (update.c).
+#include "fiq_report.h"
+#include "sdkconfig.h"
+
+#if CONFIG_FILLA_PANEL_FIQ_ENABLE
+
+#include "panel_model.h"
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <strings.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
+#include "esp_app_desc.h"
+#include "esp_crt_bundle.h"
+#include "esp_http_client.h"
+#include "mqtt_client.h"
+#include "nvs.h"
+#include "cJSON.h"
+
+static const char *TAG = "fiq";
+#define NS "fp_fiq"
+
+static esp_mqtt_client_handle_t s_client;
+static volatile bool s_connected;
+static char s_hw[13];
+static const char *s_protocol;
+static char s_token[72];
+static volatile bool s_paired;
+static char s_machine_id[48];
+
+
+bool fiq_report_enabled(void) { return true; }
+bool fiq_report_registered(void) { return s_paired; }
+
+// ── NVS ──────────────────────────────────────────────────────────────────────
+static void nvs_load(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return;
+    size_t n = sizeof(s_token); nvs_get_str(h, "token", s_token, &n);
+    n = sizeof(s_machine_id);   nvs_get_str(h, "machine", s_machine_id, &n);
+    uint8_t p = 0; nvs_get_u8(h, "paired", &p);
+    s_paired = p;
+    nvs_close(h);
+}
+
+static void nvs_save(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_str(h, "token", s_token);
+    nvs_set_str(h, "machine", s_machine_id);
+    nvs_set_u8(h, "paired", s_paired ? 1 : 0);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+static void set_code(const char *code)
+{
+    panel_model_t *m = panel_model_lock();
+    strlcpy(m->fiq_code, code ? code : "", sizeof(m->fiq_code));
+    panel_model_unlock();
+}
+
+// ── HTTPS JSON POST ──────────────────────────────────────────────────────────
+// Returns the HTTP status (0 = no response) and the parsed body (or NULL).
+static int post_json(const char *path, cJSON *body, bool auth, cJSON **out)
+{
+    char url[160];
+    snprintf(url, sizeof(url), "%s%s", CONFIG_FILLA_PANEL_FIQ_API_URL, path);
+    char *b = cJSON_PrintUnformatted(body);
+    esp_http_client_config_t cfg = {
+        .url = url, .method = HTTP_METHOD_POST, .timeout_ms = 15000,
+        .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 2048, .buffer_size_tx = 1024,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    int status = 0;
+    if (out) *out = NULL;
+    if (!c || !b) { cJSON_free(b); if (c) esp_http_client_cleanup(c); return 0; }
+    esp_http_client_set_header(c, "Content-Type", "application/json");
+    if (auth) esp_http_client_set_header(c, "X-Device-Token", s_token);
+    int len = strlen(b);
+    if (esp_http_client_open(c, len) == ESP_OK && esp_http_client_write(c, b, len) == len) {
+        esp_http_client_fetch_headers(c);
+        status = esp_http_client_get_status_code(c);
+        char *resp = calloc(1, 4096);
+        int got = 0, r;
+        while (resp && got < 4095 && (r = esp_http_client_read(c, resp + got, 4095 - got)) > 0) got += r;
+        if (resp && out && got > 0) *out = cJSON_Parse(resp);
+        free(resp);
+    }
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+    cJSON_free(b);
+    return status;
+}
+
+static cJSON *capabilities(void)
+{
+    panel_model_t m;
+    panel_model_snapshot(&m);
+    cJSON *caps = cJSON_CreateObject();
+    cJSON *p = cJSON_AddObjectToObject(caps, "panel");
+    cJSON_AddStringToObject(p, "adapter", m.adapter);
+    cJSON_AddStringToObject(p, "hostname", m.hostname);
+    cJSON_AddStringToObject(p, "ethernetIp", m.eth_up ? m.my_ip : "");
+    cJSON_AddStringToObject(p, "wifiIp", m.wifi_up ? m.wifi_ip : "");
+    cJSON *mc = cJSON_AddObjectToObject(caps, "machine");
+    cJSON_AddStringToObject(mc, "protocol", s_protocol);
+    cJSON_AddStringToObject(mc, "name", m.machine_name);
+    cJSON_AddStringToObject(mc, "model", m.mach_model);
+    cJSON_AddStringToObject(mc, "firmware", m.firmware);
+    cJSON_AddStringToObject(mc, "serial", m.mach_serial);
+    cJSON_AddStringToObject(mc, "wifiIp", m.mach_wifi_ip);
+    cJSON_AddBoolToObject(mc, "pairMismatch", m.pair == PM_PAIR_MISMATCH);
+    return caps;
+}
+
+// ── registration (FillaScan's /api/v1/devices/pair) ──────────────────────────
+static bool do_register(void)
+{
+    cJSON *b = cJSON_CreateObject();
+    cJSON_AddStringToObject(b, "hardwareId", s_hw);
+    cJSON_AddStringToObject(b, "sku", "filla-panel");
+    cJSON_AddStringToObject(b, "firmwareVersion", esp_app_get_description()->version);
+    cJSON_AddItemToObject(b, "capabilities", capabilities());
+    cJSON *r = NULL;
+    int st = post_json("/api/v1/devices/pair", b, false, &r);
+    cJSON_Delete(b);
+    bool ok = false;
+    const cJSON *tok = r ? cJSON_GetObjectItem(r, "deviceToken") : NULL;
+    if (st == 200 && cJSON_IsString(tok)) {
+        strlcpy(s_token, tok->valuestring, sizeof(s_token));
+        s_paired = cJSON_IsTrue(cJSON_GetObjectItem(r, "paired"));
+        const cJSON *code = cJSON_GetObjectItem(r, "pairingCode");
+        set_code(!s_paired && cJSON_IsString(code) ? code->valuestring : NULL);
+        nvs_save();
+        ok = true;
+        if (s_paired) ESP_LOGI(TAG, "registered (already paired)");
+        else ESP_LOGW(TAG, "enter pairing code %s in Filla IQ to register this panel",
+                      cJSON_IsString(code) ? code->valuestring : "?");
+    } else {
+        ESP_LOGW(TAG, "registration failed (HTTP %d)", st);
+    }
+    cJSON_Delete(r);
+    return ok;
+}
+
+// ── MQTT ─────────────────────────────────────────────────────────────────────
+static void pub(const char *channel, const char *json, int qos, bool retain)
+{
+    if (!s_client || !s_connected) return;
+    char topic[128];
+    snprintf(topic, sizeof(topic), "fiq/d/%s/%s", s_hw, channel);
+    esp_mqtt_client_publish(s_client, topic, json, 0, qos, retain);
+}
+
+static void on_message(const char *channel, const char *data, int len)
+{
+    cJSON *o = cJSON_ParseWithLength(data, len);
+    if (!o) return;
+    if (!strcmp(channel, "pair/status")) {
+        bool paired = cJSON_IsTrue(cJSON_GetObjectItem(o, "paired"));
+        const cJSON *code = cJSON_GetObjectItem(o, "pairingCode");
+        if (paired && !s_paired) { s_paired = true; nvs_save(); ESP_LOGI(TAG, "registered with Filla IQ"); }
+        set_code(paired ? NULL : cJSON_IsString(code) ? code->valuestring : NULL);
+    } else if (!strcmp(channel, "config")) {
+        const cJSON *mid = cJSON_GetObjectItem(o, "machineId");
+        if (cJSON_IsString(mid) && strcmp(mid->valuestring, s_machine_id)) {
+            strlcpy(s_machine_id, mid->valuestring, sizeof(s_machine_id));
+            nvs_save();
+            ESP_LOGI(TAG, "reporting for machine %s", s_machine_id);
+        }
+    }
+    cJSON_Delete(o);
+}
+
+static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    (void)arg; (void)base;
+    esp_mqtt_event_handle_t ev = data;
+    if (id == MQTT_EVENT_CONNECTED) {
+        s_connected = true;
+        pub("status", "{\"online\":true}", 1, true);
+        char sub[48];
+        snprintf(sub, sizeof(sub), "fiq/s/%s/#", s_hw);
+        esp_mqtt_client_subscribe(s_client, sub, 1);
+        ESP_LOGI(TAG, "connected as %s", s_hw);
+    } else if (id == MQTT_EVENT_DISCONNECTED) {
+        s_connected = false;
+    } else if (id == MQTT_EVENT_DATA && ev->topic && ev->data) {
+        char topic[128];
+        int tl = ev->topic_len < 127 ? ev->topic_len : 127;
+        memcpy(topic, ev->topic, tl);
+        topic[tl] = 0;
+        char prefix[32];
+        int pl = snprintf(prefix, sizeof(prefix), "fiq/s/%s/", s_hw);
+        if (!strncmp(topic, prefix, pl)) on_message(topic + pl, ev->data, ev->data_len);
+    }
+}
+
+static const char *state_key(pm_state_t s)
+{
+    switch (s) {
+    case PM_IDLE: return "idle";       case PM_RUNNING: return "running";
+    case PM_HOLD: return "hold";       case PM_PAUSED:  return "paused";
+    case PM_CHANGE: return "change";   case PM_WAITING: return "waiting";
+    case PM_HOMING: return "homing";   case PM_ALARM:   return "alarm";
+    case PM_SLEEP: return "sleep";     default:         return "unknown";
+    }
+}
+
+static char *status_json(const panel_model_t *m)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "protocol", s_protocol);
+    cJSON_AddStringToObject(o, "adapter", m->adapter);
+    cJSON_AddStringToObject(o, "machineName", m->machine_name);
+    cJSON_AddStringToObject(o, "firmware", m->firmware);
+    cJSON_AddStringToObject(o, "model", m->mach_model);
+    cJSON_AddStringToObject(o, "machineWifiIp", m->mach_wifi_ip);
+    cJSON_AddStringToObject(o, "panelHostname", m->hostname);
+    cJSON_AddBoolToObject(o, "pairMismatch", m->pair == PM_PAIR_MISMATCH);
+    cJSON_AddBoolToObject(o, "linked", m->link == PM_LINK_UP);
+    cJSON_AddBoolToObject(o, "fresh", m->have_status && m->status_age_ms < 5000);
+    cJSON_AddStringToObject(o, "state", state_key(m->state));
+    cJSON_AddStringToObject(o, "stateWord", m->state_word);
+    if (m->has_pos) {
+        cJSON *p = cJSON_AddObjectToObject(o, "position");
+        cJSON_AddNumberToObject(p, "x", m->pos[0]);
+        cJSON_AddNumberToObject(p, "y", m->pos[1]);
+        cJSON_AddNumberToObject(p, "z", m->pos[2]);
+        cJSON_AddBoolToObject(p, "work", m->pos_is_work);
+    }
+    cJSON_AddNumberToObject(o, "feedRate", m->feed);
+    cJSON_AddNumberToObject(o, "spindleRpm", m->spindle);
+    cJSON_AddStringToObject(o, "consumable", m->kind == PM_CONSUMABLE_TOOL ? "tool" : "filament");
+    cJSON_AddNumberToObject(o, "current", m->current);
+    cJSON_AddNumberToObject(o, "toLoad", m->to_load);
+    if (m->job_active || m->job_path[0]) {
+        cJSON *j = cJSON_AddObjectToObject(o, "job");
+        cJSON_AddBoolToObject(j, "active", m->job_active);
+        cJSON_AddStringToObject(j, "file", m->job_path);
+        cJSON_AddNumberToObject(j, "line", m->line);
+        cJSON_AddNumberToObject(j, "percent", m->percent);
+        cJSON_AddNumberToObject(j, "elapsedS", m->elapsed_s);
+        cJSON_AddNumberToObject(j, "next", m->next);
+        cJSON_AddNumberToObject(j, "nextLine", m->next_line);
+        cJSON_AddNumberToObject(j, "changesTotal", m->changes_total);
+        cJSON_AddNumberToObject(j, "changesDone", m->changes_done);
+    }
+    if (m->alarm_code || m->state == PM_ALARM) {
+        cJSON *a = cJSON_AddObjectToObject(o, "alarm");
+        cJSON_AddNumberToObject(a, "code", m->alarm_code);
+        cJSON_AddStringToObject(a, "message", m->alarm_text);
+    }
+    char *s = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    return s;
+}
+
+static void start_mqtt(void)
+{
+    static char lwt_topic[48];
+    snprintf(lwt_topic, sizeof(lwt_topic), "fiq/d/%s/status", s_hw);
+    esp_mqtt_client_config_t cfg = {
+        .broker.address.uri = CONFIG_FILLA_PANEL_FIQ_BROKER_URL,
+        .broker.verification.crt_bundle_attach = esp_crt_bundle_attach,
+        .credentials.username = s_token,
+        .session.keepalive = 60,
+        .session.last_will = { .topic = lwt_topic, .msg = "{\"online\":false}", .qos = 1, .retain = 1 },
+        .network.reconnect_timeout_ms = 5000,
+        .buffer.size = 4096,
+    };
+    s_client = esp_mqtt_client_init(&cfg);
+    if (!s_client) { ESP_LOGE(TAG, "mqtt init failed"); return; }
+    esp_mqtt_client_register_event(s_client, MQTT_EVENT_ANY, on_event, NULL);
+    esp_mqtt_client_start(s_client);
+}
+
+static void cloud_task(void *arg)
+{
+    (void)arg;
+    uint32_t seen = UINT32_MAX;
+    int64_t last_status = 0, last_tel = 0, last_reg = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(250));
+        panel_model_t m;
+        panel_model_snapshot(&m);
+        if (!(m.eth_up && m.my_ip[0]) && !m.wifi_up) continue;
+        if (m.sys == PM_SYS_RESTARTING) continue;
+        int64_t now = esp_timer_get_time();
+
+        if (!s_token[0]) {                               // not registered yet
+            if (!last_reg || now - last_reg > 5LL * 60 * 1000000) { last_reg = now; do_register(); }
+            if (!s_token[0]) continue;
+        }
+        if (!s_client) start_mqtt();
+        if (!s_paired && m.fiq_code[0] == 0 && now - last_reg > 15LL * 60 * 1000000) {
+            last_reg = now; do_register();               // codes expire after 15 min: get a fresh one
+        }
+
+        if (!s_connected) continue;
+        if (now - last_tel > 30LL * 1000000) {
+            last_tel = now;
+            char t[384];
+            snprintf(t, sizeof(t),
+                     "{\"version\":\"%s\",\"sku\":\"filla-panel\",\"uptime\":%lld,\"freeHeap\":%u,"
+                     "\"ipAddress\":\"%s\",\"adapter\":\"%s\",\"hostname\":\"%s\",\"machineName\":\"%s\","
+                     "\"machineModel\":\"%s\",\"machineWifiIp\":\"%s\"}",
+                     esp_app_get_description()->version, now / 1000000,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), m.eth_up ? m.my_ip : m.wifi_ip,
+                     m.adapter, m.hostname, m.machine_name, m.mach_model, m.mach_wifi_ip);
+            pub("telemetry", t, 0, false);
+        }
+        const char *mid = s_machine_id[0] ? s_machine_id : CONFIG_FILLA_PANEL_FIQ_MACHINE_ID;
+        bool changed = m.version != seen;
+        if (mid[0] && ((changed && now - last_status > CONFIG_FILLA_PANEL_FIQ_STATUS_MIN_MS * 1000LL) ||
+                       now - last_status > 30LL * 1000000)) {
+            char ch[80];
+            snprintf(ch, sizeof(ch), "machine/%s", mid);
+            char *js = status_json(&m);
+            if (js) { pub(ch, js, 0, false); cJSON_free(js); }
+            seen = m.version;
+            last_status = now;
+        }
+    }
+}
+
+void fiq_report_start(const char *fiq_protocol)
+{
+    s_protocol = fiq_protocol;
+    uint8_t mac[6];
+    esp_efuse_mac_get_default(mac);
+    snprintf(s_hw, sizeof(s_hw), "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    nvs_load();
+    if (CONFIG_FILLA_PANEL_FIQ_DEVICE_TOKEN[0]) {
+        strlcpy(s_token, CONFIG_FILLA_PANEL_FIQ_DEVICE_TOKEN, sizeof(s_token));
+        s_paired = true;
+    }
+    ESP_LOGI(TAG, "Filla IQ: hardware id %s, %s", s_hw, s_paired ? "registered" : s_token[0] ? "waiting for pairing" : "not registered");
+    xTaskCreate(cloud_task, "fiq", 8192, NULL, 2, NULL);
+}
+
+void fiq_report_stop(void)
+{
+    if (!s_client) return;
+    pub("status", "{\"online\":false}", 1, true);
+    vTaskDelay(pdMS_TO_TICKS(200));
+    esp_mqtt_client_stop(s_client);
+}
+
+#else
+void fiq_report_start(const char *fiq_protocol) { (void)fiq_protocol; }
+void fiq_report_stop(void) {}
+bool fiq_report_enabled(void) { return false; }
+bool fiq_report_registered(void) { return false; }
+#endif

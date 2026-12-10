@@ -1,0 +1,21 @@
+// FillaPanel — board support API (ws43). Adapted from mmkeypad's bsp.h (Apache-2.0).
+#pragma once
+#include <stdint.h>
+#include "lvgl.h"
+#include "driver/i2c_master.h"
+
+// Shared I2C master bus (GT911 touch; the carrier's Qwiic header is on it too).
+i2c_master_bus_handle_t bsp_i2c_bus(void);
+
+// Backlight duty 0..100 %.
+void bsp_set_backlight(uint8_t pct);
+
+// Acquire the GPIO39-48 LDO domain (needed by the halo on GPIO48). Idempotent.
+void bsp_io_ldo_start(void);
+
+// Bring up DSI panel + GT911 + esp_lvgl_port. Returns the LVGL display. All LVGL
+// calls from other tasks must be wrapped in lvgl_port_lock()/lvgl_port_unlock().
+lv_display_t *bsp_display_start(void);
+
+// 0 landscape, 1 portrait, 2 landscape flipped, 3 portrait flipped. Under the LVGL lock.
+void bsp_apply_orientation(uint8_t orient);
