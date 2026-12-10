@@ -20,6 +20,7 @@
 #include "panel_wifi.h"
 #include "netcfg.h"
 #include "ota.h"
+#include "update.h"
 #include "halo.h"
 #include "nuvoxel_logo.h"
 #include "fp_icons.h"
@@ -796,6 +797,8 @@ static lv_obj_t *s_ov, *s_ov_logo, *s_ov_icon, *s_ov_head, *s_ov_sub, *s_ov_bar;
 
 // settings (long-press the status bar)
 static lv_obj_t *s_set, *s_set_info, *s_set_ssid, *s_set_pass, *s_set_msg, *s_set_kb, *s_set_pair;
+static lv_obj_t *s_set_upd, *s_set_upd_install, *s_set_upd_install_lbl;
+static bool s_upd_armed;       // a non-NuVoxel release: the second tap installs it
 
 // connection screen
 static lv_obj_t *s_cn_icon, *s_cn_head, *s_cn_sub, *s_cn_net;
@@ -1790,6 +1793,57 @@ static void pair_machine(lv_event_t *e)
     set_msg(panel_id_accept() ? "Paired with the attached machine." : "No identified machine is attached.", C_GREEN);
 }
 
+// Updates from the screen: check now, then install what the check found. A
+// release not signed by NuVoxel shows its label and needs a second tap.
+static void check_update(lv_event_t *e)
+{
+    (void)e;
+    s_upd_armed = false;
+    update_check_now();
+    set_text(s_set_upd, "Checking for a new release\xE2\x80\xA6");
+}
+
+static void install_update(lv_event_t *e)
+{
+    (void)e;
+    update_info_t u;
+    update_info(&u);
+    if (!u.ok || !u.rel.newer) return;
+    bool nuvoxel = u.rel.signer == NV_SIGNER_NUVOXEL;
+    if (!nuvoxel && !s_upd_armed) {
+        char b[160];
+        snprintf(b, sizeof(b), "%.60s, not NuVoxel: tap Install again to install it anyway", u.rel.label);
+        set_text(s_set_upd, b);
+        s_upd_armed = true;
+        return;
+    }
+    s_upd_armed = false;
+    nv_update_err_t err = {0};
+    if (update_install(!nuvoxel, &err)) set_text(s_set_upd, "Downloading. The panel restarts into it once the machine is idle.");
+    else set_text(s_set_upd, err.msg);
+}
+
+static void refresh_update_row(void)
+{
+    update_info_t u;
+    update_info(&u);
+    bool can = u.ok && u.rel.newer && !nv_update_in_progress() && !nv_update_restart_pending();
+    set_vis(s_set_upd_install, can);
+    if (can) {
+        char b[48];
+        snprintf(b, sizeof(b), "Install %s", u.rel.version);
+        set_text(s_set_upd_install_lbl, b);
+    }
+    if (s_upd_armed || nv_update_in_progress()) return;   // keep the prompt or progress
+    char b[200];
+    if (nv_update_restart_pending()) snprintf(b, sizeof(b), "Update installed: restarts once the machine is idle.");
+    else if (!u.checked) snprintf(b, sizeof(b), "Updates: not checked yet.");
+    else if (!u.ok) snprintf(b, sizeof(b), "Update check failed: %s", u.error);
+    else if (u.rel.newer) snprintf(b, sizeof(b), "%s is available (%s).", u.rel.version, u.rel.label);
+    else snprintf(b, sizeof(b), "Up to date. Latest release %s (%s).", u.rel.version, u.rel.label);
+    set_text(s_set_upd, b);
+}
+
 static void build_settings(void)
 {
     s_set = box(s_root, 0, BAR_H, W_SCR, H_SCR - BAR_H);
@@ -1815,6 +1869,14 @@ static void build_settings(void)
     lv_obj_set_width(s_set_msg, w);
     lv_obj_set_pos(s_set_msg, x, 272);
     s_set_pair = button(s_set, x, 338, w, 52, "Pair with this machine", pair_machine);
+
+    s_set_upd = lbl(s_set, T_SMALL, C_SUBTLE, "");
+    lv_obj_set_width(s_set_upd, 404);
+    lv_obj_set_pos(s_set_upd, PAD, 300);
+    button(s_set, PAD, 352, 196, 52, "Check for update", check_update);
+    s_set_upd_install = button(s_set, PAD + 208, 352, 196, 52, "Install", install_update);
+    s_set_upd_install_lbl = lv_obj_get_child(s_set_upd_install, 0);
+    lv_obj_add_flag(s_set_upd_install, LV_OBJ_FLAG_HIDDEN);
 
     s_set_kb = lv_keyboard_create(s_set);
     lv_obj_set_size(s_set_kb, W_SCR, 214);
@@ -1851,7 +1913,7 @@ static void refresh_settings(const panel_model_t *m)
     else if (m->wifi_up) snprintf(wifi, sizeof(wifi), "%s, %s", m->wifi_ssid, m->wifi_ip);
     else snprintf(wifi, sizeof(wifi), "%s, not connected", m->wifi_ssid);
     snprintf(b, sizeof(b),
-             "FillaPanel %s (%s, %s)\n"
+             "NuVoxel Panel %s (%s, %s)\n"
              "%s.local\n"
              "Ethernet %s\n"
              "Wi-Fi %s\n"
@@ -1873,6 +1935,7 @@ static void refresh_settings(const panel_model_t *m)
              m->fiq_code[0] ? "\nFilla IQ pairing code " : "", m->fiq_code);
     set_text(s_set_info, b);
     set_vis(s_set_pair, m->pair == PM_PAIR_MISMATCH);
+    refresh_update_row();
 }
 
 static void refresh(lv_timer_t *timer)
