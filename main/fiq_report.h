@@ -6,17 +6,21 @@
 //
 //   register     POST {api}/api/v1/devices/pair {hardwareId, sku, firmwareVersion,
 //                firmwareChannel, deviceSecret, capabilities} -> {deviceToken, paired,
-//                pairingCode?}. Token and secret are kept in NVS ("fp_fiq"); the
-//                pairing code is shown on the screen and in /api/v1/info until
-//                fiq/s/<hw>/pair/status says paired.
+//                pairingCode?}. Every POST issues a new token. Token and secret are
+//                kept in NVS ("fp_fiq"); the pairing code is shown on the screen and
+//                in /api/v1/info until fiq/s/<hw>/pair/status says paired.
 //   MQTT         wss, username = device token, password = device secret. Publishes
-//                fiq/d/<hw>/{status, telemetry, machine/<machineId>}; subscribes
-//                fiq/s/<hw>/# (pair/status, config {machineId}).
+//                fiq/d/<hw>/{status, telemetry, machine/<machineId>} (only status
+//                until paired); subscribes fiq/s/<hw>/#: pair/status, and the
+//                retained machine/<machineId>/config that names the machine this
+//                panel reports for (the owner picks it under "Connected through").
 //
-// hardwareId = "panel-" + the last three bytes of the eFuse MAC (lowercase hex).
+// hardwareId = "panel-" + the eFuse MAC (12 lowercase hex digits).
 // deviceSecret = 32 random bytes made on first boot and kept in NVS. Scan derives
 // its secret from an eFuse HMAC key it burns; burning a key cannot be undone, so
-// the panel does not. Firmware updates come from GitHub (update.c), not from here.
+// the panel does not. The server binds the secret on first contact: if NVS is
+// erased and a new secret made, pairing is refused (403) until the station is
+// removed on nuvoxel.com. Firmware updates come from GitHub (update.c), not from here.
 #pragma once
 #include <stdbool.h>
 
