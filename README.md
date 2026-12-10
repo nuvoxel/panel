@@ -30,8 +30,9 @@ bootloader (`idf.py flash`); later ones can go over the network.
 ## Updates
 
 The panel checks this repo's [Releases](https://github.com/nuvoxel/panel/releases)
-once a day and installs when you ask it to (`update install` on the serial
-console, or `POST /api/v1/update/install`). Releases signed with NuVoxel's key are
+once a day and installs when you ask it to: **Check for update** and **Install** in
+Panel settings (long-press the status bar), `update install` on the serial
+console, or `POST /api/v1/update/install`. Releases signed with NuVoxel's key are
 labelled NuVoxel (others: Community or Unsigned); your own builds still install after a confirmation, and USB
 flashing always works. See [nv-update](https://github.com/nuvoxel/nv-update).
 
