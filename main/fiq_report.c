@@ -1,4 +1,4 @@
-// FillaPanel — platform registration and status reporting. See fiq_report.h.
+// NuVoxel Panel — nuvoxel.com pairing and status reporting. See fiq_report.h.
 // Firmware updates no longer come from here: they come from GitHub (update.c).
 #include "fiq_report.h"
 #include "sdkconfig.h"
@@ -17,6 +17,7 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "esp_app_desc.h"
+#include "esp_random.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "mqtt_client.h"
@@ -28,7 +29,8 @@ static const char *TAG = "fiq";
 
 static esp_mqtt_client_handle_t s_client;
 static volatile bool s_connected;
-static char s_hw[13];
+static char s_hw[16];                 // "panel-" + last 3 MAC bytes, like Scan's "scan-XXXXXX"
+static char s_secret[65];             // 32 random bytes as hex: the MQTT password
 static const char *s_protocol;
 static char s_token[72];
 static volatile bool s_paired;
@@ -45,6 +47,7 @@ static void nvs_load(void)
     if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return;
     size_t n = sizeof(s_token); nvs_get_str(h, "token", s_token, &n);
     n = sizeof(s_machine_id);   nvs_get_str(h, "machine", s_machine_id, &n);
+    n = sizeof(s_secret);       nvs_get_str(h, "secret", s_secret, &n);
     uint8_t p = 0; nvs_get_u8(h, "paired", &p);
     s_paired = p;
     nvs_close(h);
@@ -55,6 +58,7 @@ static void nvs_save(void)
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_str(h, "token", s_token);
+    nvs_set_str(h, "secret", s_secret);
     nvs_set_str(h, "machine", s_machine_id);
     nvs_set_u8(h, "paired", s_paired ? 1 : 0);
     nvs_commit(h);
@@ -122,13 +126,15 @@ static cJSON *capabilities(void)
     return caps;
 }
 
-// ── registration (FillaScan's /api/v1/devices/pair) ──────────────────────────
+// ── registration (NuVoxel Scan's /api/v1/devices/pair) ──────────────────────────
 static bool do_register(void)
 {
     cJSON *b = cJSON_CreateObject();
     cJSON_AddStringToObject(b, "hardwareId", s_hw);
-    cJSON_AddStringToObject(b, "sku", "filla-panel");
+    cJSON_AddStringToObject(b, "sku", "nuvoxel-panel");
     cJSON_AddStringToObject(b, "firmwareVersion", esp_app_get_description()->version);
+    cJSON_AddStringToObject(b, "firmwareChannel", "stable");
+    cJSON_AddStringToObject(b, "deviceSecret", s_secret);
     cJSON_AddItemToObject(b, "capabilities", capabilities());
     cJSON *r = NULL;
     int st = post_json("/api/v1/devices/pair", b, false, &r);
@@ -143,7 +149,7 @@ static bool do_register(void)
         nvs_save();
         ok = true;
         if (s_paired) ESP_LOGI(TAG, "registered (already paired)");
-        else ESP_LOGW(TAG, "enter pairing code %s in Filla IQ to register this panel",
+        else ESP_LOGW(TAG, "enter pairing code %s on nuvoxel.com to add this panel",
                       cJSON_IsString(code) ? code->valuestring : "?");
     } else {
         ESP_LOGW(TAG, "registration failed (HTTP %d)", st);
@@ -168,7 +174,7 @@ static void on_message(const char *channel, const char *data, int len)
     if (!strcmp(channel, "pair/status")) {
         bool paired = cJSON_IsTrue(cJSON_GetObjectItem(o, "paired"));
         const cJSON *code = cJSON_GetObjectItem(o, "pairingCode");
-        if (paired && !s_paired) { s_paired = true; nvs_save(); ESP_LOGI(TAG, "registered with Filla IQ"); }
+        if (paired && !s_paired) { s_paired = true; nvs_save(); ESP_LOGI(TAG, "paired with nuvoxel.com"); }
         set_code(paired ? NULL : cJSON_IsString(code) ? code->valuestring : NULL);
     } else if (!strcmp(channel, "config")) {
         const cJSON *mid = cJSON_GetObjectItem(o, "machineId");
@@ -273,6 +279,7 @@ static void start_mqtt(void)
         .broker.address.uri = CONFIG_FILLA_PANEL_FIQ_BROKER_URL,
         .broker.verification.crt_bundle_attach = esp_crt_bundle_attach,
         .credentials.username = s_token,
+        .credentials.authentication.password = s_secret,
         .session.keepalive = 60,
         .session.last_will = { .topic = lwt_topic, .msg = "{\"online\":false}", .qos = 1, .retain = 1 },
         .network.reconnect_timeout_ms = 5000,
@@ -311,7 +318,7 @@ static void cloud_task(void *arg)
             last_tel = now;
             char t[384];
             snprintf(t, sizeof(t),
-                     "{\"version\":\"%s\",\"sku\":\"filla-panel\",\"uptime\":%lld,\"freeHeap\":%u,"
+                     "{\"version\":\"%s\",\"sku\":\"nuvoxel-panel\",\"uptime\":%lld,\"freeHeap\":%u,"
                      "\"ipAddress\":\"%s\",\"adapter\":\"%s\",\"hostname\":\"%s\",\"machineName\":\"%s\","
                      "\"machineModel\":\"%s\",\"machineWifiIp\":\"%s\"}",
                      esp_app_get_description()->version, now / 1000000,
@@ -338,13 +345,21 @@ void fiq_report_start(const char *fiq_protocol)
     s_protocol = fiq_protocol;
     uint8_t mac[6];
     esp_efuse_mac_get_default(mac);
-    snprintf(s_hw, sizeof(s_hw), "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    snprintf(s_hw, sizeof(s_hw), "panel-%02x%02x%02x", mac[3], mac[4], mac[5]);
     nvs_load();
+    if (strlen(s_secret) != 64) {        // first boot: make the device secret (kept in NVS, never shown)
+        uint8_t r[32];
+        esp_fill_random(r, sizeof(r));
+        for (int i = 0; i < 32; i++) snprintf(s_secret + i * 2, 3, "%02x", r[i]);
+        s_token[0] = 0;                  // a token was issued for no secret: register again
+        s_paired = false;
+        nvs_save();
+    }
     if (CONFIG_FILLA_PANEL_FIQ_DEVICE_TOKEN[0]) {
         strlcpy(s_token, CONFIG_FILLA_PANEL_FIQ_DEVICE_TOKEN, sizeof(s_token));
         s_paired = true;
     }
-    ESP_LOGI(TAG, "Filla IQ: hardware id %s, %s", s_hw, s_paired ? "registered" : s_token[0] ? "waiting for pairing" : "not registered");
+    ESP_LOGI(TAG, "nuvoxel.com: hardware id %s, %s", s_hw, s_paired ? "registered" : s_token[0] ? "waiting for pairing" : "not registered");
     xTaskCreate(cloud_task, "fiq", 8192, NULL, 2, NULL);
 }
 
