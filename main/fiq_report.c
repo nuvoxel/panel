@@ -174,7 +174,8 @@ static void pub(const char *channel, const char *json, int qos, bool retain)
 
 static void on_message(const char *channel, const char *data, int len)
 {
-    cJSON *o = cJSON_ParseWithLength(data, len);
+    cJSON *o = len > 0 ? cJSON_ParseWithLength(data, len) : NULL;
+    if (!o && !strncmp(channel, "machine/", 8)) o = cJSON_CreateObject();   // a cleared retained config: unlinked
     if (!o) return;
     if (!strcmp(channel, "pair/status")) {
         bool paired = cJSON_IsTrue(cJSON_GetObjectItem(o, "paired"));
@@ -186,7 +187,13 @@ static void on_message(const char *channel, const char *data, int len)
         // panel under "Connected through" for that machine.
         const char *id = channel + 8, *end = strchr(id, '/');
         size_t n = end ? (size_t)(end - id) : 0;
-        if (end && !strcmp(end, "/config") && n > 0 && n < sizeof(s_machine_id) &&
+        const cJSON *proto = cJSON_GetObjectItem(o, "protocol");
+        bool unlinked = !proto || cJSON_IsNull(proto);           // the owner removed the link
+        if (end && !strcmp(end, "/config") && unlinked && n == strlen(s_machine_id) && !strncmp(s_machine_id, id, n)) {
+            s_machine_id[0] = 0;
+            nvs_save();
+            ESP_LOGI(TAG, "no longer reporting for a machine");
+        } else if (end && !strcmp(end, "/config") && !unlinked && n > 0 && n < sizeof(s_machine_id) &&
             (strlen(s_machine_id) != n || strncmp(s_machine_id, id, n))) {
             memcpy(s_machine_id, id, n);
             s_machine_id[n] = 0;
@@ -221,14 +228,17 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-static const char *state_key(pm_state_t s)
+// nuvoxel.com's machine states: idle, run, hold, home, jog, tool, alarm, door,
+// sleep, offline (anything else shows as "Busy").
+static const char *state_key(const panel_model_t *m)
 {
-    switch (s) {
-    case PM_IDLE: return "idle";       case PM_RUNNING: return "running";
-    case PM_HOLD: return "hold";       case PM_PAUSED:  return "paused";
-    case PM_CHANGE: return "change";   case PM_WAITING: return "waiting";
-    case PM_HOMING: return "homing";   case PM_ALARM:   return "alarm";
-    case PM_SLEEP: return "sleep";     default:         return "unknown";
+    if (m->link != PM_LINK_UP || !m->have_status) return "offline";
+    switch (m->state) {
+    case PM_IDLE: return "idle";       case PM_RUNNING: return "run";
+    case PM_HOLD: return "hold";       case PM_PAUSED:  return "hold";
+    case PM_CHANGE: return "tool";     case PM_WAITING: return "hold";
+    case PM_HOMING: return "home";     case PM_ALARM:   return "alarm";
+    case PM_SLEEP: return "sleep";     default:         return "busy";
     }
 }
 
@@ -245,8 +255,10 @@ static char *status_json(const panel_model_t *m)
     cJSON_AddBoolToObject(o, "pairMismatch", m->pair == PM_PAIR_MISMATCH);
     cJSON_AddBoolToObject(o, "linked", m->link == PM_LINK_UP);
     cJSON_AddBoolToObject(o, "fresh", m->have_status && m->status_age_ms < 5000);
-    cJSON_AddStringToObject(o, "state", state_key(m->state));
+    cJSON_AddStringToObject(o, "state", state_key(m));
     cJSON_AddStringToObject(o, "stateWord", m->state_word);
+    if (m->state_word[0]) cJSON_AddStringToObject(o, "message", m->state_word);
+    if (m->laser_pct >= 0) cJSON_AddNumberToObject(o, "laserPower", m->laser_pct);
     if (m->has_pos) {
         cJSON *p = cJSON_AddObjectToObject(o, "position");
         cJSON_AddNumberToObject(p, "x", m->pos[0]);
@@ -263,6 +275,9 @@ static char *status_json(const panel_model_t *m)
         cJSON *j = cJSON_AddObjectToObject(o, "job");
         cJSON_AddBoolToObject(j, "active", m->job_active);
         cJSON_AddStringToObject(j, "file", m->job_path);
+        char title[96];
+        if (pm_job_title(m->job_path, title, sizeof(title))) cJSON_AddStringToObject(j, "name", title);
+        cJSON_AddNumberToObject(j, "progress", m->percent);
         cJSON_AddNumberToObject(j, "line", m->line);
         cJSON_AddNumberToObject(j, "percent", m->percent);
         cJSON_AddNumberToObject(j, "elapsedS", m->elapsed_s);
