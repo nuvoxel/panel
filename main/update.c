@@ -48,6 +48,7 @@ static void do_check(void)
     if (ok) ESP_LOGI(TAG, "latest %s (%s), running %s: %s", rel.version, rel.signed_official ? "official" : "unofficial",
                      nv_update_running_version(), rel.newer ? "update available" : "up to date");
     else ESP_LOGW(TAG, "check failed: %s", err.msg);
+    ESP_LOGI(TAG, "stack left after check: %u bytes", (unsigned)uxTaskGetStackHighWaterMark(NULL));
 }
 
 static void do_install(bool allow_unofficial)
@@ -66,6 +67,7 @@ static void do_install(bool allow_unofficial)
         strlcpy(s_info.error_code, err.code ? err.code : "failed", sizeof(s_info.error_code));
         unlock();
     }
+    ESP_LOGI(TAG, "stack left after install: %u bytes", (unsigned)uxTaskGetStackHighWaterMark(NULL));
 }
 
 static void task(void *arg)
@@ -106,7 +108,7 @@ static void task(void *arg)
 void update_start(void)
 {
     s_mx = xSemaphoreCreateMutex();
-    xTaskCreate(task, "update", 8192, NULL, 4, NULL);
+    xTaskCreate(task, "update", CONFIG_FILLA_PANEL_UPDATE_STACK, NULL, 4, NULL);
 }
 
 void update_check_now(void) { s_check_req = true; }
