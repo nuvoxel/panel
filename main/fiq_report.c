@@ -341,7 +341,7 @@ static void cloud_task(void *arg)
         }
         s_token_changed = false;
         if (!s_client) start_mqtt();
-        if (!s_paired && m.fiq_code[0] == 0 && now - last_reg > 15LL * 60 * 1000000) {
+        if (!s_paired && m.fiq_code[0] == 0 && (!last_reg || now - last_reg > 15LL * 60 * 1000000)) {
             last_reg = now; do_register();               // codes expire after 15 min: get a fresh one
         }
 
