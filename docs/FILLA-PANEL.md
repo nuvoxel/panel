@@ -548,6 +548,8 @@ under `panel`, `bridge`, `fillaiq`, `network.httpPort`, `wifi.passwordSet`/`avai
 | `GET /update` | — | 200 `{running, image, source, checked, checkedSecondsAgo, latest: {version, tag, official, newer, size, minDriverProto} \| null, error, errorCode, installing, restartPending}` | §13 |
 | `POST /update/check` | — | 202 `{message}` | §13 |
 | `POST /update/install` | `{allowUnofficial?}` | 202 `{message}`; 409 `confirm`/`unofficial`, 409 `busy` | §13 |
+| `GET /crash` | — | 200 the stored core dump (ELF, `application/octet-stream`); 404 `no_crash` | §13 |
+| `DELETE /crash` | — | 200 `{message}`; 501 `no_coredump_partition` | §13 |
 | `POST /gamepad/pair` | — | 200 `{message}` | opens a 60 s pairing window (§15); a newly paired pad replaces the old one. 501 `unsupported` (`gamepad_unsupported`) when Bluetooth is not available, with the reason |
 | `DELETE /gamepad` | — | 200 `{message}` | forgets the pad (its bond too) and disconnects it; 501 as above when there is no Bluetooth and no pad |
 | `PUT /gamepad/spinnvill` | `{"host": "192.168.1.10", "port": 7731, "key": "<32 hex>"}` | 200 | stored in NVS (`fp_net`: `gp_host`, `gp_port`, `gp_key`); key never returned or logged. The panel says bye to the old destination, if any, and starts a session at once |
@@ -683,6 +685,17 @@ happened within `CONFIG_FILLA_PANEL_OTA_VALIDATE_S` (180 s), or the image crashe
 bootloader goes back to the previous one. `/info` shows `panel.partition` and
 `panel.imageState`.
 
+**Crashes:** `/info` `system.lastRestart` says why the panel last restarted
+(`power_on`, `software`, `panic`, `task_wdt`, `brownout`, …) and, after a panic or
+watchdog, summarizes the stored crash (task, `pc`, `ra`, `mcause`, `mtval`, panic
+reason, the crashing app's ELF sha256). The whole core dump stays in the `coredump`
+partition until it is cleared: `GET /api/v1/crash` (admin token: it holds RAM)
+downloads it, and `idf.py coredump-info -c panel-coredump.elf` decodes it against
+the matching `build/filla_panel.elf`; `DELETE /api/v1/crash` or console `crash clear`
+clears it. The `coredump` partition (256 KB at 0x920000) is in the partition table,
+which only a USB flash writes: a panel first flashed before it reports the restart
+reason only (`crashDumpSupported: false`).
+
 ## 14. Serial console
 
 UART0 (the ws43's USB-C #2, 115200), prompt `panel>` (`CONFIG_FILLA_PANEL_CONSOLE`).
@@ -696,6 +709,8 @@ Physical access is the authority: no token.
 | `hostname <name>\|auto` | hostname override |
 | `pair`, `pair accept\|forget`, `pair name <name>`, `pair wifi-ip <ip>` | machine pairing |
 | `gamepad`, `gamepad pair`, `gamepad forget` | the Bluetooth pad and its Spinnvill link (§15) |
+| `update`, `update check`, `update install [unofficial]` | releases on GitHub (§13) |
+| `crash`, `crash clear` | why the panel last restarted; the stored crash (§13) |
 | `reboot [force]` | restart (gated unless `force`; the machine is never touched) |
 
 ## 15. Bluetooth gamepad

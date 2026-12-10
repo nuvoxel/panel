@@ -33,6 +33,12 @@ console, or `POST /api/v1/update/install`). Releases signed with NuVoxel's key a
 marked official; your own builds still install after a confirmation, and USB
 flashing always works. See [nv-update](https://github.com/nuvoxel/nv-update).
 
+## When something goes wrong
+
+`/api/v1/info` shows why the panel last restarted, and a stored crash if there is
+one; `GET /api/v1/crash` downloads the core dump for `idf.py coredump-info`. See
+docs/FILLA-PANEL.md §13.
+
 ## License
 
 Apache-2.0. See LICENSE and NOTICE.
