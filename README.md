@@ -41,6 +41,10 @@ flashing always works. See [nv-update](https://github.com/nuvoxel/nv-update).
 one; `GET /api/v1/crash` downloads the core dump for `idf.py coredump-info`. See
 docs/FILLA-PANEL.md §13.
 
+## Secret scanning
+
+Every push and pull request runs gitleaks and detect-secrets over the repository, and trivy for known-vulnerable dependencies (`.github/workflows/security.yml`). Run the same secret checks before each commit with `pre-commit install` (see `.pre-commit-config.yaml`). Known false positives, such as the test keys, are listed in `.gitleaksignore` and `.secrets.baseline`.
+
 ## License
 
 Apache-2.0. See LICENSE and NOTICE.
