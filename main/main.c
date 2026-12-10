@@ -27,6 +27,7 @@
 #include "webapi.h"
 #include "gamepad.h"
 #include "ota.h"
+#include "crash.h"
 #include "update.h"
 #include "console.h"
 #include "logbuf.h"
@@ -63,6 +64,7 @@ static void apply_hostname(const char *host)
 void app_main(void)
 {
     logbuf_init();
+    crash_init();                     // why we restarted; a stored crash, if any
     esp_err_t e = nvs_flash_init();
     if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());

@@ -33,6 +33,7 @@
 #include "webapi.h"
 #include "ota.h"
 #include "update.h"
+#include "crash.h"
 #include "gamepad.h"
 
 static int cmd_info(int argc, char **argv)
@@ -153,6 +154,21 @@ static int cmd_update(int argc, char **argv)
     return 0;
 }
 
+static int cmd_crash(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "clear")) { bool ok = crash_clear(); printf("%s\n", ok ? "cleared" : "no coredump partition"); return ok ? 0 : 1; }
+    if (argc != 1) { printf("usage: crash | crash clear\n"); return 1; }
+    crash_info_t c;
+    crash_info(&c);
+    printf("last restart: %s\n", c.reset);
+    if (!c.dump_supported) printf("no coredump partition (flash over USB once to add it)\n");
+    else if (!c.have_dump) printf("no stored crash\n");
+    else printf("stored crash: task \"%s\" pc 0x%08lx ra 0x%08lx mcause 0x%lx mtval 0x%lx, %s; app %s; %u bytes (GET /api/v1/crash)\n",
+                c.task, (unsigned long)c.pc, (unsigned long)c.ra, (unsigned long)c.mcause, (unsigned long)c.mtval,
+                c.reason[0] ? c.reason : "no reason", c.elf_sha, (unsigned)c.dump_size);
+    return 0;
+}
+
 static int cmd_gamepad(int argc, char **argv)
 {
     char msg[200];
@@ -186,6 +202,7 @@ void console_start(void)
         { .command = "pair",     .help = "pair [accept|forget|name <name>|wifi-ip <ip>]", .func = cmd_pair },
         { .command = "gamepad",  .help = "gamepad | gamepad pair | gamepad forget  (the Bluetooth pad)", .func = cmd_gamepad },
         { .command = "update",   .help = "update | update check | update install [unofficial]  (releases on GitHub)", .func = cmd_update },
+        { .command = "crash",    .help = "crash | crash clear  (why the panel last restarted, stored crash)", .func = cmd_crash },
         { .command = "reboot",   .help = "reboot [force]  (restart the panel; never touches the machine)", .func = cmd_reboot },
     };
     for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) esp_console_cmd_register(&cmds[i]);

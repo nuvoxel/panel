@@ -13,11 +13,11 @@ idf_component_register(
     SRCS "main.c" "bsp_ws43.c" "eth.c" "halo.c" "ui.c" "ui_demo.c" "nuvoxel_logo.c" "fp_icons.c"
          "fonts/mmk_roboto.c" "fonts/mmk_lucide.c"
          "panel_model.c" "gcode_scan.c" "fiq_report.c"
-         "panel_id.c" "netcfg.c" "ota.c" "update.c" "webapi.c" "panel_wifi.c" "mdns_lite.c" "console.c" "logbuf.c" "screenshot.c"
+         "panel_id.c" "netcfg.c" "ota.c" "update.c" "webapi.c" "panel_wifi.c" "mdns_lite.c" "console.c" "logbuf.c" "screenshot.c" "crash.c"
          "gamepad.c" "gp_ble.c" "gp_hid.c" "rgp.c"
          ${ADAPTER_SRCS}
     INCLUDE_DIRS "." ${ADAPTER_DIRS}
     REQUIRES nvs_flash esp_netif esp_event lwip esp_timer esp_eth
              esp_driver_gpio esp_driver_i2c esp_driver_ledc esp_lcd esp_psram
              usb mqtt json mbedtls nv_update esp_app_format app_update esp_http_server esp_http_client
-             console esp_wifi bt esp_hosted lvgl esp_lvgl_port esp_lcd_st7701 esp_lcd_touch esp_lcd_touch_gt911 led_strip)
+             console espcoredump esp_partition spi_flash esp_wifi bt esp_hosted lvgl esp_lvgl_port esp_lcd_st7701 esp_lcd_touch esp_lcd_touch_gt911 led_strip)

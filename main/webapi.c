@@ -13,6 +13,8 @@
 #include "panel_wifi.h"
 #include "ota.h"
 #include "update.h"
+#include "crash.h"
+#include "esp_flash.h"
 #include "fiq_report.h"
 #include <stdio.h>
 #include <string.h>
@@ -344,6 +346,7 @@ char *webapi_info_json(void)
     cJSON_AddStringToObject(sy, "state", sys_word(m.sys));
     cJSON_AddNumberToObject(sy, "progress", m.sys == PM_SYS_UPDATING && m.sys_pct >= 0 ? m.sys_pct : -1);
     cJSON_AddStringToObject(sy, "message", m.sys_msg);
+    cJSON_AddItemToObject(sy, "lastRestart", crash_json());
 
     char why[96], reason[100];
     const char *g = idle_gate(&m, why, sizeof(why));
@@ -499,6 +502,39 @@ static esp_err_t h_update_install(httpd_req_t *req)
         return send_ota_err(req, &err);
     }
     return send_ok(req, "202 Accepted", "The panel is downloading the release; it restarts into it once the machine is idle.", NULL);
+}
+
+// GET /crash: the stored core dump (ELF), for `idf.py coredump-info -c <file>`.
+// It holds RAM contents, so it needs the admin token. DELETE /crash clears it.
+static esp_err_t h_crash_get(httpd_req_t *req)
+{
+    if (!authorized(req)) return ESP_OK;
+    size_t addr = 0, size = 0;
+    if (!crash_dump_location(&addr, &size))
+        return send_err(req, "404 Not Found", "not_found", "no_crash", "No crash is stored on the panel.");
+    char *buf = malloc(4096);
+    if (!buf) return send_err(req, "500 Internal Server Error", "failed", "no_memory", "The panel is out of memory.");
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=\"panel-coredump.elf\"");
+    esp_err_t e = ESP_OK;
+    for (size_t off = 0; off < size && e == ESP_OK; ) {
+        size_t n = size - off < 4096 ? size - off : 4096;
+        e = esp_flash_read(NULL, buf, addr + off, n);
+        if (e == ESP_OK) e = httpd_resp_send_chunk(req, buf, n);
+        off += n;
+    }
+    free(buf);
+    httpd_resp_send_chunk(req, NULL, 0);
+    return e;
+}
+
+static esp_err_t h_crash_delete(httpd_req_t *req)
+{
+    if (!authorized(req)) return ESP_OK;
+    discard_body(req);
+    if (!crash_clear()) return send_err(req, "501 Not Implemented", "unsupported", "no_coredump_partition",
+                                        "This panel has no crash dump partition; flash it over USB once to add one.");
+    return send_ok(req, "200 OK", "The stored crash is cleared.", NULL);
 }
 
 static esp_err_t h_reboot(httpd_req_t *req)
@@ -843,7 +879,7 @@ void webapi_start(const machine_adapter_t *adapter)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = CONFIG_FILLA_PANEL_HTTP_PORT;
     cfg.ctrl_port = 32769;
-    cfg.max_uri_handlers = 24;
+    cfg.max_uri_handlers = 32;
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
     cfg.max_open_sockets = 4;
@@ -860,6 +896,8 @@ void webapi_start(const machine_adapter_t *adapter)
         { .uri = "/api/v1/ota",               .method = HTTP_POST,    .handler = h_ota },
         { .uri = "/api/v1/reboot",            .method = HTTP_POST,    .handler = h_reboot },
         { .uri = "/api/v1/update",            .method = HTTP_GET,     .handler = h_update_get },
+        { .uri = "/api/v1/crash",             .method = HTTP_GET,     .handler = h_crash_get },
+        { .uri = "/api/v1/crash",             .method = HTTP_DELETE,  .handler = h_crash_delete },
         { .uri = "/api/v1/update/check",      .method = HTTP_POST,    .handler = h_update_check },
         { .uri = "/api/v1/update/install",    .method = HTTP_POST,    .handler = h_update_install },
         { .uri = "/api/v1/wifi",              .method = HTTP_GET,     .handler = h_wifi_get },
