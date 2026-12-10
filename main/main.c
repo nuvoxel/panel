@@ -23,6 +23,7 @@
 #include "panel_id.h"
 #include "panel_wifi.h"
 #include "netcfg.h"
+#include "prefs.h"
 #include "mdns_lite.h"
 #include "webapi.h"
 #include "gamepad.h"
@@ -79,6 +80,7 @@ void app_main(void)
 
     panel_model_init(g_machine_adapter.id, g_machine_adapter.consumable);
     netcfg_init();
+    prefs_init();
     mdns_lite_start();
     panel_id_on_hostname(apply_hostname);
     panel_id_init();                  // last paired machine -> name + hostname before DHCP
@@ -89,14 +91,18 @@ void app_main(void)
     // Halo first (needs the GPIO39-48 LDO), so the ring shows "starting" at once.
     bsp_io_ldo_start();
     halo_init();
+    prefs_t pr;
+    prefs_get(&pr);
+    halo_set_brightness(pr.halo);
     halo_show(HALO_CHASE, (halo_rgb_t){0, 60, 255}, (halo_rgb_t){0});
 
     lv_display_t *disp = bsp_display_start();
     if (lvgl_port_lock(0)) {
+        bsp_apply_orientation(pr.flipped ? 2 : 0);
         ui_start(disp, &g_machine_adapter);
         lvgl_port_unlock();
     }
-    bsp_set_backlight(80);
+    bsp_set_backlight(pr.brightness);
     ota_note_ui_up();
 
     // The adapter comes up before Ethernet has an address: a USB-attached machine

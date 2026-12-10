@@ -13,7 +13,7 @@ idf_component_register(
     SRCS "main.c" "bsp_ws43.c" "eth.c" "halo.c" "ui.c" "ui_demo.c" "nuvoxel_logo.c" "fp_icons.c"
          "fonts/mmk_roboto.c" "fonts/mmk_lucide.c"
          "panel_model.c" "gcode_scan.c" "fiq_report.c"
-         "panel_id.c" "netcfg.c" "ota.c" "update.c" "webapi.c" "panel_wifi.c" "mdns_lite.c" "console.c" "logbuf.c" "screenshot.c" "crash.c"
+         "panel_id.c" "netcfg.c" "prefs.c" "ota.c" "update.c" "webapi.c" "panel_wifi.c" "mdns_lite.c" "console.c" "logbuf.c" "screenshot.c" "crash.c"
          "gamepad.c" "gp_ble.c" "gp_hid.c" "rgp.c"
          ${ADAPTER_SRCS}
     INCLUDE_DIRS "." ${ADAPTER_DIRS}
