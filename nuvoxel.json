@@ -1,0 +1,20 @@
+{
+  "$schema": "https://nuvoxel.com/schemas/build.v1.json",
+  "schema": 1,
+  "name": "NuVoxel Panel",
+  "summary": "A 4.3 inch PoE touch panel and bridge for workshop machines, starting with the Makera Z1. It shows job status and never sends motion on its own.",
+  "license": "Apache-2.0",
+  "status": "Coming first",
+  "tags": ["cnc", "esp32-p4", "touch panel"],
+  "machines": ["Makera Z1"],
+  "models": [
+    "hardware/stl/filla-panel-shell.stl",
+    "hardware/stl/filla-panel-bezel.stl",
+    "hardware/stl/filla-panel-lightguide.stl",
+    "hardware/stl/filla-panel-j3cover.stl",
+    "hardware/stl/filla-panel-stand.stl",
+    "hardware/stl/filla-panel-z1mount.stl",
+    "hardware/cad/ws43stack-v21-lightguide.dxf"
+  ],
+  "youtube": { "channel": "https://www.youtube.com/@nuvoxel", "videos": [] }
+}
