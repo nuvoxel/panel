@@ -7,6 +7,7 @@
 // protocol and address. The panel's own machine (its adapter's protocol) is handled
 // by fiq_report.c as before; every other protocol comes here.
 //
+//   bambu   its local MQTT (TLS 8883), status only: see gw_bambu.h.
 //   zebra   ~HS host status + getvar over TCP 9100 every 5 s; prints: the job's
 //           render as a 1-bit bitmap (GET /api/v1/label/render), sent as ZPL ^GFA.
 //
