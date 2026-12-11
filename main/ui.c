@@ -25,6 +25,7 @@
 #include "nuvoxel_logo.h"
 #include "fp_icons.h"
 #include "esp_app_desc.h"
+#include "esp_timer.h"
 #include "fonts/mmk_roboto.h"
 #include "fonts/mmk_lucide.h"
 #include <stdio.h>
@@ -1787,6 +1788,153 @@ static void forget_wifi(lv_event_t *e)
     }
 }
 
+// ── Machine controls (Panel settings > Machine controls) ──────────────────
+// Stop, jog, unlock, reset. Whether the screen may move the machine is the adapter's
+// call (the Z1's z1_policy.h, after Chris (didlawowo)'s OpenSpindle Pi panel): a
+// greyed control says why. A press sends one command; nothing repeats.
+static lv_obj_t *s_ct, *s_ct_stop, *s_ct_jog[6], *s_ct_unlock, *s_ct_reset, *s_ct_msg;
+static lv_obj_t *s_ct_step[3], *s_ct_speed[3];
+static const float k_steps[3] = {0.1f, 1.0f, 10.0f}, k_speeds[3] = {0.02f, 0.10f, 0.25f};
+static int s_ct_step_i = 1, s_ct_speed_i = 1;
+static int64_t s_ct_reset_armed_us, s_ct_msg_us;
+static const char k_jog_axis[6] = {'Y', 'X', 'X', 'Y', 'Z', 'Z'};
+static const int  k_jog_dir[6] = {1, -1, 1, -1, 1, -1};
+
+static lv_obj_t *ctl_button(lv_obj_t *parent, int x, int y, int w, int h, const char *text, lv_event_cb_t cb, void *ud)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_pos(b, x, y);
+    lv_obj_set_size(b, w, h);
+    surface(b, 14, true);
+    lv_obj_set_style_bg_opa(b, OPA_SURFACE_PRESS, LV_STATE_PRESSED);
+    lv_obj_set_style_opa(b, LV_OPA_40, LV_STATE_DISABLED);
+    lv_obj_t *l = lbl(b, T_BODY, C_TEXT, text);
+    lv_obj_center(l);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud);
+    return b;
+}
+
+static void ct_result(const char *what, const char *why)
+{
+    char b[128];
+    if (why) snprintf(b, sizeof(b), "%s not sent: %s.", what, why);
+    else snprintf(b, sizeof(b), "%s sent.", what);
+    set_text(s_ct_msg, b);
+    lv_obj_set_style_text_color(s_ct_msg, lv_color_hex(why ? C_WARN : C_GREEN), 0);
+    s_ct_msg_us = esp_timer_get_time();
+}
+
+static void ct_stop(lv_event_t *e)   { (void)e; ct_result("Stop", s_adapter->stop()); }
+static void ct_unlock(lv_event_t *e) { (void)e; ct_result("Unlock", s_adapter->unlock()); }
+
+static void ct_reset(lv_event_t *e)
+{
+    (void)e;
+    int64_t now = esp_timer_get_time();
+    int64_t age = now - s_ct_reset_armed_us;
+    if (s_ct_reset_armed_us && age < 5000000) {
+        if (age < 600000) return;              // a double tap is not a confirmation
+        s_ct_reset_armed_us = 0;
+        ct_result("Reset", s_adapter->reset());
+        return;
+    }
+    s_ct_reset_armed_us = now;
+    set_text(s_ct_msg, "Reset restarts the machine's controller. Tap Reset again to confirm.");
+    lv_obj_set_style_text_color(s_ct_msg, lv_color_hex(C_WARN), 0);
+    s_ct_msg_us = now;
+}
+
+static void ct_jog(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    char what[32];
+    snprintf(what, sizeof(what), "Jog %c%s%g mm", k_jog_axis[i], k_jog_dir[i] > 0 ? "+" : "-", (double)k_steps[s_ct_step_i]);
+    ct_result(what, s_adapter->jog(k_jog_axis[i], k_jog_dir[i] * k_steps[s_ct_step_i], k_speeds[s_ct_speed_i]));
+}
+
+static void ct_mark(lv_obj_t **row, int sel)
+{
+    for (int i = 0; i < 3; i++) lv_obj_set_style_bg_opa(row[i], i == sel ? OPA_SURFACE_PRESS * 2 : OPA_SURFACE, 0);
+}
+static void ct_step(lv_event_t *e)  { s_ct_step_i = (int)(intptr_t)lv_event_get_user_data(e); ct_mark(s_ct_step, s_ct_step_i); }
+static void ct_speed(lv_event_t *e) { s_ct_speed_i = (int)(intptr_t)lv_event_get_user_data(e); ct_mark(s_ct_speed, s_ct_speed_i); }
+
+static void close_controls(lv_event_t *e) { (void)e; s_ct_reset_armed_us = 0; set_vis(s_ct, false); }
+
+static void open_controls(lv_event_t *e)
+{
+    (void)e;
+    s_ct_reset_armed_us = 0;
+    s_ct_msg_us = 0;
+    set_vis(s_set, false);
+    set_vis(s_ct, true);
+}
+
+static void build_controls(void)
+{
+    if (!s_adapter->stop) return;
+    s_ct = box(s_root, 0, BAR_H, W_SCR, H_SCR - BAR_H);
+    lv_obj_set_style_bg_color(s_ct, lv_color_hex(C_BG_TOP), 0);
+    lv_obj_set_style_bg_grad_color(s_ct, lv_color_hex(C_BG_BOT), 0);
+    lv_obj_set_style_bg_grad_dir(s_ct, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_opa(s_ct, LV_OPA_COVER, 0);
+    lv_obj_add_flag(s_ct, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(lbl(s_ct, T_TITLE, C_TEXT, "Machine controls"), PAD, 6);
+    ctl_button(s_ct, W_SCR - PAD - 140, 2, 140, 48, "Close", close_controls, NULL);
+
+    s_ct_stop = ctl_button(s_ct, PAD, 62, 200, 150, "STOP", ct_stop, NULL);
+    lv_obj_set_style_bg_color(s_ct_stop, lv_color_hex(C_RED), 0);
+    lv_obj_set_style_bg_opa(s_ct_stop, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_opa(s_ct_stop, LV_OPA_70, LV_STATE_PRESSED);
+    s_ct_unlock = ctl_button(s_ct, PAD, 226, 200, 56, "Unlock", ct_unlock, NULL);
+    s_ct_reset = ctl_button(s_ct, PAD, 292, 200, 56, "Reset", ct_reset, NULL);
+
+    static const char *const jl[6] = {"Y+", "X\xE2\x88\x92", "X+", "Y\xE2\x88\x92", "Z+", "Z\xE2\x88\x92"};
+    static const int jx[6] = {330, 245, 415, 330, 520, 520}, jy[6] = {62, 140, 140, 218, 62, 218};
+    for (int i = 0; i < 6; i++) s_ct_jog[i] = ctl_button(s_ct, jx[i], jy[i], 80, 70, jl[i], ct_jog, (void *)(intptr_t)i);
+
+    static const char *const sl[3] = {"0.1", "1", "10"}, *const vl[3] = {"2%", "10%", "25%"};
+    lv_obj_set_pos(lbl(s_ct, T_CAPTION, C_MUTED, "STEP, MM"), 622, 62);
+    lv_obj_set_pos(lbl(s_ct, T_CAPTION, C_MUTED, "SPEED"), 622, 156);
+    for (int i = 0; i < 3; i++) {
+        s_ct_step[i] = ctl_button(s_ct, 622 + i * 52, 88, 48, 52, sl[i], ct_step, (void *)(intptr_t)i);
+        s_ct_speed[i] = ctl_button(s_ct, 622 + i * 52, 182, 48, 52, vl[i], ct_speed, (void *)(intptr_t)i);
+    }
+    ct_mark(s_ct_step, s_ct_step_i);
+    ct_mark(s_ct_speed, s_ct_speed_i);
+
+    s_ct_msg = lbl(s_ct, T_SMALL, C_MUTED, "");
+    lv_obj_set_width(s_ct_msg, W_SCR - 2 * PAD - 230);
+    lv_obj_set_pos(s_ct_msg, 245, 300);
+    lv_obj_add_flag(s_ct, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void ct_enable(lv_obj_t *b, bool on)
+{
+    if (on) lv_obj_remove_state(b, LV_STATE_DISABLED);
+    else lv_obj_add_state(b, LV_STATE_DISABLED);
+}
+
+static void refresh_controls(const panel_model_t *m)
+{
+    if (!s_ct || lv_obj_has_flag(s_ct, LV_OBJ_FLAG_HIDDEN)) return;
+    const char *jog_why = s_adapter->manual_refusal(true), *why = s_adapter->manual_refusal(false);
+    ct_enable(s_ct_stop, m->link == PM_LINK_UP);
+    for (int i = 0; i < 6; i++) ct_enable(s_ct_jog[i], !jog_why);
+    ct_enable(s_ct_unlock, !why);
+    ct_enable(s_ct_reset, !why);
+    int64_t now = esp_timer_get_time();
+    if (s_ct_reset_armed_us && now - s_ct_reset_armed_us >= 5000000) s_ct_reset_armed_us = 0;
+    if (s_ct_msg_us && now - s_ct_msg_us < 4000000) return;   // the last press's result, for a few seconds
+    char b[160];
+    if (why) snprintf(b, sizeof(b), "Jog, unlock and reset are off: %s.", why);
+    else if (jog_why) snprintf(b, sizeof(b), "Jog is off: %s.", jog_why);
+    else snprintf(b, sizeof(b), "Ready. Stop always works.");
+    set_text(s_ct_msg, b);
+    lv_obj_set_style_text_color(s_ct_msg, lv_color_hex(why || jog_why ? C_MUTED : C_GREEN), 0);
+}
+
 static void pair_machine(lv_event_t *e)
 {
     (void)e;
@@ -1869,6 +2017,7 @@ static void build_settings(void)
     lv_obj_set_width(s_set_msg, w);
     lv_obj_set_pos(s_set_msg, x, 272);
     s_set_pair = button(s_set, x, 338, w, 52, "Pair with this machine", pair_machine);
+    if (s_adapter->stop) button(s_set, PAD, 338, 404, 52, "Machine controls", open_controls);
 
     s_set_upd = lbl(s_set, T_SMALL, C_SUBTLE, "");
     lv_obj_set_width(s_set_upd, 404);
@@ -1981,6 +2130,7 @@ static void refresh(lv_timer_t *timer)
     update_status_bar(&m, state, dotc, fg);
     show(s);
     refresh_settings(&m);
+    refresh_controls(&m);
     refresh_overlay(&m);
 }
 
@@ -2001,6 +2151,7 @@ void ui_start(lv_display_t *disp, const machine_adapter_t *adapter)
     build_change();
     build_alarm();
     build_settings();            // over the pages, under the status bar
+    build_controls();            // likewise; opened from the settings
     build_status_bar();          // drawn over every page
     build_overlay();             // update / restart covers every screen
     build_splash();              // last: over everything, gone after a few seconds

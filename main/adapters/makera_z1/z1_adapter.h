@@ -10,3 +10,7 @@ void z1_on_host_frame(uint8_t type, const uint8_t *p, size_t n);      // host ap
 
 // A file transfer (0xB0-0xB6) is in progress or just ended: no polling.
 bool z1_transfer_active(void);
+
+#include "z1_status.h"
+// The last status report's state, program progress (P:) and unit mode (1 inch, 0 mm, -1 unknown).
+void z1_last_status(z1_state_t *state, bool *playing, int *inch);

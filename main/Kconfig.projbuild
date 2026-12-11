@@ -55,6 +55,15 @@ menu "FillaPanel"
             default 80
             range 1 65535
 
+        config FILLA_PANEL_HTTP_MACHINE_CONTROL
+            bool "Bench testing: machine controls over the HTTP API"
+            default n
+            help
+                OFF in every release. GET/POST /api/v1/machine/control runs the screen's Machine
+                controls (Stop, jog, unlock, reset) over the network, under the same rules
+                (z1_policy.h), so they can be tested without touching the screen. Needs the
+                admin token like every other change.
+
         config FILLA_PANEL_ADMIN_TOKEN
             string "Admin token for the HTTP API (empty = admin endpoints disabled)"
             default ""
@@ -218,6 +227,14 @@ menu "FillaPanel"
             help
                 OFF by default. See docs/FILLA-PANEL-MAKERA-Z1.md "Safety": the only byte the bridge would
                 ever inject that changes machine state. Needs bench verification first.
+        config FILLA_PANEL_Z1_MANUAL_CONTROLS
+            bool "Machine controls on the screen: Stop, jog, unlock, reset"
+            default y
+            help
+                Panel settings > Machine controls. Stop (realtime 0x18) is sent whenever the Z1 is
+                linked. Jog ($J, 0.01-10 mm, one axis), unlock ($X) and reset only while no app is
+                sending or playing a program and the machine is at rest (z1_policy.h, after Chris
+                (didlawowo)'s OpenSpindle Pi panel); a greyed control says why.
     endmenu
 
 endmenu

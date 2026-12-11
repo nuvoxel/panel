@@ -28,6 +28,7 @@
 #include "esp_timer.h"
 #include "esp_idf_version.h"
 #include "cJSON.h"
+#include "machine_adapter.h"
 #include "lwip/sockets.h"
 #include "sdkconfig.h"
 
@@ -617,6 +618,46 @@ static esp_err_t h_machine_pair(httpd_req_t *req)
     return send_ok(req, "200 OK", msg, NULL);
 }
 
+#if CONFIG_FILLA_PANEL_HTTP_MACHINE_CONTROL
+// Bench testing only (Kconfig, off in releases): the screen's Machine controls over the
+// network, through the same adapter calls and so the same rules.
+static esp_err_t h_control_get(httpd_req_t *req)
+{
+    const machine_adapter_t *a = &g_machine_adapter;
+    if (!a->manual_refusal) return send_err(req, "501 Not Implemented", "unsupported", "no_controls", "This adapter has no machine controls.");
+    cJSON *o = cJSON_CreateObject();
+    const char *j = a->manual_refusal(true), *m = a->manual_refusal(false);
+    if (j) cJSON_AddStringToObject(o, "jogRefusal", j); else cJSON_AddNullToObject(o, "jogRefusal");
+    if (m) cJSON_AddStringToObject(o, "manualRefusal", m); else cJSON_AddNullToObject(o, "manualRefusal");
+    return send_json(req, "200 OK", o);
+}
+
+static esp_err_t h_control_post(httpd_req_t *req)
+{
+    if (!authorized(req)) return ESP_OK;
+    const machine_adapter_t *a = &g_machine_adapter;
+    if (!a->stop) return send_err(req, "501 Not Implemented", "unsupported", "no_controls", "This adapter has no machine controls.");
+    cJSON *in = read_json(req);
+    const cJSON *op = in ? cJSON_GetObjectItem(in, "op") : NULL;
+    const char *why = "unknown op";
+    bool known = true;
+    if (!cJSON_IsString(op)) known = false;
+    else if (!strcmp(op->valuestring, "stop")) why = a->stop();
+    else if (!strcmp(op->valuestring, "unlock")) why = a->unlock();
+    else if (!strcmp(op->valuestring, "reset")) why = a->reset();
+    else if (!strcmp(op->valuestring, "jog")) {
+        const cJSON *ax = cJSON_GetObjectItem(in, "axis"), *mm = cJSON_GetObjectItem(in, "mm"), *sp = cJSON_GetObjectItem(in, "speed");
+        if (cJSON_IsString(ax) && strlen(ax->valuestring) == 1 && cJSON_IsNumber(mm) && cJSON_IsNumber(sp))
+            why = a->jog(ax->valuestring[0], (float)mm->valuedouble, (float)sp->valuedouble);
+        else known = false;
+    } else known = false;
+    cJSON_Delete(in);
+    if (!known) return send_invalid(req, "Send {\"op\": \"stop\"|\"unlock\"|\"reset\"} or {\"op\": \"jog\", \"axis\": \"X\", \"mm\": 0.1, \"speed\": 0.02}.");
+    if (why) return send_err(req, "409 Conflict", "busy", "refused", why);
+    return send_ok(req, "200 OK", "Sent.", NULL);
+}
+#endif
+
 // Extension: {"hostname": "<a-z0-9->" | null}.
 static esp_err_t h_hostname(httpd_req_t *req)
 {
@@ -913,6 +954,10 @@ void webapi_start(const machine_adapter_t *adapter)
         { .uri = "/api/v1/hostname",          .method = HTTP_POST,    .handler = h_hostname },
         { .uri = "/api/v1/job",               .method = HTTP_PUT,     .handler = h_job_put },
         { .uri = "/api/v1/job",               .method = HTTP_DELETE,  .handler = h_job_delete },
+#if CONFIG_FILLA_PANEL_HTTP_MACHINE_CONTROL
+        { .uri = "/api/v1/machine/control",   .method = HTTP_GET,     .handler = h_control_get },
+        { .uri = "/api/v1/machine/control",   .method = HTTP_POST,    .handler = h_control_post },
+#endif
         { .uri = "/api/v1/*",                 .method = HTTP_OPTIONS, .handler = h_options },
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) httpd_register_uri_handler(h, &uris[i]);

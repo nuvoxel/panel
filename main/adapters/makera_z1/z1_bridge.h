@@ -14,6 +14,13 @@ bool z1_bridge_feed_hold(void);
 // a file through the bridge; and close the app's socket cleanly before a restart
 // (nothing is sent to the Z1).
 bool z1_bridge_busy(void);
+
+// The screen's machine controls, through z1_policy (NULL = sent, else why not).
+const char *z1_bridge_manual_refusal(bool jog);
+const char *z1_bridge_stop(void);
+const char *z1_bridge_jog(char axis, float mm, float speed_scale);
+const char *z1_bridge_unlock(void);
+const char *z1_bridge_reset(void);
 void z1_bridge_prepare_restart(void);
 
 // The adapter saw the reply to the bridge's one-time read-only "version" query.
