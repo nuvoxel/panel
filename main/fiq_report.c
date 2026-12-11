@@ -22,6 +22,7 @@
 #include "esp_http_client.h"
 #include "mqtt_client.h"
 #include "gateway.h"
+#include "lp.h"
 #include "nvs.h"
 #include "cJSON.h"
 
@@ -153,6 +154,24 @@ static cJSON *capabilities(void)
     cJSON_AddStringToObject(mc, "serial", m.mach_serial);
     cJSON_AddStringToObject(mc, "wifiIp", m.mach_wifi_ip);
     cJSON_AddBoolToObject(mc, "pairMismatch", m.pair == PM_PAIR_MISMATCH);
+    // A paired Bluetooth label printer, in NuVoxel Scan's shape.
+    lp_info_t lp;
+    lp_info(&lp);
+    if (lp.paired) {
+        cJSON *pr = cJSON_AddObjectToObject(caps, "printer");
+        cJSON_AddBoolToObject(pr, "detected", true);
+        cJSON_AddStringToObject(pr, "model", lp.name);
+        cJSON_AddStringToObject(pr, "connection", "ble");
+        cJSON_AddStringToObject(pr, "transport", "BLE");
+        cJSON_AddStringToObject(pr, "protocol", "phomemo");
+        cJSON_AddStringToObject(pr, "bleAddr", lp.addr);
+        cJSON_AddNumberToObject(pr, "dpi", 203);
+        cJSON_AddNumberToObject(pr, "labelWidthMm", 48);
+        cJSON_AddBoolToObject(pr, "connected", lp.connected);
+        if (lp.battery >= 0) cJSON_AddNumberToObject(pr, "battery", lp.battery);
+        cJSON_AddBoolToObject(pr, "paperLoaded", lp.paper);
+        cJSON_AddBoolToObject(pr, "coverClosed", lp.cover);
+    }
     return caps;
 }
 
@@ -204,6 +223,8 @@ static void pub(const char *channel, const char *json, int qos, bool retain)
     esp_mqtt_client_publish(s_client, topic, json, 0, qos, retain);
 }
 
+void fiq_report_caps_changed(void) { s_caps_resend = true; }
+
 bool fiq_report_publish(const char *channel, const char *json, int qos, bool retain)
 {
     if (!s_client || !s_connected) return false;
@@ -216,6 +237,14 @@ static void on_message(const char *channel, const char *data, int len)
     cJSON *o = len > 0 ? cJSON_ParseWithLength(data, len) : NULL;
     if (!o && !strncmp(channel, "machine/", 8)) o = cJSON_CreateObject();   // a cleared retained config: unlinked
     if (!o) return;
+    if (!strcmp(channel, "print/job")) {
+        // A label for the panel's own (Bluetooth) printer.
+        cJSON *o = cJSON_ParseWithLength(data, len);
+        const cJSON *job = cJSON_GetObjectItem(o, "jobId");
+        if (cJSON_IsString(job)) lp_print_job(job->valuestring);
+        cJSON_Delete(o);
+        return;
+    }
     if (!strcmp(channel, "pair/status")) {
         bool paired = cJSON_IsTrue(cJSON_GetObjectItem(o, "paired"));
         const cJSON *code = cJSON_GetObjectItem(o, "pairingCode");
@@ -487,6 +516,7 @@ void fiq_report_start(const char *fiq_protocol) { (void)fiq_protocol; }
 void fiq_report_stop(void) {}
 bool fiq_report_enabled(void) { return false; }
 bool fiq_report_registered(void) { return false; }
+void fiq_report_caps_changed(void) {}
 bool fiq_report_publish(const char *channel, const char *json, int qos, bool retain)
 { (void)channel; (void)json; (void)qos; (void)retain; return false; }
 int fiq_report_http_get(const char *path, uint8_t *out, size_t max, size_t *len)
