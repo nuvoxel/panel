@@ -1,0 +1,28 @@
+// NuVoxel Panel — the gateway: other machines on the panel's network, reported to
+// nuvoxel.com. Status only: the panel never controls them. The one exception is
+// printing a label the owner sent to a label printer (a Zebra over its raw port).
+//
+// The owner picks the panel under "Connected through" on a machine in the web app;
+// nuvoxel.com then sends a retained fiq/s/<hw>/machine/<id>/config naming its
+// protocol and address. The panel's own machine (its adapter's protocol) is handled
+// by fiq_report.c as before; every other protocol comes here.
+//
+//   zebra   ~HS host status + getvar over TCP 9100 every 5 s; prints: the job's
+//           render as a 1-bit bitmap (GET /api/v1/label/render), sent as ZPL ^GFA.
+//
+// Each machine's status goes up on fiq/d/<hw>/machine/<id>; print jobs report on
+// print/status.
+#pragma once
+#include <stdbool.h>
+#include "cJSON.h"
+
+#define GW_MAX 8
+
+void gateway_start(void);
+// A machine/<id>/config for a protocol that is not the panel's own: add, change or
+// (protocol null) remove it.
+void gateway_config(const char *id, const cJSON *cfg);
+// machine/<id>/print: print job jobId on that machine.
+void gateway_print(const char *id, const char *job_id);
+// For the panel's screens: how many machines it reports for.
+int gateway_count(void);

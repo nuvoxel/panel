@@ -38,6 +38,7 @@
 #include "store/config/ble_store_config.h"
 #include "gp_hid.h"
 #include "panel_wifi.h"
+#include "lp.h"
 
 static const char *TAG = "gp_ble";
 
@@ -475,15 +476,25 @@ static int gap_cb(struct ble_gap_event *e, void *arg)
 }
 
 // ── the tick (on the host task) ─────────────────────────────────────────────
+static void gp_tick(void);
+
 static void tick(struct ble_npl_event *ev)
 {
     (void)ev;
     if (!b.synced) return;
+    gp_tick();
+    // The label printer (lp.c) shares the radio: it searches and connects only when
+    // the gamepad is doing neither, and the gamepad holds back while it does.
+    lp_tick(!b.scanning && !b.connecting && !s_want_pairing);
+}
+
+static void gp_tick(void)
+{
     if (s_want_forget) {
         s_want_forget = false;
         if (b.conn != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(b.conn, BLE_ERR_REM_USER_CONN_TERM);
         if (b.connecting) { ble_gap_conn_cancel(); b.connecting = false; }
-        ble_store_clear();                           // pads are the panel's only bonds
+        ble_store_clear();                           // pads are the panel's only bonds (the printer has none)
         b.bonded = false; b.name[0] = 0;
         nvs_save(false);
         publish_identity();
@@ -501,6 +512,11 @@ static void tick(struct ble_npl_event *ev)
             int64_t now = esp_timer_get_time();
             if (b.bat_handle && now - b.bat_us > BATTERY_EVERY_US) { b.bat_us = now; ble_gattc_read(b.conn, b.bat_handle, on_battery, NULL); }
         }
+        return;
+    }
+    if (!pairing && lp_needs_radio()) {
+        if (b.scanning) { ble_gap_disc_cancel(); b.scanning = false; }
+        if (b.connecting && !b.pairing_conn) { ble_gap_conn_cancel(); b.connecting = false; }
         return;
     }
     if (pairing) {
@@ -524,6 +540,7 @@ static void on_sync(void)
     ble_hs_util_ensure_addr(0);
     ble_hs_id_infer_auto(0, &b.own_addr_type);
     b.synced = true;
+    lp_on_sync(b.own_addr_type);
     ESP_LOGI(TAG, "Bluetooth host synced with the C6's controller");
     gamepad_tp_checked();
     gamepad_tp_supported(true, b.bonded ? "Waiting for the gamepad" : "No gamepad paired");
@@ -533,6 +550,7 @@ static void on_reset(int reason)
 {
     ESP_LOGW(TAG, "Bluetooth host reset (reason %d)", reason);
     b.synced = false;
+    lp_on_reset();
     if (b.conn != BLE_HS_CONN_HANDLE_NONE || b.st == ST_READY) { reset_conn(); gamepad_tp_connected(false); }
     b.scanning = b.connecting = false;
 }
@@ -614,7 +632,7 @@ static void bt_task(void *arg)
     (void)arg;
     // Bluetooth (and the C6 link) start only when wanted: a pad is bonded, or someone
     // asked to pair one. A wired panel nobody pairs a pad with never wakes the C6.
-    while (!b.bonded && !s_want_pairing) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    while (!b.bonded && !s_want_pairing && !lp_wants_bt()) ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     if (!bring_up()) { vTaskDelete(NULL); return; }
     for (;;) {
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(200));
@@ -628,6 +646,13 @@ void gp_ble_start(void)
     publish_identity();
     gamepad_tp_supported(true, b.bonded ? "Starting Bluetooth" : "Not checked yet: Bluetooth starts when a gamepad is paired");
     xTaskCreate(bt_task, "gp_bt", 4096, NULL, 5, &s_task);
+}
+
+// lp.c: start Bluetooth if it has not started (a printer is paired or being
+// searched for), and tick now.
+void gp_ble_wake(void)
+{
+    if (s_task) xTaskNotifyGive(s_task);
 }
 
 void gp_ble_set_pairing(bool on)
@@ -652,6 +677,7 @@ void gp_ble_forget(void)
 
 void gp_ble_start(void) { gamepad_tp_supported(false, "this firmware was built without Bluetooth (CONFIG_BT_NIMBLE_ENABLED)"); }
 void gp_ble_set_pairing(bool on) { (void)on; }
+void gp_ble_wake(void) {}
 void gp_ble_forget(void) {}
 
 #endif
