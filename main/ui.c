@@ -2225,7 +2225,10 @@ static void build_diagnostics(void)
 
     // Everything else scrolls.
     s_dg_body = box(s_dg, 0, 92, W_SCR, H_SCR - BAR_H - 92);
-    lv_obj_add_flag(s_dg_body, LV_OBJ_FLAG_SCROLLABLE);
+    // box() leaves it unclickable, and LVGL gives a drag only to clickable objects:
+    // without this it lands on the backdrop, which cannot scroll.
+    lv_obj_add_flag(s_dg_body, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_scrollbar_mode(s_dg_body, LV_SCROLLBAR_MODE_ACTIVE);
     lv_obj_set_scroll_dir(s_dg_body, LV_DIR_VER);
     lv_obj_t *b = s_dg_body;
     int y = 0;
