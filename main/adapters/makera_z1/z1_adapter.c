@@ -9,6 +9,8 @@
 #include "z1_bridge.h"
 #include "z1_frame.h"
 #include "z1_status.h"
+#include "z1_diag.h"
+#include "z1_policy.h"
 #include "machine_adapter.h"
 #include "panel_model.h"
 #include "gcode_scan.h"
@@ -28,6 +30,8 @@ static int64_t      s_xfer_us;
 static bool         s_xfer_open;
 static char         s_info_line[160];      // NORMAL_INFO arrives in fragments
 static size_t       s_info_len;
+
+static void on_diag(const uint8_t *p, size_t n);
 
 static pm_state_t map_state(z1_state_t s)
 {
@@ -89,11 +93,12 @@ static portMUX_TYPE s_last_mux = portMUX_INITIALIZER_UNLOCKED;
 static z1_state_t   s_last_state;
 static bool         s_last_playing;
 static int          s_last_inch = -1;
+static int          s_last_tool = -1;
 
-void z1_last_status(z1_state_t *state, bool *playing, int *inch)
+void z1_last_status(z1_state_t *state, bool *playing, int *inch, int *tool)
 {
     taskENTER_CRITICAL(&s_last_mux);
-    *state = s_last_state; *playing = s_last_playing; *inch = s_last_inch;
+    *state = s_last_state; *playing = s_last_playing; *inch = s_last_inch; *tool = s_last_tool;
     taskEXIT_CRITICAL(&s_last_mux);
 }
 
@@ -103,6 +108,7 @@ static void on_status(const uint8_t *p, size_t n)
     if (!z1_status_parse((const char *)p, n, &st)) return;
     taskENTER_CRITICAL(&s_last_mux);
     s_last_state = st.state; s_last_playing = st.playing;
+    if (st.has_tool) s_last_tool = st.tool;
     if (st.inch >= 0 || st.model >= 0) s_last_inch = st.inch;   // a report with a C field says it
     taskEXIT_CRITICAL(&s_last_mux);
     panel_model_t *m = panel_model_lock();
@@ -170,6 +176,9 @@ void z1_on_machine_frame(uint8_t type, const uint8_t *p, size_t n)
             } else if (s_info_len + 1 < sizeof(s_info_line)) s_info_line[s_info_len++] = c;
         }
         break;
+    case Z1F_DIAG_RES:
+        on_diag(p, n);
+        break;
     case Z1F_FIRM_VER: {
         char fw[24];
         size_t k = n < sizeof(fw) - 1 ? n : sizeof(fw) - 1;
@@ -195,6 +204,13 @@ void z1_on_host_frame(uint8_t type, const uint8_t *p, size_t n)
     size_t k = n < sizeof(text) - 1 ? n : sizeof(text) - 1;
     memcpy(text, p, k);
     text[k] = 0;
+
+#if CONFIG_FILLA_PANEL_Z1_LOG_APP_COMMANDS
+    // What the app sends, so its commands can be read off the panel's log
+    // (GET /api/v1/log): status polls and "diagnose" are left out.
+    if (type == Z1F_CTRL_MULTI && strcmp(text, "diagnose")) ESP_LOGI(TAG, "app sent \"%.64s\"", text);
+    else if (type == Z1F_CTRL_SINGLE && n == 1 && p[0] != '?') ESP_LOGI(TAG, "app sent realtime 0x%02X", p[0]);
+#endif
 
     if (type == Z1F_CTRL_MULTI) {
         const char *c = text;
@@ -238,6 +254,137 @@ static bool z1_reconnect(char *msg, size_t n)
     return true;
 }
 
+static portMUX_TYPE s_diag_mux = portMUX_INITIALIZER_UNLOCKED;
+static z1_diag_t    s_diag;
+static int64_t      s_diag_us;            // when s_diag arrived, 0 none since opening
+static z1_diag_t    s_diag_first;         // the first reading after opening: what to put back
+static bool         s_diag_have_first;
+static uint32_t     s_diag_changed;       // outputs the screen switched since opening
+
+static void on_diag(const uint8_t *p, size_t n)
+{
+    z1_diag_t d;
+    if (!z1_diag_parse((const char *)p, n, &d)) return;
+    taskENTER_CRITICAL(&s_diag_mux);
+    s_diag = d;
+    s_diag_us = esp_timer_get_time();
+    if (!s_diag_have_first) { s_diag_first = d; s_diag_have_first = true; }
+    taskEXIT_CRITICAL(&s_diag_mux);
+}
+
+#if CONFIG_FILLA_PANEL_Z1_DIAGNOSTICS
+// ── machine diagnostics: what Makera's own Diagnose page offers ─────────────
+// Outputs, in the order Makera's page lists them. The laser and anti-static are
+// not here yet: their commands are to be read from Makera's app first (the app
+// command log above).
+enum { DO_SPINDLE, DO_SPINDLE_FAN, DO_POWER_FAN, DO_EXT_OUT, DO_LIGHT, DO_PROBE_LASER, DO_N };
+static const md_output_t k_outputs[DO_N] = {
+    [DO_SPINDLE]     = {"Spindle", Z1P_SPINDLE_MAX_RPM, "rpm", 10000},
+    [DO_SPINDLE_FAN] = {"Spindle fan", 100, "%", 50},
+    [DO_POWER_FAN]   = {"Power fan", 100, "%", 50},
+    [DO_EXT_OUT]     = {"Extend output", 100, "%", 100},
+    [DO_LIGHT]       = {"Light", 0, NULL, 0},
+    [DO_PROBE_LASER] = {"Probe laser", 0, NULL, 0},
+};
+static const char *const k_on[DO_N]  = {"M3 S%d", "M811 S%d", "M801 S%d", "M851 S%d", "M821", "M831"};
+static const char *const k_off[DO_N] = {"M5", "M812", "M802", "M852", "M822", "M832"};
+enum { DI_X, DI_Y, DI_Z, DI_A, DI_PROBE, DI_CALIBRATE, DI_ESTOP, DI_COVER, DI_EXT_IN, DI_N };
+static const char *const k_inputs[DI_N] = {
+    "X+ limit", "Y+ limit", "Z+ limit", "A+ limit", "Probe", "Calibrate", "E-stop", "Cover switch", "Extend input",
+};
+static const char *const k_reads[2] = {"Spindle", "Power supply"};
+static const md_layout_t k_diag = {
+    .n_out = DO_N, .out = k_outputs, .n_in = DI_N, .in = k_inputs, .n_read = 2, .read = k_reads,
+    .probe_out = DO_PROBE_LASER, .probe_in = DI_PROBE,
+};
+
+static void out_state(const z1_diag_t *d, int i, bool *on, int *level)
+{
+    switch (i) {
+    case DO_SPINDLE:     *on = d->spindle_on;     *level = d->spindle_rpm; break;
+    case DO_SPINDLE_FAN: *on = d->spindle_fan_on; *level = d->spindle_fan; break;
+    case DO_POWER_FAN:   *on = d->power_fan_on;   *level = d->power_fan; break;
+    case DO_EXT_OUT:     *on = d->ext_out_on;     *level = d->ext_out; break;
+    case DO_LIGHT:       *on = d->light_on;       *level = 0; break;
+    default:             *on = d->probe_laser_on; *level = 0; break;
+    }
+}
+
+static const char *diag_send(int out, bool on, int level)
+{
+    char c[24];
+    if (on) snprintf(c, sizeof(c), k_on[out], level);
+    else snprintf(c, sizeof(c), "%s", k_off[out]);
+    return z1_bridge_diag_send(c);
+}
+
+static const char *z1_diag_set(int out, bool on, int level)
+{
+    if (out < 0 || out >= DO_N) return "no such output";
+    if (on && k_outputs[out].max && (level < 1 || level > k_outputs[out].max)) return "level out of range";
+    const char *why = diag_send(out, on, level);
+    if (!why) s_diag_changed |= 1u << out;
+    return why;
+}
+
+static const char *z1_diag_refusal(int out) { return z1_bridge_diag_refusal(out == DO_SPINDLE); }
+
+static void z1_diag_open(bool open)
+{
+    if (open) {
+        taskENTER_CRITICAL(&s_diag_mux);
+        s_diag_us = 0;
+        s_diag_have_first = false;
+        taskEXIT_CRITICAL(&s_diag_mux);
+        s_diag_changed = 0;
+        z1_bridge_diag_open(true);
+        return;
+    }
+    z1_bridge_diag_open(false);
+    // Put back every output the screen switched: as it was when the screen opened,
+    // or off if no reading came in before the change.
+    z1_diag_t first;
+    taskENTER_CRITICAL(&s_diag_mux);
+    bool have = s_diag_have_first;
+    first = s_diag_first;
+    taskEXIT_CRITICAL(&s_diag_mux);
+    for (int i = 0; i < DO_N; i++) {
+        if (!(s_diag_changed & (1u << i))) continue;
+        bool on = false;
+        int level = 0;
+        if (have) out_state(&first, i, &on, &level);
+        if (on && k_outputs[i].max && level < 1) on = false;
+        const char *why = diag_send(i, on, level);
+        if (why && on) why = diag_send(i, false, 0);    // cannot put it back on: leave it off
+        ESP_LOGI(TAG, "diagnostics closed: %s %s%s%s", k_outputs[i].name, on ? "back on" : "off",
+                 why ? ", not sent: " : "", why ? why : "");
+        vTaskDelay(pdMS_TO_TICKS(30));
+    }
+    s_diag_changed = 0;
+}
+
+static bool z1_diag_read(md_state_t *o)
+{
+    z1_diag_t d;
+    int64_t at;
+    taskENTER_CRITICAL(&s_diag_mux);
+    d = s_diag;
+    at = s_diag_us;
+    taskEXIT_CRITICAL(&s_diag_mux);
+    memset(o, 0, sizeof(*o));
+    if (!at) return false;
+    o->have = true;
+    o->age_ms = (uint32_t)((esp_timer_get_time() - at) / 1000);
+    for (int i = 0; i < DO_N; i++) out_state(&d, i, &o->out_on[i], &o->out_level[i]);
+    const bool in[DI_N] = {d.x_limit, d.y_limit, d.z_limit, d.a_limit, d.probe, d.calibrate, d.estop, d.cover, d.ext_in != 0};
+    memcpy(o->in_on, in, sizeof(in));
+    o->read[0] = d.spindle_temp;
+    o->read[1] = d.power_temp;
+    return true;
+}
+
+#endif
+
 const machine_adapter_t g_machine_adapter = {
     .id = "makera-z1",
     .display_name = "Makera Z1",
@@ -256,6 +403,13 @@ const machine_adapter_t g_machine_adapter = {
     .jog = z1_bridge_jog,
     .unlock = z1_bridge_unlock,
     .reset = z1_bridge_reset,
+#endif
+#if CONFIG_FILLA_PANEL_Z1_DIAGNOSTICS
+    .diag = &k_diag,
+    .diag_open = z1_diag_open,
+    .diag_set = z1_diag_set,
+    .diag_refusal = z1_diag_refusal,
+    .diag_read = z1_diag_read,
 #endif
     .reconnect = z1_reconnect,
     .transfer_active = z1_bridge_busy,

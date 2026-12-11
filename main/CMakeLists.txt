@@ -4,7 +4,7 @@ if(CONFIG_FILLA_PANEL_ADAPTER_MAKERA_Z1)
   set(ADAPTER_SRCS
     "adapters/makera_z1/z1_adapter.c" "adapters/makera_z1/z1_frame.c"
     "adapters/makera_z1/z1_status.c"  "adapters/makera_z1/z1_bridge.c"
-    "adapters/makera_z1/z1_discovery.c" "adapters/makera_z1/z1_policy.c"
+    "adapters/makera_z1/z1_discovery.c" "adapters/makera_z1/z1_policy.c" "adapters/makera_z1/z1_diag.c"
     "adapters/makera_z1/link_usb.c"   "adapters/makera_z1/link_tcp.c")
   set(ADAPTER_DIRS "adapters/makera_z1")
 endif()

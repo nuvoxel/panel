@@ -47,6 +47,16 @@ const char *z1p_jog_refusal(const z1p_state_t *s)
     return NULL;
 }
 
+const char *z1p_diag_refusal(const z1p_state_t *s, bool spindle)
+{
+    const char *why = z1p_manual_refusal(s);
+    if (why || !spindle) return why;
+    if (s->machine_state != Z1_ST_IDLE) return "The spindle needs Idle: unlock first";
+    if (s->tool == Z1_TOOL_PROBE) return "The 3D probe is in the spindle";
+    if (s->tool == Z1_TOOL_LASER) return "The laser module is in the spindle";
+    return NULL;
+}
+
 static size_t trimmed(const uint8_t *p, size_t n, const uint8_t **start)
 {
     while (n && isspace(*p)) { p++; n--; }
@@ -81,6 +91,42 @@ static const char *number(const char *c, int max_int, bool allow_empty_int)
     }
     if (ni == 0 && (!allow_empty_int || nf == 0)) return NULL;
     return c;
+}
+
+// "M801 S40": the word, one space, S and a whole number in [lo, hi].
+static bool word_with_s(const char *text, const char *word, int lo, int hi)
+{
+    size_t w = strlen(word);
+    if (strncmp(text, word, w) || strncmp(text + w, " S", 2)) return false;
+    const char *d = text + w + 2;
+    if (!*d || strlen(d) > 5) return false;
+    for (const char *c = d; *c; c++) if (!isdigit((unsigned char)*c)) return false;
+    int v = atoi(d);
+    return v >= lo && v <= hi;
+}
+
+static bool is_any(const char *text, const char *const *words)
+{
+    for (; *words; words++) if (!strcmp(text, *words)) return true;
+    return false;
+}
+
+static const char *const k_diag_off[] = {"M5", "M802", "M812", "M822", "M832", "M852", NULL};
+static const char *const k_diag_on[] = {"M821", "M831", NULL};
+
+// NULL if text is a diagnostics command allowed now, a reason if it is one but not
+// now, "" if it is not a diagnostics command at all.
+static const char *diag_verdict(const char *text, const z1p_state_t *s)
+{
+    if (!strcmp(text, "diagnose")) return NULL;
+    if (is_any(text, k_diag_off)) return z1p_program_busy(s) ? "a program is being sent or played" : NULL;
+    bool spindle = word_with_s(text, "M3", 1, Z1P_SPINDLE_MAX_RPM);
+    if (spindle || is_any(text, k_diag_on) || word_with_s(text, "M801", 1, 100) ||
+        word_with_s(text, "M811", 1, 100) || word_with_s(text, "M851", 1, 100)) {
+        const char *why = z1p_diag_refusal(s, spindle);
+        return why ? why : NULL;
+    }
+    return "";
 }
 
 bool z1p_valid_jog(const char *text)
@@ -133,6 +179,8 @@ const char *z1p_screen_frame_verdict(uint8_t type, const uint8_t *p, size_t n, c
     if (k >= sizeof(text)) return "command not allowed";
     memcpy(text, t, k);
     text[k] = 0;
+    const char *diag = diag_verdict(text, s);
+    if (!diag || *diag) return diag;
     bool jog = z1p_valid_jog(text);
     if (!jog && strcmp(text, "$X") && strcmp(text, "reset")) return "command not allowed";
     if (z1p_program_busy(s)) return "a program is being sent or played";

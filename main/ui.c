@@ -2097,6 +2097,281 @@ static void refresh_controls(const panel_model_t *m)
     lv_obj_set_style_text_color(s_ct_msg, lv_color_hex(why || jog_why ? C_MUTED : C_GREEN), 0);
 }
 
+// ── Machine diagnostics (Panel settings > Diagnostics > Machine diagnostics) ─
+// What the machine maker's own Diagnose page shows: switch the machine's outputs,
+// watch its switches and sensors, read its temperatures, and test the 3D probe.
+// The adapter names everything (machine_adapter.h, md_layout_t) and decides when an
+// output may go on; closing the screen puts back every output it changed.
+#define DG_CW   ((W_SCR - 2 * PAD - 16) / 2)
+#define DG_IW   ((W_SCR - 2 * PAD - 24) / 3)
+static lv_obj_t *s_dg, *s_dg_msg, *s_dg_body;
+static lv_obj_t *s_dg_sw[MD_MAX], *s_dg_sl[MD_MAX], *s_dg_val[MD_MAX];
+static lv_obj_t *s_dg_in[MD_MAX], *s_dg_read[MD_MAX], *s_dg_probe, *s_dg_probe_btn;
+static int s_dg_level[MD_MAX];
+static int64_t s_dg_pending_us[MD_MAX], s_dg_msg_us;
+
+static void dg_result(const char *what, const char *why)
+{
+    char b[160];
+    if (why) snprintf(b, sizeof(b), "%s: not sent, %s.", what, why);
+    else snprintf(b, sizeof(b), "%s: sent.", what);
+    set_text(s_dg_msg, b);
+    lv_obj_set_style_text_color(s_dg_msg, lv_color_hex(why ? C_WARN : C_GREEN), 0);
+    s_dg_msg_us = esp_timer_get_time();
+}
+
+static void dg_level_text(int i)
+{
+    const md_output_t *o = &s_adapter->diag->out[i];
+    char b[24];
+    snprintf(b, sizeof(b), "%d %s", s_dg_level[i], o->unit);
+    set_text(s_dg_val[i], b);
+}
+
+// Switch output i on (at its slider's level) or off, and say what happened.
+static void dg_switch(int i, bool on)
+{
+    const md_output_t *o = &s_adapter->diag->out[i];
+    char what[48];
+    if (on && o->max) snprintf(what, sizeof(what), "%s on at %d %s", o->name, s_dg_level[i], o->unit);
+    else snprintf(what, sizeof(what), "%s %s", o->name, on ? "on" : "off");
+    const char *why = s_adapter->diag_set(i, on, s_dg_level[i]);
+    dg_result(what, why);
+    if (!why) s_dg_pending_us[i] = esp_timer_get_time();
+    // Refused: the switch goes back to what the machine says.
+    else if (on) lv_obj_remove_state(s_dg_sw[i], LV_STATE_CHECKED);
+    else lv_obj_add_state(s_dg_sw[i], LV_STATE_CHECKED);
+}
+
+static void dg_sw_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    dg_switch(i, lv_obj_has_state(s_dg_sw[i], LV_STATE_CHECKED));
+}
+
+static void dg_sl_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    s_dg_level[i] = lv_slider_get_value(s_dg_sl[i]);
+    dg_level_text(i);
+    // A new level reaches the machine when the finger lifts, if the output is on.
+    if (lv_event_get_code(e) == LV_EVENT_RELEASED && lv_obj_has_state(s_dg_sw[i], LV_STATE_CHECKED)) dg_switch(i, true);
+}
+
+static void dg_probe_cb(lv_event_t *e)
+{
+    (void)e;
+    int i = s_adapter->diag->probe_out;
+    bool on = !lv_obj_has_state(s_dg_sw[i], LV_STATE_CHECKED);
+    if (on) lv_obj_add_state(s_dg_sw[i], LV_STATE_CHECKED);
+    else lv_obj_remove_state(s_dg_sw[i], LV_STATE_CHECKED);
+    dg_switch(i, on);
+}
+
+static lv_obj_t *dg_card(lv_obj_t *parent, int x, int y, int w, int h)
+{
+    lv_obj_t *c = box(parent, x, y, w, h);
+    surface(c, 14, false);
+    return c;
+}
+
+static lv_obj_t *dg_dot(lv_obj_t *parent, int x, int y)
+{
+    lv_obj_t *d = box(parent, x, y, 18, 18);
+    lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(d, lv_color_hex(C_TRACK), 0);
+    return d;
+}
+
+static void close_diagnostics(lv_event_t *e)
+{
+    (void)e;
+    if (!s_dg || lv_obj_has_flag(s_dg, LV_OBJ_FLAG_HIDDEN)) return;
+    s_adapter->diag_open(false);
+    set_vis(s_dg, false);
+}
+
+static void open_diagnostics(lv_event_t *e)
+{
+    (void)e;
+    const md_layout_t *L = s_adapter->diag;
+    for (int i = 0; i < L->n_out; i++) {
+        s_dg_pending_us[i] = 0;
+        lv_obj_remove_state(s_dg_sw[i], LV_STATE_CHECKED);
+    }
+    s_dg_msg_us = 0;
+    lv_obj_scroll_to_y(s_dg_body, 0, LV_ANIM_OFF);
+    s_adapter->diag_open(true);
+    set_vis(s_set, false);
+    set_vis(s_dg, true);
+}
+
+static void build_diagnostics(void)
+{
+    if (!s_adapter->diag) return;
+    const md_layout_t *L = s_adapter->diag;
+    s_dg = box(s_root, 0, BAR_H, W_SCR, H_SCR - BAR_H);
+    lv_obj_set_style_bg_color(s_dg, lv_color_hex(C_BG_TOP), 0);
+    lv_obj_set_style_bg_grad_color(s_dg, lv_color_hex(C_BG_BOT), 0);
+    lv_obj_set_style_bg_grad_dir(s_dg, LV_GRAD_DIR_VER, 0);
+    lv_obj_set_style_bg_opa(s_dg, LV_OPA_COVER, 0);
+    lv_obj_add_flag(s_dg, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_pos(lbl(s_dg, T_TITLE, C_TEXT, "Machine diagnostics"), PAD, 6);
+    button(s_dg, W_SCR - PAD - 140, 2, 140, 48, "Close", close_diagnostics);
+    s_dg_msg = lbl(s_dg, T_SMALL, C_MUTED, "");
+    lv_obj_set_width(s_dg_msg, W_SCR - 2 * PAD);
+    lv_obj_set_pos(s_dg_msg, PAD, 58);
+
+    // Everything else scrolls.
+    s_dg_body = box(s_dg, 0, 92, W_SCR, H_SCR - BAR_H - 92);
+    lv_obj_add_flag(s_dg_body, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(s_dg_body, LV_DIR_VER);
+    lv_obj_t *b = s_dg_body;
+    int y = 0;
+
+    lv_obj_t *warn = lbl(b, T_SMALL, C_SUBTLE,
+                         "For checking the machine. An output stays on until you switch it off or close this "
+                         "screen, which puts back everything it changed.");
+    lv_obj_set_width(warn, W_SCR - 2 * PAD);
+    lv_obj_set_pos(warn, PAD, y);
+    y += 62;
+
+    // Outputs, two to a row; a row is as tall as its taller card.
+    for (int i = 0; i < L->n_out; i += 2) {
+        int h = (L->out[i].max || (i + 1 < L->n_out && L->out[i + 1].max)) ? 118 : 62;
+        for (int k = i; k < i + 2 && k < L->n_out; k++) {
+            const md_output_t *o = &L->out[k];
+            lv_obj_t *c = dg_card(b, PAD + (k - i) * (DG_CW + 16), y, DG_CW, h);
+            lv_obj_set_pos(lbl(c, T_BODY, C_TEXT, o->name), 18, 16);
+            s_dg_sw[k] = lv_switch_create(c);
+            lv_obj_set_size(s_dg_sw[k], 72, 38);
+            lv_obj_set_pos(s_dg_sw[k], DG_CW - 18 - 72, 12);
+            lv_obj_set_style_bg_color(s_dg_sw[k], lv_color_hex(C_TRACK), LV_PART_MAIN);
+            lv_obj_set_style_bg_color(s_dg_sw[k], lv_color_hex(C_ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
+            lv_obj_set_style_opa(s_dg_sw[k], LV_OPA_40, LV_STATE_DISABLED);
+            lv_obj_add_event_cb(s_dg_sw[k], dg_sw_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)k);
+            if (!o->max) continue;
+            s_dg_level[k] = o->initial;
+            s_dg_sl[k] = lv_slider_create(c);
+            lv_obj_set_pos(s_dg_sl[k], 26, 76);
+            lv_obj_set_size(s_dg_sl[k], DG_CW - 26 - 150, 16);
+            lv_slider_set_range(s_dg_sl[k], 1, o->max);
+            lv_slider_set_value(s_dg_sl[k], o->initial, LV_ANIM_OFF);
+            lv_obj_set_style_bg_color(s_dg_sl[k], lv_color_hex(C_TRACK), LV_PART_MAIN);
+            lv_obj_set_style_bg_color(s_dg_sl[k], lv_color_hex(C_ACCENT), LV_PART_INDICATOR);
+            lv_obj_set_style_bg_color(s_dg_sl[k], lv_color_hex(C_TEXT), LV_PART_KNOB);
+            lv_obj_set_style_pad_all(s_dg_sl[k], 10, LV_PART_KNOB);
+            lv_obj_add_event_cb(s_dg_sl[k], dg_sl_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)k);
+            lv_obj_add_event_cb(s_dg_sl[k], dg_sl_cb, LV_EVENT_RELEASED, (void *)(intptr_t)k);
+            s_dg_val[k] = lbl(c, T_BODY, C_TEXT, "");
+            lv_obj_set_pos(s_dg_val[k], DG_CW - 118, 68);
+            dg_level_text(k);
+        }
+        y += h + 12;
+    }
+
+    // The 3D probe test: power its receiver, press the stylus, watch it trip.
+    if (L->probe_out >= 0 && L->probe_in >= 0) {
+        y += 8;
+        lv_obj_set_pos(lbl(b, T_CAPTION, C_MUTED, "3D PROBE TEST"), PAD, y);
+        y += 28;
+        lv_obj_t *c = dg_card(b, PAD, y, W_SCR - 2 * PAD, 130);
+        char t[200];
+        snprintf(t, sizeof(t), "Switch on %s, then press the probe's stylus. Its light should change from blue to "
+                 "green, and this card shows Pressed.", L->out[L->probe_out].name);
+        lv_obj_t *l = lbl(c, T_SMALL, C_SUBTLE, t);
+        lv_obj_set_width(l, W_SCR - 2 * PAD - 290);
+        lv_obj_set_pos(l, 18, 14);
+        s_dg_probe = lbl(c, T_TITLE, C_MUTED, "");
+        lv_obj_set_pos(s_dg_probe, W_SCR - 2 * PAD - 250, 14);
+        s_dg_probe_btn = button(c, W_SCR - 2 * PAD - 250, 66, 232, 50, "", dg_probe_cb);
+        y += 130 + 12;
+    }
+
+    // Inputs, three to a row, each with a light.
+    y += 8;
+    lv_obj_set_pos(lbl(b, T_CAPTION, C_MUTED, "STATUS"), PAD, y);
+    y += 28;
+    for (int i = 0; i < L->n_in; i++) {
+        lv_obj_t *c = dg_card(b, PAD + (i % 3) * (DG_IW + 12), y + (i / 3) * 62, DG_IW, 52);
+        lv_obj_set_pos(lbl(c, T_SMALL, C_TEXT, L->in[i]), 16, 13);
+        s_dg_in[i] = dg_dot(c, DG_IW - 16 - 18, 17);
+    }
+    y += ((L->n_in + 2) / 3) * 62 + 8;
+
+    if (L->n_read) {
+        lv_obj_set_pos(lbl(b, T_CAPTION, C_MUTED, "TEMPERATURES"), PAD, y);
+        y += 28;
+        for (int i = 0; i < L->n_read; i++) {
+            lv_obj_t *c = dg_card(b, PAD + (i % 3) * (DG_IW + 12), y + (i / 3) * 62, DG_IW, 52);
+            lv_obj_set_pos(lbl(c, T_SMALL, C_TEXT, L->read[i]), 16, 13);
+            s_dg_read[i] = lbl(c, T_SMALL, C_TEXT, "");
+            lv_obj_align(s_dg_read[i], LV_ALIGN_RIGHT_MID, -16, 0);
+        }
+        y += ((L->n_read + 2) / 3) * 62;
+    }
+    lv_obj_t *end = box(b, 0, y, 1, 16);   // room below the last row
+    (void)end;
+    lv_obj_add_flag(s_dg, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void refresh_diagnostics(const panel_model_t *m)
+{
+    if (!s_dg || lv_obj_has_flag(s_dg, LV_OBJ_FLAG_HIDDEN)) return;
+    // A program started (an app took over): leave, putting back what was changed.
+    if (m->job_active) { close_diagnostics(NULL); return; }
+    const md_layout_t *L = s_adapter->diag;
+    md_state_t st;
+    bool have = s_adapter->diag_read(&st) && st.age_ms < 3000;
+    int64_t now = esp_timer_get_time();
+    const char *why = NULL;
+
+    for (int i = 0; i < L->n_out; i++) {
+        bool pending = s_dg_pending_us[i] && now - s_dg_pending_us[i] < 1500000;
+        if (have && !pending) {
+            if (st.out_on[i]) lv_obj_add_state(s_dg_sw[i], LV_STATE_CHECKED);
+            else lv_obj_remove_state(s_dg_sw[i], LV_STATE_CHECKED);
+            if (s_dg_sl[i] && st.out_on[i] && st.out_level[i] > 0 && !lv_slider_is_dragged(s_dg_sl[i])) {
+                s_dg_level[i] = st.out_level[i] > L->out[i].max ? L->out[i].max : st.out_level[i];
+                lv_slider_set_value(s_dg_sl[i], s_dg_level[i], LV_ANIM_OFF);
+                dg_level_text(i);
+            }
+        }
+        // An output that is off may go on only when the adapter allows it now.
+        const char *r = lv_obj_has_state(s_dg_sw[i], LV_STATE_CHECKED) ? NULL : s_adapter->diag_refusal(i);
+        if (r) lv_obj_add_state(s_dg_sw[i], LV_STATE_DISABLED);
+        else lv_obj_remove_state(s_dg_sw[i], LV_STATE_DISABLED);
+        if (r && !why) why = r;
+    }
+    for (int i = 0; i < L->n_in; i++)
+        lv_obj_set_style_bg_color(s_dg_in[i], lv_color_hex(have && st.in_on[i] ? C_ACCENT : C_TRACK), 0);
+    for (int i = 0; i < L->n_read; i++) {
+        char b[16];
+        if (have) snprintf(b, sizeof(b), "%d \xC2\xB0" "C", st.read[i]);
+        else snprintf(b, sizeof(b), "\xE2\x80\x94");
+        set_text(s_dg_read[i], b);
+    }
+    if (s_dg_probe) {
+        bool pressed = have && st.in_on[L->probe_in];
+        set_text(s_dg_probe, !have ? "" : pressed ? "Pressed" : "Not pressed");
+        lv_obj_set_style_text_color(s_dg_probe, lv_color_hex(pressed ? C_GREEN : C_MUTED), 0);
+        char t[48];
+        bool on = lv_obj_has_state(s_dg_sw[L->probe_out], LV_STATE_CHECKED);
+        snprintf(t, sizeof(t), "%s: %s", L->out[L->probe_out].name, on ? "switch off" : "switch on");
+        button_text(s_dg_probe_btn, t);
+    }
+
+    if (s_dg_msg_us && now - s_dg_msg_us < 4000000) return;   // the last switch's result, for a few seconds
+    char b[160];
+    if (m->link != PM_LINK_UP) snprintf(b, sizeof(b), "No machine.");
+    else if (!have) snprintf(b, sizeof(b), "Reading the machine\xE2\x80\xA6");
+    else if (why) snprintf(b, sizeof(b), "Outputs can be switched off, not on: %s.", why);
+    else snprintf(b, sizeof(b), "Reading the machine twice a second.");
+    set_text(s_dg_msg, b);
+    lv_obj_set_style_text_color(s_dg_msg, lv_color_hex(why || !have ? C_MUTED : C_GREEN), 0);
+}
+
 static void build_network(lv_obj_t *pg)
 {
     s_n_info = text_block(pg, 0, 0, PG_W);
@@ -2220,6 +2495,7 @@ static void build_diag(lv_obj_t *pg)
     s_g_restart = button(pg, w + 12, 180, w, 52, "Restart panel", restart_cb);
     s_g_msg = text_block(pg, 0, 246, PG_W);
     if (s_adapter->stop) button(pg, 0, 300, w, 52, "Machine controls", open_controls);
+    if (s_adapter->diag) button(pg, w + 12, 300, w, 52, "Machine diagnostics", open_diagnostics);
 }
 
 static void refresh_diag(const panel_model_t *m)
@@ -2510,6 +2786,7 @@ static void refresh(lv_timer_t *timer)
     show(s);
     refresh_settings(&m);
     refresh_controls(&m);
+    refresh_diagnostics(&m);
     refresh_overlay(&m);
 }
 
@@ -2531,6 +2808,7 @@ void ui_start(lv_display_t *disp, const machine_adapter_t *adapter)
     build_alarm();
     build_settings();            // over the pages, under the status bar
     build_controls();            // likewise; opened from the settings
+    build_diagnostics();         // likewise
     build_status_bar();          // drawn over every page
     build_overlay();             // update / restart covers every screen
     build_splash();              // last: over everything, gone after a few seconds

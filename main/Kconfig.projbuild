@@ -235,6 +235,23 @@ menu "FillaPanel"
                 linked. Jog ($J, 0.01-10 mm, one axis), unlock ($X) and reset only while no app is
                 sending or playing a program and the machine is at rest (z1_policy.h, after Chris
                 (didlawowo)'s OpenSpindle Pi panel); a greyed control says why.
+        config FILLA_PANEL_Z1_DIAGNOSTICS
+            bool "Machine diagnostics on the screen, like Makera's Diagnose page"
+            default y
+            help
+                Panel settings > Diagnostics > Machine diagnostics. While open the panel asks
+                "diagnose" (read-only) twice a second and shows the limit switches, probe, tool
+                length setter, E-stop, cover, extend input and temperatures. Outputs (spindle,
+                fans, extend output, light, probe laser) switch on only when the machine is at
+                rest and no app is busy (z1_policy.h); the spindle also needs Idle and never runs
+                with the 3D probe or laser module in it. Closing the screen puts back every
+                output it changed.
+        config FILLA_PANEL_Z1_LOG_APP_COMMANDS
+            bool "Log the commands apps send through the panel"
+            default y
+            help
+                Each text command an app sends (not status polls or "diagnose") goes to the
+                panel's log, GET /api/v1/log, so another app's commands can be read off it.
     endmenu
 
 endmenu

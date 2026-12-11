@@ -20,6 +20,9 @@
 //     (0x18) whenever the Z1 is linked; jog, unlock ($X) and reset only when
 //     z1_policy.h allows them (no program sent or played, the app quiet, the machine
 //     at rest). Each is one whole frame at a frame boundary of the app's stream.
+//     And machine diagnostics (Panel settings > Diagnostics > Machine diagnostics):
+//     while that screen is open, "diagnose" (read-only) twice a second, and the
+//     output switches Makera's own Diagnose page sends, under z1_policy.h's rules.
 //  6. When the app disconnects nothing is sent to the Z1: a running job keeps
 //     running. When the Z1 link drops, the app's socket is closed so the app sees
 //     an honest disconnect instead of a silent one.
@@ -62,6 +65,8 @@ static int               s_ident_tries;
 static int64_t           s_ident_us;
 static int64_t           s_pilot_cmd_us;   // the app's last command that was not a status poll
 static int64_t           s_screen_cmd_us;  // the screen's last jog / unlock / reset
+static volatile bool     s_diag_open;      // the machine diagnostics screen is open
+static int64_t           s_diag_us;        // the last "diagnose" the bridge sent
 
 static void on_up_frame(void *ctx, uint8_t type, const uint8_t *p, size_t n)
 {
@@ -226,8 +231,15 @@ static void poll_task(void *arg)
     const uint8_t q = '?';
     for (;;) {
         bool client = s_client >= 0;
-        vTaskDelay(pdMS_TO_TICKS(client ? 250 : CONFIG_FILLA_PANEL_Z1_IDLE_POLL_MS));
+        vTaskDelay(pdMS_TO_TICKS(client || s_diag_open ? 250 : CONFIG_FILLA_PANEL_Z1_IDLE_POLL_MS));
         if (!link_is_up() || z1_transfer_active()) continue;
+        if (s_diag_open && esp_timer_get_time() - s_diag_us >= 500000) {
+            static const char d[] = "diagnose";
+            xSemaphoreTake(s_south_mx, portMAX_DELAY);
+            if (z1f_parser_idle(&s_up_parser) && inject_locked(Z1F_CTRL_MULTI, (const uint8_t *)d, sizeof(d) - 1))
+                s_diag_us = esp_timer_get_time();
+            xSemaphoreGive(s_south_mx);
+        }
         if (client) {
 #if CONFIG_FILLA_PANEL_Z1_CLIENT_QUIET_POLL_MS > 0
             int64_t quiet = (esp_timer_get_time() - s_client_poll_us) / 1000;
@@ -254,7 +266,7 @@ static void policy_state(z1p_state_t *s)
     // z1_transfer_active() already holds for 5 s after the last file frame (120 s while open).
     s->last_transfer_age_ms = z1_transfer_active() ? 0 : -1;
     s->last_pilot_command_age_ms = s_pilot_cmd_us ? (int32_t)((now - s_pilot_cmd_us) / 1000) : -1;
-    z1_last_status(&s->machine_state, &playing, &s->inch);
+    z1_last_status(&s->machine_state, &playing, &s->inch, &s->tool);
     s->program_running = playing;
     panel_model_t m;
     panel_model_snapshot(&m);
@@ -302,6 +314,17 @@ const char *z1_bridge_jog(char axis, float mm, float speed_scale)
     if (!z1p_jog_command(axis, mm, speed_scale, c, sizeof(c))) return "jog outside the limits";
     return screen_send(Z1F_CTRL_MULTI, c, true);
 }
+
+void z1_bridge_diag_open(bool open) { s_diag_open = open; }
+
+const char *z1_bridge_diag_refusal(bool spindle)
+{
+    z1p_state_t s;
+    policy_state(&s);
+    return z1p_diag_refusal(&s, spindle);
+}
+
+const char *z1_bridge_diag_send(const char *command) { return screen_send(Z1F_CTRL_MULTI, command, false); }
 
 bool z1_bridge_feed_hold(void)
 {
