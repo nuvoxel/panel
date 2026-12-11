@@ -102,11 +102,11 @@ int main(void)
     // Machine diagnostics: what Makera's Diagnose page sends, and when.
     eq(cmd("diagnose", &running), NULL);                          // read-only, even mid-program
     eq(cmd("diagnose", &nomach), "no machine");
-    const char *on[] = {"M821", "M831", "M801 S20", "M811 S100", "M851 S1", "M3 S10000"};
-    const char *off[] = {"M5", "M802", "M812", "M822", "M832", "M852"};
+    const char *on[] = {"M821", "M831", "M801 S20", "M811 S100", "M851 S1", "M3 S10000", "M331.4"};
+    const char *off[] = {"M5", "M802", "M812", "M822", "M832", "M852", "M332.4"};
     z1p_state_t app_now = st(true, true, -1, false);
     app_now.last_pilot_command_age_ms = 100;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
         eq(cmd(on[i], &idle), NULL);
         eq(cmd(off[i], &idle), NULL);
         eq(cmd(off[i], &app_now), NULL);                         // off is fine while the app works,
@@ -116,7 +116,7 @@ int main(void)
         eq(cmd(on[i], &running), "A program is being sent or played");
     }
     const char *bad_diag[] = {"M801 S0", "M801 S101", "M811 S-5", "M3 S14001", "M3 S0", "M3", "M801", "M3 S1000 M8",
-                         "M851 S50.5", "M7", "M321", "M323", "M6 T0"};
+                         "M851 S50.5", "M7", "M321", "M322", "M6 T0"};
     for (size_t i = 0; i < sizeof(bad_diag) / sizeof(bad_diag[0]); i++) eq(cmd(bad_diag[i], &idle), "command not allowed");
     // The spindle: Idle only, and never with the probe or the laser module in it.
     z1p_state_t alarm = idle, probe = idle, laser = idle, bit = idle;
@@ -126,6 +126,17 @@ int main(void)
     eq(cmd("M3 S8000", &probe), "The 3D probe is in the spindle");
     eq(cmd("M3 S8000", &laser), "The laser module is in the spindle");
     eq(cmd("M3 S8000", &bit), NULL);
+    // The laser pulse (test mode): laser module in, laser mode, Idle; off like any output.
+    z1p_state_t lz = laser; lz.laser_mode = true;
+    eq(cmd("M323", &lz), NULL);
+    eq(cmd("M323", &laser), "Laser mode is off: switch to it in the app");
+    eq(cmd("M323", &idle), "The laser module is not in the spindle");
+    z1p_state_t lz_alarm = lz; lz_alarm.machine_state = Z1_ST_ALARM;
+    eq(cmd("M323", &lz_alarm), "The laser needs Idle: unlock first");
+    z1p_state_t lz_run = lz; lz_run.program_running = true;
+    eq(cmd("M323", &lz_run), "A program is being sent or played");
+    eq(cmd("M324", &lz), NULL); eq(cmd("M324", &idle), NULL);
+    eq(cmd("M323 S50", &lz), "command not allowed"); eq(cmd("M325 S100", &lz), "command not allowed");
     eq(cmd("M831", &probe), NULL);                                // the probe laser is how the probe is tested
     eq(cmd("M5", &probe), NULL);
 

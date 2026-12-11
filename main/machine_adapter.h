@@ -29,6 +29,7 @@ typedef struct {
     int         max;         // 0: on or off; else a level from 1 to max
     const char *unit;        // the level's unit: "rpm", "%"
     int         initial;     // the level offered first
+    bool        momentary;   // on only while held (and never past a few seconds): a pulse
 } md_output_t;
 
 typedef struct {

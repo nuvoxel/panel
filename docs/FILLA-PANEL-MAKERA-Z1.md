@@ -407,9 +407,19 @@ mapping into the panel's states:
        first reading after opening found it.
      - The 3D probe test switches on the probe laser (`M831`, the receiver) and shows the
        Probe input: pressing the stylus should turn its light from blue to green.
-     - Not yet: Laser (Makera's 0–100 control) and Anti-Static. Their commands are to be read
-       from Makera's app first: `CONFIG_FILLA_PANEL_Z1_LOG_APP_COMMANDS` logs each text
-       command an app sends through the panel (not `?` or `diagnose`) to `GET /api/v1/log`.
+     - Anti-static: `M331.4` / `M332.4` (read off Makera's app; the diagnose reply does
+       not report it, so the screen shows what the panel last set).
+     - Laser pulse: hold to fire laser test mode (`M323`, released `M324`). The module fires
+       at its configured test power, `laser_module_test_power` 0.01 (1% duty) on a Z1 and
+       Z1 Pro (MakeraZ1Firmware `Laser.cpp`), only with the laser module in, in laser mode
+       (status `L` mode set, entered from an app with `M321`), at Idle. The bridge ends a
+       pulse held past 2 s.
+     - `CONFIG_FILLA_PANEL_Z1_LOG_APP_COMMANDS` logs each text command an app sends through
+       the panel (not `?` or `diagnose`) to `GET /api/v1/log`: how the anti-static commands
+       were found.
+   - **Camera relay** (`CONFIG_FILLA_PANEL_Z1_CAMERA_RELAY`): Makera's apps open the camera
+     as a WebSocket on port 82 of the address they connect to. The panel passes :82 through,
+     unchanged, to the Z1's own Wi-Fi address; the camera needs the Z1 on Wi-Fi.
 9. **Never two controllers.** In USB mode, either turn the Z1's Wi-Fi off or never connect an
    app to the Z1's own Wi-Fi entry while the bridge is in use: whether the ctrlboard arbitrates
    USB and TCP clients is unknown (**HW VERIFY**, B8 — on an idle machine only).
