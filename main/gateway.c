@@ -1,0 +1,339 @@
+// NuVoxel Panel — the gateway (see gateway.h).
+#include "gateway.h"
+#include "fiq_report.h"
+#include "zebra_hs.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+
+static const char *TAG = "gateway";
+
+#define ZB_POLL_US     5000000LL     // status every 5 s
+#define ZB_INFO_US     300000000LL   // model, firmware, width and dpi every 5 min
+#define GW_REPORT_US   30000000LL    // unchanged status is re-sent every 30 s
+#define ZB_SETTLE_MS   1500          // between labels: a stream that lands while the head
+                                     // still fires runs against the last job's settings
+#define ZB_MAX_BITMAP  (256 * 1024)  // a 4 x 8 in label at 300 dpi is ~360 KB: wider is refused
+
+typedef struct {
+    bool    used;
+    char    id[40];
+    char    proto[12];
+    char    ip[16];
+    int     port;
+    // what the device said
+    int     fails;                 // consecutive failed polls: offline after 2
+    bool    have;
+    char    model[24], firmware[24], name[40];
+    int     dpi, width_dots;
+    int64_t info_us, poll_us, sent_us;
+    char    last_json[512];
+    bool    printing;              // a label of ours is going to it now
+} gw_machine_t;
+
+typedef struct { char id[40]; char job[40]; } gw_job_t;
+
+static gw_machine_t      s_m[GW_MAX];
+static SemaphoreHandle_t s_mx;
+static QueueHandle_t     s_jobs;
+
+int gateway_count(void)
+{
+    int n = 0;
+    for (int i = 0; i < GW_MAX; i++) n += s_m[i].used;
+    return n;
+}
+
+static gw_machine_t *find(const char *id)
+{
+    for (int i = 0; i < GW_MAX; i++) if (s_m[i].used && !strcmp(s_m[i].id, id)) return &s_m[i];
+    return NULL;
+}
+
+void gateway_config(const char *id, const cJSON *cfg)
+{
+    if (!s_mx || !id || !id[0] || strlen(id) >= sizeof(s_m[0].id)) return;
+    const cJSON *proto = cJSON_GetObjectItem(cfg, "protocol");
+    const cJSON *ip = cJSON_GetObjectItem(cfg, "ip");
+    const cJSON *port = cJSON_GetObjectItem(cfg, "port");
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    gw_machine_t *m = find(id);
+    bool remove = !cJSON_IsString(proto) || !cJSON_IsString(ip) || !ip->valuestring[0];
+    if (remove) {
+        if (m) { ESP_LOGI(TAG, "no longer reporting for %s (%s)", m->id, m->proto); memset(m, 0, sizeof(*m)); }
+        xSemaphoreGive(s_mx);
+        return;
+    }
+    if (strcmp(proto->valuestring, "zebra")) {
+        ESP_LOGW(TAG, "%s: protocol %s is not supported yet", id, proto->valuestring);
+        xSemaphoreGive(s_mx);
+        return;
+    }
+    if (!m) for (int i = 0; i < GW_MAX && !m; i++) if (!s_m[i].used) m = &s_m[i];
+    if (!m) { ESP_LOGW(TAG, "%s: already reporting for %d machines", id, GW_MAX); xSemaphoreGive(s_mx); return; }
+    bool same = m->used && !strcmp(m->ip, ip->valuestring) && !strcmp(m->proto, proto->valuestring);
+    if (!same) {
+        memset(m, 0, sizeof(*m));
+        m->used = true;
+        strlcpy(m->id, id, sizeof(m->id));
+        strlcpy(m->proto, proto->valuestring, sizeof(m->proto));
+        strlcpy(m->ip, ip->valuestring, sizeof(m->ip));
+        ESP_LOGI(TAG, "reporting for %s: %s at %s", m->id, m->proto, m->ip);
+    }
+    m->port = cJSON_IsNumber(port) && port->valueint > 0 && port->valueint < 65536 ? port->valueint : 9100;
+    xSemaphoreGive(s_mx);
+}
+
+void gateway_print(const char *id, const char *job_id)
+{
+    if (!s_jobs || !id || !job_id) return;
+    gw_job_t j = {0};
+    strlcpy(j.id, id, sizeof(j.id));
+    strlcpy(j.job, job_id, sizeof(j.job));
+    if (xQueueSend(s_jobs, &j, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "print queue full: job %s dropped", job_id);
+        char b[160];
+        snprintf(b, sizeof(b), "{\"jobId\":\"%s\",\"status\":\"failed\",\"errorMessage\":\"The panel's print queue is full\"}", job_id);
+        fiq_report_publish("print/status", b, 1, false);
+    }
+}
+
+// ── Zebra: TCP to its raw port ───────────────────────────────────────────────
+static int zb_connect(const char *ip, int port)
+{
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
+    if (inet_pton(AF_INET, ip, &a.sin_addr) != 1) return -1;
+    int s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s < 0) return -1;
+    int fl = fcntl(s, F_GETFL, 0);
+    fcntl(s, F_SETFL, fl | O_NONBLOCK);
+    int r = connect(s, (struct sockaddr *)&a, sizeof(a));
+    if (r && errno == EINPROGRESS) {
+        fd_set w; FD_ZERO(&w); FD_SET(s, &w);
+        struct timeval tv = { .tv_sec = 3 };
+        int err = 0; socklen_t el = sizeof(err);
+        r = (select(s + 1, NULL, &w, NULL, &tv) == 1 && !getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &el) && !err) ? 0 : -1;
+    }
+    if (r) { close(s); return -1; }
+    fcntl(s, F_SETFL, fl);
+    struct timeval tv = { .tv_sec = 10 };
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    return s;
+}
+
+static bool send_all(int s, const void *p, size_t n)
+{
+    const uint8_t *b = p;
+    while (n) {
+        int k = send(s, b, n, 0);
+        if (k <= 0) return false;
+        b += k; n -= (size_t)k;
+    }
+    return true;
+}
+
+// Send q and read the reply until `etx` ETX bytes (or a line, for getvar), or 2 s.
+static int zb_query(const gw_machine_t *m, const char *q, char *out, size_t max, int etx)
+{
+    int s = zb_connect(m->ip, m->port);
+    if (s < 0) return -1;
+    int got = 0;
+    if (send_all(s, q, strlen(q))) {
+        int64_t end = esp_timer_get_time() + 2000000;
+        while (got < (int)max - 1 && esp_timer_get_time() < end) {
+            fd_set r; FD_ZERO(&r); FD_SET(s, &r);
+            struct timeval tv = { .tv_usec = 200000 };
+            if (select(s + 1, &r, NULL, NULL, &tv) <= 0) continue;
+            int k = recv(s, out + got, max - 1 - got, 0);
+            if (k <= 0) break;
+            got += k;
+            out[got] = 0;
+            if (etx) { int c = 0; for (int i = 0; i < got; i++) c += out[i] == 0x03; if (c >= etx) break; }
+            else if (got >= 2 && out[got - 1] == '"') break;   // getvar: a quoted value
+        }
+    }
+    out[got] = 0;
+    close(s);
+    return got;
+}
+
+static void zb_getvar(const gw_machine_t *m, const char *name, char *out, size_t n)
+{
+    char q[96], r[96];
+    snprintf(q, sizeof(q), "! U1 getvar \"%s\"\r\n", name);
+    out[0] = 0;
+    if (zb_query(m, q, r, sizeof(r), 0) <= 0) return;
+    char *a = strchr(r, '"'), *b = a ? strchr(a + 1, '"') : NULL;
+    if (!a || !b) return;
+    *b = 0;
+    strlcpy(out, a + 1, n);
+}
+
+static void zb_info(gw_machine_t *m)
+{
+    char v[24];
+    zb_getvar(m, "device.product_name", m->model, sizeof(m->model));
+    zb_getvar(m, "appl.name", m->firmware, sizeof(m->firmware));
+    zb_getvar(m, "device.friendly_name", m->name, sizeof(m->name));
+    zb_getvar(m, "head.resolution.in_dpi", v, sizeof(v));
+    if (atoi(v) > 0) m->dpi = atoi(v);
+    zb_getvar(m, "ezpl.print_width", v, sizeof(v));
+    if (atoi(v) > 0) m->width_dots = atoi(v);
+    m->info_us = esp_timer_get_time();
+}
+
+static void report(gw_machine_t *m, const char *json)
+{
+    int64_t now = esp_timer_get_time();
+    if (!strcmp(json, m->last_json) && now - m->sent_us < GW_REPORT_US) return;
+    char ch[64];
+    snprintf(ch, sizeof(ch), "machine/%s", m->id);
+    if (fiq_report_publish(ch, json, 0, false)) {
+        strlcpy(m->last_json, json, sizeof(m->last_json));
+        m->sent_us = now;
+    }
+}
+
+static void zb_poll(gw_machine_t *m)
+{
+    int64_t now = esp_timer_get_time();
+    m->poll_us = now;
+    char r[256];
+    zebra_hs_t hs;
+    bool ok = zb_query(m, "~HS\r\n", r, sizeof(r), 3) > 0 && zebra_hs_parse(r, &hs);
+    if (!ok) {
+        if (++m->fails >= 2) report(m, "{\"state\":\"offline\",\"message\":\"No answer on the printer's raw port\"}");
+        return;
+    }
+    if (m->fails || !m->info_us || now - m->info_us > ZB_INFO_US) zb_info(m);
+    m->fails = 0;
+    const char *state = "idle", *msg = "";
+    if (hs.paper_out)                        { state = "error"; msg = "Out of labels"; }
+    else if (hs.head_open)                   { state = "error"; msg = "Print head open"; }
+    else if (hs.ribbon_out)                  { state = "error"; msg = "Out of ribbon"; }
+    else if (hs.temp_under || hs.temp_over)  { state = "error"; msg = hs.temp_over ? "Print head too hot" : "Print head too cold"; }
+    else if (hs.paused)                      { state = "paused"; msg = "Paused"; }
+    else if (m->printing || hs.formats > 0 || hs.labels_remaining > 0) state = "printing";
+    char js[512];
+    snprintf(js, sizeof(js),
+             "{\"state\":\"%s\"%s%s%s,\"model\":\"%s\",\"firmware\":\"%s\",\"name\":\"%s\",\"paperOut\":%s,"
+             "\"headOpen\":%s,\"ribbonOut\":%s,\"paused\":%s,\"bufferFull\":%s,\"tempUnder\":%s,\"tempOver\":%s,"
+             "\"labelsRemaining\":%d,\"labelLengthDots\":%d,\"widthDots\":%d,\"dpi\":%d}",
+             state, msg[0] ? ",\"message\":\"" : "", msg, msg[0] ? "\"" : "", m->model, m->firmware, m->name,
+             hs.paper_out ? "true" : "false", hs.head_open ? "true" : "false", hs.ribbon_out ? "true" : "false",
+             hs.paused ? "true" : "false", hs.buffer_full ? "true" : "false", hs.temp_under ? "true" : "false",
+             hs.temp_over ? "true" : "false", hs.labels_remaining, hs.label_length, m->width_dots, m->dpi);
+    report(m, js);
+}
+
+// ── Printing ─────────────────────────────────────────────────────────────────
+static void print_status(const char *job, const char *status, const char *err)
+{
+    char b[256];
+    if (err) snprintf(b, sizeof(b), "{\"jobId\":\"%s\",\"status\":\"%s\",\"errorMessage\":\"%s\"}", job, status, err);
+    else snprintf(b, sizeof(b), "{\"jobId\":\"%s\",\"status\":\"%s\"}", job, status);
+    fiq_report_publish("print/status", b, 1, false);
+}
+
+// The render (1-bit rows, MSB first, 1 = black) as one ZPL ^GFA graphic.
+static const char *zb_send_label(const gw_machine_t *m, const uint8_t *bmp, size_t len, int width)
+{
+    int row = (width + 7) / 8, h = (int)(len / (size_t)row);
+    if (h <= 0) return "The label rendered empty";
+    size_t total = (size_t)row * h;
+    int s = zb_connect(m->ip, m->port);
+    if (s < 0) return "The printer did not answer";
+    char head[128];
+    snprintf(head, sizeof(head), "^XA^PW%d^LL%d^LH0,0^FO0,0^GFA,%u,%u,%d,", width, h, (unsigned)total, (unsigned)total, row);
+    bool ok = send_all(s, head, strlen(head));
+    static const char hex[] = "0123456789ABCDEF";
+    char chunk[1024];
+    size_t k = 0;
+    for (size_t i = 0; ok && i < total; i++) {
+        chunk[k++] = hex[bmp[i] >> 4];
+        chunk[k++] = hex[bmp[i] & 15];
+        if (k == sizeof(chunk)) { ok = send_all(s, chunk, k); k = 0; }
+    }
+    if (ok && k) ok = send_all(s, chunk, k);
+    if (ok) ok = send_all(s, "^FS^XZ\r\n", 8);
+    close(s);
+    return ok ? NULL : "The connection to the printer broke";
+}
+
+static void do_print(const gw_job_t *j)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    gw_machine_t *mp = find(j->id), m;
+    if (mp) { mp->printing = true; m = *mp; }
+    xSemaphoreGive(s_mx);
+    if (!mp) { print_status(j->job, "failed", "The panel does not report for that printer"); return; }
+    ESP_LOGI(TAG, "printing job %s on %s (%s)", j->job, m.name[0] ? m.name : m.ip, m.ip);
+    print_status(j->job, "printing", NULL);
+
+    if (!m.width_dots || !m.dpi) zb_info(&m);
+    int width = m.width_dots > 0 ? m.width_dots : 832, dpi = m.dpi > 0 ? m.dpi : 203;
+    char path[160];
+    snprintf(path, sizeof(path), "/api/v1/label/render?jobId=%s&width=%d&dpi=%d&format=raw", j->job, width, dpi);
+    uint8_t *bmp = heap_caps_malloc(ZB_MAX_BITMAP, MALLOC_CAP_SPIRAM);
+    size_t len = 0;
+    const char *why = NULL;
+    int st = bmp ? fiq_report_http_get(path, bmp, ZB_MAX_BITMAP, &len) : 0;
+    if (!bmp) why = "The panel is out of memory";
+    else if (st != 200) why = st ? "The label could not be rendered" : "nuvoxel.com did not answer";
+    else if (len >= ZB_MAX_BITMAP) why = "The label is too large for the panel";
+    else why = zb_send_label(&m, bmp, len, width);
+    free(bmp);
+    if (why) ESP_LOGW(TAG, "job %s failed: %s (HTTP %d, %u bytes)", j->job, why, st, (unsigned)len);
+    print_status(j->job, why ? "failed" : "done", why);
+    vTaskDelay(pdMS_TO_TICKS(ZB_SETTLE_MS));
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    if ((mp = find(j->id))) mp->printing = false;
+    xSemaphoreGive(s_mx);
+}
+
+static void task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        gw_job_t j;
+        if (xQueueReceive(s_jobs, &j, pdMS_TO_TICKS(500)) == pdTRUE) do_print(&j);
+        if (!fiq_report_registered()) continue;
+        int64_t now = esp_timer_get_time();
+        for (int i = 0; i < GW_MAX; i++) {
+            xSemaphoreTake(s_mx, portMAX_DELAY);
+            bool due = s_m[i].used && now - s_m[i].poll_us >= ZB_POLL_US;
+            gw_machine_t m = s_m[i];
+            xSemaphoreGive(s_mx);
+            if (!due) continue;
+            zb_poll(&m);
+            // Keep what the poll learned unless the config changed meanwhile.
+            xSemaphoreTake(s_mx, portMAX_DELAY);
+            if (s_m[i].used && !strcmp(s_m[i].id, m.id) && !strcmp(s_m[i].ip, m.ip)) {
+                bool printing = s_m[i].printing;
+                s_m[i] = m;
+                s_m[i].printing = printing;
+            }
+            xSemaphoreGive(s_mx);
+        }
+    }
+}
+
+void gateway_start(void)
+{
+    s_mx = xSemaphoreCreateMutex();
+    s_jobs = xQueueCreate(8, sizeof(gw_job_t));
+    xTaskCreate(task, "gateway", 6144, NULL, 3, NULL);
+}
