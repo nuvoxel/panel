@@ -460,8 +460,13 @@ static int gap_cb(struct ble_gap_event *e, void *arg)
     case BLE_GAP_EVENT_CONN_UPDATE_REQ:
     case BLE_GAP_EVENT_L2CAP_UPDATE_REQ: {
         // Accept the pad's interval, but never a supervision timeout over 500 ms or any latency.
-        struct ble_gap_upd_params *s = e->conn_update_req.self_params;
-        *s = *e->conn_update_req.peer_params;
+        // A link-layer request gives us self_params to fill in; an L2CAP one gives
+        // only peer_params (self_params is NULL), which are changed in place.
+        struct ble_gap_upd_params *s = e->type == BLE_GAP_EVENT_CONN_UPDATE_REQ && e->conn_update_req.self_params
+                                           ? e->conn_update_req.self_params
+                                           : (struct ble_gap_upd_params *)e->conn_update_req.peer_params;
+        if (!s) return 0;
+        if (s != e->conn_update_req.peer_params && e->conn_update_req.peer_params) *s = *e->conn_update_req.peer_params;
         if (s->itvl_max > 40) s->itvl_max = 40;          // 50 ms
         if (s->itvl_min > s->itvl_max) s->itvl_min = s->itvl_max;
         s->latency = 0;
