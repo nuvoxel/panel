@@ -99,10 +99,10 @@ static void compute_hostname(char *buf, size_t n)
     char s[24] = "";
     const char *name = s_state == PM_PAIR_MISMATCH ? "" : s_cur.name[0] ? s_cur.name : s_paired.name;
     if (name[0]) slug(name, s, sizeof(s));
-    if (s[0]) { snprintf(buf, n, "fillapanel-%s", s); return; }
+    if (s[0]) { snprintf(buf, n, "nuvoxel-panel-%s", s); return; }
     uint8_t mac[6];
     esp_efuse_mac_get_default(mac);
-    snprintf(buf, n, "fillapanel-%02x%02x%02x", mac[3], mac[4], mac[5]);
+    snprintf(buf, n, "nuvoxel-panel-%02x%02x%02x", mac[3], mac[4], mac[5]);
 }
 
 // Merge what we know into the model and NVS. Caller holds s_mx.

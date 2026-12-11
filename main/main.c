@@ -123,5 +123,5 @@ void app_main(void)
 #endif
     console_start();
 
-    ESP_LOGI(TAG, "FillaPanel up: %s adapter", g_machine_adapter.display_name);
+    ESP_LOGI(TAG, "NuVoxel Panel up: %s adapter", g_machine_adapter.display_name);
 }
