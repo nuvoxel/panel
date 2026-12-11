@@ -36,7 +36,8 @@ static char s_token[72];
 static volatile bool s_paired;
 static char s_machine_id[48];
 static volatile int64_t s_code_expires_us;   // when the shown pairing code runs out (0 = unknown)
-static volatile bool s_token_changed; // a new registration issued a new token: reconnect MQTT
+static volatile bool s_token_changed;
+static volatile bool s_caps_resend;       // a new MQTT connection: send capabilities again // a new registration issued a new token: reconnect MQTT
 
 
 bool fiq_report_enabled(void) { return true; }
@@ -220,6 +221,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     esp_mqtt_event_handle_t ev = data;
     if (id == MQTT_EVENT_CONNECTED) {
         s_connected = true;
+        s_caps_resend = true;
         pub("status", "{\"online\":true}", 1, true);
         char sub[48];
         snprintf(sub, sizeof(sub), "fiq/s/%s/#", s_hw);
@@ -331,6 +333,7 @@ static void cloud_task(void *arg)
     (void)arg;
     uint32_t seen = UINT32_MAX;
     int64_t last_status = 0, last_tel = 0, last_reg = 0;
+    static char caps_sent[768];
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(250));
         panel_model_t m;
@@ -358,7 +361,20 @@ static void cloud_task(void *arg)
             last_reg = now; do_register();
         }
 
-        if (!s_connected || !s_paired) continue;         // unpaired: only "status" and "pair" are allowed
+        if (s_caps_resend) { s_caps_resend = false; caps_sent[0] = 0; }
+        if (!s_connected || !s_paired) { caps_sent[0] = 0; continue; }   // unpaired: only "status" and "pair"
+        // Capabilities (what the panel and its machine are) on each connection and
+        // whenever they change, e.g. the machine's serial learned after pairing.
+        {
+            cJSON *c = capabilities();
+            char *js = c ? cJSON_PrintUnformatted(c) : NULL;
+            cJSON_Delete(c);
+            if (js && strcmp(js, caps_sent) && strlen(js) < sizeof(caps_sent)) {
+                pub("capabilities", js, 1, true);
+                strlcpy(caps_sent, js, sizeof(caps_sent));
+            }
+            cJSON_free(js);
+        }
         if (now - last_tel > 30LL * 1000000) {
             last_tel = now;
             char t[384];
