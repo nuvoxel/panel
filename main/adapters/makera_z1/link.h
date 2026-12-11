@@ -14,6 +14,9 @@ typedef void (*link_state_cb_t)(bool up);
 
 void link_start(link_rx_cb_t rx, link_state_cb_t state);
 bool link_is_up(void);
+// Close the link and open it again (the USB device is re-claimed; the TCP
+// connection is dropped and re-made). Sends nothing to the Z1 itself.
+void link_reconnect(void);
 
 // Write all `n` bytes to the Z1 or fail. Returns n, or -1 (link down / timeout).
 // Callers serialize writes (the bridge holds its south-write mutex).

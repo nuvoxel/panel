@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # FillaPanel host-side checks of the pure code with the system C compiler — no ESP-IDF
 # build, no hardware: the Makera Z1 frame codec and status parser, the generic G-code
-# tool scanner, the gamepad's HID report-map parser and the remote gamepad protocol.
+# tool scanner, the Z1 screen-control policy and diagnose parser, the gamepad's HID report-map parser and the remote gamepad protocol.
 #   ./test/host/run.sh
 # The protocol check uses cJSON's source from ESP-IDF (IDF_PATH, else ~/esp/esp-idf).
 # Spinnvill interop (optional): ./test/host/rgp-spinnvill.sh <spinnvill checkout>
@@ -15,3 +15,6 @@ cc -std=c11 -Wall -Wextra -I"$here/stub" -I"$main" -I"$z1" "$here/test_protocol.
 cc -std=c11 -Wall -Wextra -I"$here" -I"$main" -I"$cjson" "$here/test_gamepad.c" \
    "$main/gp_hid.c" "$main/rgp.c" "$cjson/cJSON.c" -lm -o "$out/g"
 "$out/g"
+cc -std=c11 -Wall -Wextra -I"$here/stub" -I"$main" -I"$z1" "$here/test_policy.c" \
+   "$z1/z1_policy.c" "$z1/z1_status.c" "$z1/z1_diag.c" -lm -o "$out/p"
+"$out/p"

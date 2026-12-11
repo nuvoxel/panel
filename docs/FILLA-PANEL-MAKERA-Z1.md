@@ -325,10 +325,12 @@ mapping into the panel's states:
 ## 8. Safety rules
 
 1. **Single owner.** The app connected through the bridge (Spinnvill, Makera Studio…) owns
-   the machine. The bridge is not a second controller: it has no jog, no run, no confirm.
-   Future controls go **to the owning app** as requests (§9), never straight to the Z1.
-2. **No injected motion.** The bridge originates only `?` (read-only), one read-only
-   `version` per link-up with no app connected (§4.6) and, if enabled, `!` (§8.4). Both are whole frames written at a frame boundary under the same write lock as the
+   the machine. The bridge is not a second controller: it has no run and no confirm. Its
+   only motion is the screen's jog, and only while the app is quiet and the machine at
+   rest (rule 8). Other controls go **to the owning app** as requests (§9).
+2. **No injected motion behind the app's back.** The bridge originates only `?` (read-only),
+   one read-only `version` per link-up with no app connected (§4.6), if enabled `!` (§8.4),
+   and the screen's machine controls under rule 8. All are whole frames written at a frame boundary under the same write lock as the
    app's bytes, so they can never split an app's frame or a file transfer.
 3. **Disconnects are honest and inert.**
    - App disconnects → nothing is sent to the Z1; a running job keeps running (it would
@@ -353,8 +355,9 @@ mapping into the panel's states:
      (SV `src/machine/firmware/makera/commands.ts:439-442`), so resuming is the Z1 button's
      job; verify how Makera Studio shows it; the ctrlboard must forward `0xA1 '!'` to the LPC
      (**HW VERIFY**, B11).
-   - Rejected: resume, abort/`0x18`, `suspend`, tool-change confirm from the screen — each
-     either starts motion or ends a job, and belongs to the owning app or the Z1's button.
+   - Rejected: resume, `suspend`, tool-change confirm from the screen — each starts motion
+     or changes a job, and belongs to the owning app or the Z1's button. (Stop, `0x18`, is
+     now offered under rule 8.)
 5. **Identity query.** At most one read-only `version` per link-up, never with an app
    connected, only Idle/Asleep (§4.6).
 6. **The panel's own restarts never touch the Z1.** An update, `POST /api/v1/reboot` or the
@@ -363,7 +366,51 @@ mapping into the panel's states:
    Nothing is sent to the Z1; over USB it sees only its host disappear, which on an idle Z1
    did not reset or move it (§11 bench results). The panel's Wi-Fi settings are the panel's;
    nothing ever changes the Z1's network configuration.
-7. **Never two controllers.** In USB mode, either turn the Z1's Wi-Fi off or never connect an
+8. **Machine controls on the screen** (Panel settings → Machine controls;
+   `CONFIG_FILLA_PANEL_Z1_MANUAL_CONTROLS`). The rules are Chris (didlawowo)'s, from his
+   Pi panel relay for OpenSpindle (`tools/pi-panel/policy.py`, MIT), ported to
+   `adapters/makera_z1/z1_policy.c` with his test cases in `test/host/test_policy.c`.
+   - **Stop** (realtime `0x18`) is sent whenever the Z1 is linked, whatever the app is doing.
+   - **Jog** (`$J X1 F0.1`: one axis, 0.01–10 mm, speed scale 0.01–0.25, the limits
+     OpenSpindle's Makera adapter uses), **unlock** (`$X`) and **reset** (`reset`, which
+     restarts the controller; the screen asks twice) only when all of these hold:
+     - no file frame from the app for 5 s (and none open),
+     - no command from the app other than `?` and `diagnose` for 2 s,
+     - no `P:` (program playing) in the last status report,
+     - that report is under 2 s old and shows Idle or Alarm.
+   - A jog also needs Idle and millimetres: the C field's unit flag must read 0 (G21). The
+     screen's distances are millimetres, and the controller reads them in its own unit mode.
+   - The bridge decides again at the moment it sends, under the write lock; the greyed
+     buttons are a courtesy. A press sends one command, nothing repeats, and presses closer
+     than 0.4 s apart are dropped.
+   - Bench result (2026-12-10, Z1 Pro fw 1.1.4.0.1.13 over USB, no app connected):
+     `$J X0.1 F0.02` moved X 138.189 → 138.289 and `$J X-0.1` back; a second jog 12 ms
+     later was dropped as too soon; a 50 mm jog was refused. Stop on an Idle Z1 put it in
+     **Alarm**, which greyed jog ("unlock first"); unlock (`$X`) returned it to Idle.
+     Still to check: Stop during a running job, and how an app connected through the panel
+     shows motion it did not send.
+   - Bench testing without the screen: `CONFIG_FILLA_PANEL_HTTP_MACHINE_CONTROL` (off in
+     releases) adds `GET/POST /api/v1/machine/control` running the same calls.
+   - **Machine diagnostics** (Panel settings → Diagnostics → Machine diagnostics;
+     `CONFIG_FILLA_PANEL_Z1_DIAGNOSTICS`): what Makera's own Diagnose page does, with the
+     commands MakeraZ1Firmware's `SimpleShell.cpp` takes. While the screen is open the bridge
+     sends `diagnose` (read-only) every 0.5 s, as the Carvera Community Controller does, and
+     shows the reply (frame `0x82`, parsed by `z1_diag.c`): limit switches, probe, tool
+     length setter, E-stop, cover, extend input, spindle and power-supply temperatures.
+     - Switch off (`M5`, `M802`, `M812`, `M822`, `M832`, `M852`): unless a program is
+       being sent or played.
+     - Switch on (`M801`/`M811`/`M851 S1-100` fans and extend output, `M821` light,
+       `M831` probe laser): the same rules as jog, unlock and reset above.
+     - Spindle (`M3 S1-14000`): those rules, Idle, and never with the 3D probe (T0) or
+       laser module (T8888) in the spindle.
+     - Closing the screen, or a program starting, puts every output it switched back as the
+       first reading after opening found it.
+     - The 3D probe test switches on the probe laser (`M831`, the receiver) and shows the
+       Probe input: pressing the stylus should turn its light from blue to green.
+     - Not yet: Laser (Makera's 0–100 control) and Anti-Static. Their commands are to be read
+       from Makera's app first: `CONFIG_FILLA_PANEL_Z1_LOG_APP_COMMANDS` logs each text
+       command an app sends through the panel (not `?` or `diagnose`) to `GET /api/v1/log`.
+9. **Never two controllers.** In USB mode, either turn the Z1's Wi-Fi off or never connect an
    app to the Z1's own Wi-Fi entry while the bridge is in use: whether the ctrlboard arbitrates
    USB and TCP clients is unknown (**HW VERIFY**, B8 — on an idle machine only).
 

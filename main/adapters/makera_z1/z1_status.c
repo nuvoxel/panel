@@ -82,7 +82,7 @@ bool z1_status_parse(const char *text, size_t len, z1_status_t *o)
     if (!gt) return false;
 
     memset(o, 0, sizeof(*o));
-    o->tool = -1; o->target_tool = -1; o->model = -1;
+    o->tool = -1; o->target_tool = -1; o->model = -1; o->inch = -1;
 
     // Copy to a NUL-terminated buffer so strtof can't run past the report.
     char buf[384];
@@ -121,7 +121,11 @@ bool z1_status_parse(const char *text, size_t len, z1_status_t *o)
             o->laser_mode = v[0] != 0; o->laser_on = v[1] != 0;
             o->laser_power = v[3]; o->laser_scale = c >= 5 ? v[4] : 100.0f;
         } else if (!strcmp(k, "H") && c >= 1) o->halt = (int)v[0];
-        else if (!strcmp(k, "C") && c >= 1) o->model = (int)v[0];
+        else if (!strcmp(k, "C") && c >= 1) {
+            o->model = (int)v[0];
+            // Unit mode only from a whole C field, as OpenSpindle reads it (status.ts).
+            if (c == 4 && (v[2] == 0 || v[2] == 1)) o->inch = (int)v[2];
+        }
     }
     return true;
 }
