@@ -15,3 +15,8 @@ bool z1_transfer_active(void);
 // The last status report's state, program progress (P:), unit mode (1 inch, 0 mm,
 // -1 unknown) and active tool (-1 none or not yet reported).
 void z1_last_status(z1_state_t *state, bool *playing, int *inch, int *tool);
+// The last status report says laser mode (M321).
+bool z1_last_laser_mode(void);
+// Machine diagnostics, from the bridge's poll task while the screen is open: ends a
+// laser pulse that has gone on too long.
+void z1_diag_tick(void);

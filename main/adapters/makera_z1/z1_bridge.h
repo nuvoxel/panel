@@ -27,7 +27,7 @@ void z1_bridge_prepare_restart(void);
 // (z1_policy.h; NULL = sent, else why not); why an output cannot go on now.
 void z1_bridge_diag_open(bool open);
 const char *z1_bridge_diag_send(const char *command);
-const char *z1_bridge_diag_refusal(bool spindle);
+const char *z1_bridge_diag_refusal(int kind);   // z1p_out_kind_t
 
 // The adapter saw the reply to the bridge's one-time read-only "version" query.
 void z1_bridge_identity_reply(void);
