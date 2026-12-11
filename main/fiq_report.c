@@ -1,4 +1,4 @@
-// FillaPanel — platform registration and status reporting. See fiq_report.h.
+// NuVoxel Panel — nuvoxel.com pairing and status reporting. See fiq_report.h.
 // Firmware updates no longer come from here: they come from GitHub (update.c).
 #include "fiq_report.h"
 #include "sdkconfig.h"
@@ -17,6 +17,7 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "esp_app_desc.h"
+#include "esp_random.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "mqtt_client.h"
@@ -28,11 +29,15 @@ static const char *TAG = "fiq";
 
 static esp_mqtt_client_handle_t s_client;
 static volatile bool s_connected;
-static char s_hw[13];
+static char s_hw[20];                 // "panel-" + the full MAC (the server's unique key)
+static char s_secret[65];             // 32 random bytes as hex: the MQTT password
 static const char *s_protocol;
 static char s_token[72];
 static volatile bool s_paired;
 static char s_machine_id[48];
+static volatile int64_t s_code_expires_us;   // when the shown pairing code runs out (0 = unknown)
+static volatile bool s_token_changed;
+static volatile bool s_caps_resend;       // a new MQTT connection: send capabilities again // a new registration issued a new token: reconnect MQTT
 
 
 bool fiq_report_enabled(void) { return true; }
@@ -45,6 +50,7 @@ static void nvs_load(void)
     if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return;
     size_t n = sizeof(s_token); nvs_get_str(h, "token", s_token, &n);
     n = sizeof(s_machine_id);   nvs_get_str(h, "machine", s_machine_id, &n);
+    n = sizeof(s_secret);       nvs_get_str(h, "secret", s_secret, &n);
     uint8_t p = 0; nvs_get_u8(h, "paired", &p);
     s_paired = p;
     nvs_close(h);
@@ -55,6 +61,7 @@ static void nvs_save(void)
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) return;
     nvs_set_str(h, "token", s_token);
+    nvs_set_str(h, "secret", s_secret);
     nvs_set_str(h, "machine", s_machine_id);
     nvs_set_u8(h, "paired", s_paired ? 1 : 0);
     nvs_commit(h);
@@ -122,13 +129,15 @@ static cJSON *capabilities(void)
     return caps;
 }
 
-// ── registration (FillaScan's /api/v1/devices/pair) ──────────────────────────
+// ── registration (NuVoxel Scan's /api/v1/devices/pair) ──────────────────────────
 static bool do_register(void)
 {
     cJSON *b = cJSON_CreateObject();
     cJSON_AddStringToObject(b, "hardwareId", s_hw);
-    cJSON_AddStringToObject(b, "sku", "filla-panel");
+    cJSON_AddStringToObject(b, "sku", "nuvoxel-panel");
     cJSON_AddStringToObject(b, "firmwareVersion", esp_app_get_description()->version);
+    cJSON_AddStringToObject(b, "firmwareChannel", "stable");
+    cJSON_AddStringToObject(b, "deviceSecret", s_secret);
     cJSON_AddItemToObject(b, "capabilities", capabilities());
     cJSON *r = NULL;
     int st = post_json("/api/v1/devices/pair", b, false, &r);
@@ -136,15 +145,22 @@ static bool do_register(void)
     bool ok = false;
     const cJSON *tok = r ? cJSON_GetObjectItem(r, "deviceToken") : NULL;
     if (st == 200 && cJSON_IsString(tok)) {
+        if (strcmp(s_token, tok->valuestring)) s_token_changed = true;   // every POST issues a new token
         strlcpy(s_token, tok->valuestring, sizeof(s_token));
         s_paired = cJSON_IsTrue(cJSON_GetObjectItem(r, "paired"));
         const cJSON *code = cJSON_GetObjectItem(r, "pairingCode");
         set_code(!s_paired && cJSON_IsString(code) ? code->valuestring : NULL);
+        const cJSON *exp = cJSON_GetObjectItem(r, "expiresInSeconds");
+        int secs = cJSON_IsNumber(exp) && exp->valueint > 0 ? exp->valueint : 15 * 60;
+        s_code_expires_us = esp_timer_get_time() + (int64_t)secs * 1000000;
         nvs_save();
         ok = true;
         if (s_paired) ESP_LOGI(TAG, "registered (already paired)");
-        else ESP_LOGW(TAG, "enter pairing code %s in Filla IQ to register this panel",
+        else ESP_LOGW(TAG, "enter pairing code %s on nuvoxel.com to add this panel",
                       cJSON_IsString(code) ? code->valuestring : "?");
+    } else if (st == 403) {
+        ESP_LOGE(TAG, "nuvoxel.com refused this panel's identity (HTTP 403): its device secret changed. "
+                      "Remove the station on nuvoxel.com to pair it again.");
     } else {
         ESP_LOGW(TAG, "registration failed (HTTP %d)", st);
     }
@@ -163,17 +179,35 @@ static void pub(const char *channel, const char *json, int qos, bool retain)
 
 static void on_message(const char *channel, const char *data, int len)
 {
-    cJSON *o = cJSON_ParseWithLength(data, len);
+    cJSON *o = len > 0 ? cJSON_ParseWithLength(data, len) : NULL;
+    if (!o && !strncmp(channel, "machine/", 8)) o = cJSON_CreateObject();   // a cleared retained config: unlinked
     if (!o) return;
     if (!strcmp(channel, "pair/status")) {
         bool paired = cJSON_IsTrue(cJSON_GetObjectItem(o, "paired"));
         const cJSON *code = cJSON_GetObjectItem(o, "pairingCode");
-        if (paired && !s_paired) { s_paired = true; nvs_save(); ESP_LOGI(TAG, "registered with Filla IQ"); }
-        set_code(paired ? NULL : cJSON_IsString(code) ? code->valuestring : NULL);
-    } else if (!strcmp(channel, "config")) {
-        const cJSON *mid = cJSON_GetObjectItem(o, "machineId");
-        if (cJSON_IsString(mid) && strcmp(mid->valuestring, s_machine_id)) {
-            strlcpy(s_machine_id, mid->valuestring, sizeof(s_machine_id));
+        if (paired && !s_paired) { s_paired = true; nvs_save(); ESP_LOGI(TAG, "paired with nuvoxel.com"); }
+        const cJSON *exp = cJSON_GetObjectItem(o, "expiresInSeconds");
+        if (paired) set_code(NULL);
+        else if (cJSON_IsString(code) && cJSON_IsNumber(exp) && exp->valueint > 0) {
+            // A code with its time left; a retained message without one may be stale.
+            set_code(code->valuestring);
+            s_code_expires_us = esp_timer_get_time() + (int64_t)exp->valueint * 1000000;
+        }
+    } else if (!strncmp(channel, "machine/", 8)) {
+        // fiq/s/<hw>/machine/<machineId>/config (retained): the owner picked this
+        // panel under "Connected through" for that machine.
+        const char *id = channel + 8, *end = strchr(id, '/');
+        size_t n = end ? (size_t)(end - id) : 0;
+        const cJSON *proto = cJSON_GetObjectItem(o, "protocol");
+        bool unlinked = !proto || cJSON_IsNull(proto);           // the owner removed the link
+        if (end && !strcmp(end, "/config") && unlinked && n == strlen(s_machine_id) && !strncmp(s_machine_id, id, n)) {
+            s_machine_id[0] = 0;
+            nvs_save();
+            ESP_LOGI(TAG, "no longer reporting for a machine");
+        } else if (end && !strcmp(end, "/config") && !unlinked && n > 0 && n < sizeof(s_machine_id) &&
+            (strlen(s_machine_id) != n || strncmp(s_machine_id, id, n))) {
+            memcpy(s_machine_id, id, n);
+            s_machine_id[n] = 0;
             nvs_save();
             ESP_LOGI(TAG, "reporting for machine %s", s_machine_id);
         }
@@ -187,6 +221,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     esp_mqtt_event_handle_t ev = data;
     if (id == MQTT_EVENT_CONNECTED) {
         s_connected = true;
+        s_caps_resend = true;
         pub("status", "{\"online\":true}", 1, true);
         char sub[48];
         snprintf(sub, sizeof(sub), "fiq/s/%s/#", s_hw);
@@ -205,14 +240,17 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     }
 }
 
-static const char *state_key(pm_state_t s)
+// nuvoxel.com's machine states: idle, run, hold, home, jog, tool, alarm, door,
+// sleep, offline (anything else shows as "Busy").
+static const char *state_key(const panel_model_t *m)
 {
-    switch (s) {
-    case PM_IDLE: return "idle";       case PM_RUNNING: return "running";
-    case PM_HOLD: return "hold";       case PM_PAUSED:  return "paused";
-    case PM_CHANGE: return "change";   case PM_WAITING: return "waiting";
-    case PM_HOMING: return "homing";   case PM_ALARM:   return "alarm";
-    case PM_SLEEP: return "sleep";     default:         return "unknown";
+    if (m->link != PM_LINK_UP || !m->have_status) return "offline";
+    switch (m->state) {
+    case PM_IDLE: return "idle";       case PM_RUNNING: return "run";
+    case PM_HOLD: return "hold";       case PM_PAUSED:  return "hold";
+    case PM_CHANGE: return "tool";     case PM_WAITING: return "hold";
+    case PM_HOMING: return "home";     case PM_ALARM:   return "alarm";
+    case PM_SLEEP: return "sleep";     default:         return "busy";
     }
 }
 
@@ -229,8 +267,10 @@ static char *status_json(const panel_model_t *m)
     cJSON_AddBoolToObject(o, "pairMismatch", m->pair == PM_PAIR_MISMATCH);
     cJSON_AddBoolToObject(o, "linked", m->link == PM_LINK_UP);
     cJSON_AddBoolToObject(o, "fresh", m->have_status && m->status_age_ms < 5000);
-    cJSON_AddStringToObject(o, "state", state_key(m->state));
+    cJSON_AddStringToObject(o, "state", state_key(m));
     cJSON_AddStringToObject(o, "stateWord", m->state_word);
+    if (m->state_word[0]) cJSON_AddStringToObject(o, "message", m->state_word);
+    if (m->laser_pct >= 0) cJSON_AddNumberToObject(o, "laserPower", m->laser_pct);
     if (m->has_pos) {
         cJSON *p = cJSON_AddObjectToObject(o, "position");
         cJSON_AddNumberToObject(p, "x", m->pos[0]);
@@ -247,6 +287,9 @@ static char *status_json(const panel_model_t *m)
         cJSON *j = cJSON_AddObjectToObject(o, "job");
         cJSON_AddBoolToObject(j, "active", m->job_active);
         cJSON_AddStringToObject(j, "file", m->job_path);
+        char title[96];
+        if (pm_job_title(m->job_path, title, sizeof(title))) cJSON_AddStringToObject(j, "name", title);
+        cJSON_AddNumberToObject(j, "progress", m->percent);
         cJSON_AddNumberToObject(j, "line", m->line);
         cJSON_AddNumberToObject(j, "percent", m->percent);
         cJSON_AddNumberToObject(j, "elapsedS", m->elapsed_s);
@@ -273,6 +316,7 @@ static void start_mqtt(void)
         .broker.address.uri = CONFIG_FILLA_PANEL_FIQ_BROKER_URL,
         .broker.verification.crt_bundle_attach = esp_crt_bundle_attach,
         .credentials.username = s_token,
+        .credentials.authentication.password = s_secret,
         .session.keepalive = 60,
         .session.last_will = { .topic = lwt_topic, .msg = "{\"online\":false}", .qos = 1, .retain = 1 },
         .network.reconnect_timeout_ms = 5000,
@@ -289,6 +333,7 @@ static void cloud_task(void *arg)
     (void)arg;
     uint32_t seen = UINT32_MAX;
     int64_t last_status = 0, last_tel = 0, last_reg = 0;
+    static char caps_sent[768];
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(250));
         panel_model_t m;
@@ -301,17 +346,40 @@ static void cloud_task(void *arg)
             if (!last_reg || now - last_reg > 5LL * 60 * 1000000) { last_reg = now; do_register(); }
             if (!s_token[0]) continue;
         }
+        if (s_client && s_token_changed) {               // MQTT logs in with the token: use the new one
+            esp_mqtt_client_stop(s_client);
+            esp_mqtt_client_destroy(s_client);
+            s_client = NULL;
+            s_connected = false;
+        }
+        s_token_changed = false;
         if (!s_client) start_mqtt();
-        if (!s_paired && m.fiq_code[0] == 0 && now - last_reg > 15LL * 60 * 1000000) {
-            last_reg = now; do_register();               // codes expire after 15 min: get a fresh one
+        // Unclaimed: keep a valid code on screen. Ask for a new one a minute before
+        // the shown one runs out (the server says when), or now if none is shown.
+        if (!s_paired && (m.fiq_code[0] == 0 || (s_code_expires_us && now > s_code_expires_us - 60LL * 1000000)) &&
+            (!last_reg || now - last_reg > 30LL * 1000000)) {
+            last_reg = now; do_register();
         }
 
-        if (!s_connected) continue;
+        if (s_caps_resend) { s_caps_resend = false; caps_sent[0] = 0; }
+        if (!s_connected || !s_paired) { caps_sent[0] = 0; continue; }   // unpaired: only "status" and "pair"
+        // Capabilities (what the panel and its machine are) on each connection and
+        // whenever they change, e.g. the machine's serial learned after pairing.
+        {
+            cJSON *c = capabilities();
+            char *js = c ? cJSON_PrintUnformatted(c) : NULL;
+            cJSON_Delete(c);
+            if (js && strcmp(js, caps_sent) && strlen(js) < sizeof(caps_sent)) {
+                pub("capabilities", js, 1, true);
+                strlcpy(caps_sent, js, sizeof(caps_sent));
+            }
+            cJSON_free(js);
+        }
         if (now - last_tel > 30LL * 1000000) {
             last_tel = now;
             char t[384];
             snprintf(t, sizeof(t),
-                     "{\"version\":\"%s\",\"sku\":\"filla-panel\",\"uptime\":%lld,\"freeHeap\":%u,"
+                     "{\"version\":\"%s\",\"sku\":\"nuvoxel-panel\",\"uptime\":%lld,\"freeHeap\":%u,"
                      "\"ipAddress\":\"%s\",\"adapter\":\"%s\",\"hostname\":\"%s\",\"machineName\":\"%s\","
                      "\"machineModel\":\"%s\",\"machineWifiIp\":\"%s\"}",
                      esp_app_get_description()->version, now / 1000000,
@@ -338,13 +406,21 @@ void fiq_report_start(const char *fiq_protocol)
     s_protocol = fiq_protocol;
     uint8_t mac[6];
     esp_efuse_mac_get_default(mac);
-    snprintf(s_hw, sizeof(s_hw), "%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    snprintf(s_hw, sizeof(s_hw), "panel-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     nvs_load();
+    if (strlen(s_secret) != 64) {        // first boot: make the device secret (kept in NVS, never shown)
+        uint8_t r[32];
+        esp_fill_random(r, sizeof(r));
+        for (int i = 0; i < 32; i++) snprintf(s_secret + i * 2, 3, "%02x", r[i]);
+        s_token[0] = 0;                  // a token was issued for no secret: register again
+        s_paired = false;
+        nvs_save();
+    }
     if (CONFIG_FILLA_PANEL_FIQ_DEVICE_TOKEN[0]) {
         strlcpy(s_token, CONFIG_FILLA_PANEL_FIQ_DEVICE_TOKEN, sizeof(s_token));
         s_paired = true;
     }
-    ESP_LOGI(TAG, "Filla IQ: hardware id %s, %s", s_hw, s_paired ? "registered" : s_token[0] ? "waiting for pairing" : "not registered");
+    ESP_LOGI(TAG, "nuvoxel.com: hardware id %s, %s", s_hw, s_paired ? "registered" : s_token[0] ? "waiting for pairing" : "not registered");
     xTaskCreate(cloud_task, "fiq", 8192, NULL, 2, NULL);
 }
 
