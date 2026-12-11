@@ -16,6 +16,10 @@
 //     for CONFIG_FILLA_PANEL_Z1_CLIENT_QUIET_POLL_MS, never during a file transfer, and only
 //     at a frame boundary of the app's stream. Never anything else, except
 //  5. the optional feed hold ('!'), off by default (z1_bridge_feed_hold()).
+//     And the screen's machine controls (Panel settings > Machine controls): Stop
+//     (0x18) whenever the Z1 is linked; jog, unlock ($X) and reset only when
+//     z1_policy.h allows them (no program sent or played, the app quiet, the machine
+//     at rest). Each is one whole frame at a frame boundary of the app's stream.
 //  6. When the app disconnects nothing is sent to the Z1: a running job keeps
 //     running. When the Z1 link drops, the app's socket is closed so the app sees
 //     an honest disconnect instead of a silent one.
@@ -32,6 +36,7 @@
 #include "panel_model.h"
 #include "z1_adapter.h"
 #include "panel_id.h"
+#include "z1_policy.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -55,11 +60,14 @@ static volatile bool     s_closing;        // panel restarting: refuse apps
 static volatile bool     s_ident_done;     // identity reply seen on this link
 static int               s_ident_tries;
 static int64_t           s_ident_us;
+static int64_t           s_pilot_cmd_us;   // the app's last command that was not a status poll
+static int64_t           s_screen_cmd_us;  // the screen's last jog / unlock / reset
 
 static void on_up_frame(void *ctx, uint8_t type, const uint8_t *p, size_t n)
 {
     (void)ctx;
     if (type == Z1F_CTRL_SINGLE && n == 1 && p[0] == '?') s_client_poll_us = esp_timer_get_time();
+    if (!z1f_is_file_type(type) && !z1p_is_pilot_query(type, p, n)) s_pilot_cmd_us = esp_timer_get_time();
     z1_on_host_frame(type, p, n);
 }
 
@@ -234,6 +242,65 @@ static void poll_task(void *arg)
         xSemaphoreGive(s_south_mx);
         if (!client) identity_query();
     }
+}
+
+// ── the screen's machine controls (z1_policy.h) ─────────────────────────────
+static void policy_state(z1p_state_t *s)
+{
+    int64_t now = esp_timer_get_time();
+    bool playing;
+    s->machine_linked = link_is_up();
+    s->pilot_connected = s_client >= 0;
+    // z1_transfer_active() already holds for 5 s after the last file frame (120 s while open).
+    s->last_transfer_age_ms = z1_transfer_active() ? 0 : -1;
+    s->last_pilot_command_age_ms = s_pilot_cmd_us ? (int32_t)((now - s_pilot_cmd_us) / 1000) : -1;
+    z1_last_status(&s->machine_state, &playing, &s->inch);
+    s->program_running = playing;
+    panel_model_t m;
+    panel_model_snapshot(&m);
+    s->status_age_ms = m.have_status ? (int32_t)m.status_age_ms : -1;
+}
+
+const char *z1_bridge_manual_refusal(bool jog)
+{
+    z1p_state_t s;
+    policy_state(&s);
+    return jog ? z1p_jog_refusal(&s) : z1p_manual_refusal(&s);
+}
+
+// Send one frame the screen made, if the policy lets it, at a frame boundary of the app's stream.
+static const char *screen_send(uint8_t type, const char *payload, bool gap)
+{
+    size_t n = strlen(payload);
+    xSemaphoreTake(s_south_mx, portMAX_DELAY);
+    z1p_state_t s;
+    policy_state(&s);
+    const char *why = z1p_screen_frame_verdict(type, (const uint8_t *)payload, n, &s);
+    int64_t now = esp_timer_get_time();
+    if (!why && gap && s_screen_cmd_us && now - s_screen_cmd_us < Z1P_COMMAND_GAP_MS * 1000LL) why = "too soon after the last command";
+    bool ok = false;
+    for (int i = 0; !why && i < 40 && !ok; i++) {
+        if (z1f_parser_idle(&s_up_parser)) {
+            ok = inject_locked(type, (const uint8_t *)payload, n);
+            if (!ok) why = "write to the machine failed";
+        } else { xSemaphoreGive(s_south_mx); vTaskDelay(pdMS_TO_TICKS(5)); xSemaphoreTake(s_south_mx, portMAX_DELAY); }
+    }
+    if (!why && !ok) why = "the app is mid-frame; try again";
+    if (ok && gap) s_screen_cmd_us = now;
+    xSemaphoreGive(s_south_mx);
+    if (type == Z1F_CTRL_SINGLE) ESP_LOGW(TAG, "STOP from the touch screen: %s", why ? why : "sent");
+    else ESP_LOGW(TAG, "screen \"%s\": %s", payload, why ? why : "sent");
+    return why;
+}
+
+const char *z1_bridge_stop(void)    { return screen_send(Z1F_CTRL_SINGLE, "\x18", false); }
+const char *z1_bridge_unlock(void)  { return screen_send(Z1F_CTRL_MULTI, "$X", true); }
+const char *z1_bridge_reset(void)   { return screen_send(Z1F_CTRL_MULTI, "reset", true); }
+const char *z1_bridge_jog(char axis, float mm, float speed_scale)
+{
+    char c[32];
+    if (!z1p_jog_command(axis, mm, speed_scale, c, sizeof(c))) return "jog outside the limits";
+    return screen_send(Z1F_CTRL_MULTI, c, true);
 }
 
 bool z1_bridge_feed_hold(void)
