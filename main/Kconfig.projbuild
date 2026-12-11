@@ -197,6 +197,14 @@ menu "FillaPanel"
             depends on FILLA_PANEL_Z1_LINK_TCP
             default 2222
 
+        config FILLA_PANEL_Z1_GREET_APP
+            bool "Tell the app it connected through the panel"
+            default y
+            help
+                When Makera's app connects, the panel first sends one INFO line
+                ("NuVoxel Panel: connected through the panel at <ip>"), which the
+                app shows in its console, as it shows the panel's refusals.
+
         config FILLA_PANEL_Z1_CAMERA_RELAY
             bool "Relay the Z1's camera to apps connected through the panel"
             default y
