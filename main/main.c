@@ -27,6 +27,7 @@
 #include "mdns_lite.h"
 #include "webapi.h"
 #include "gamepad.h"
+#include "gateway.h"
 #include "ota.h"
 #include "crash.h"
 #include "update.h"
@@ -120,6 +121,7 @@ void app_main(void)
     gamepad_start();      // Bluetooth pad + its link to Spinnvill (wakes the C6 only once a pad is paired)
 #if !CONFIG_FILLA_PANEL_UI_DEMO
     fiq_report_start(g_machine_adapter.fiq_protocol);   // never report made-up demo data
+    gateway_start();      // other machines on the network, status only (and Zebra labels)
 #endif
     console_start();
 

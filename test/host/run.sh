@@ -18,3 +18,5 @@ cc -std=c11 -Wall -Wextra -I"$here" -I"$main" -I"$cjson" "$here/test_gamepad.c" 
 cc -std=c11 -Wall -Wextra -I"$here/stub" -I"$main" -I"$z1" "$here/test_policy.c" \
    "$z1/z1_policy.c" "$z1/z1_status.c" "$z1/z1_diag.c" -lm -o "$out/p"
 "$out/p"
+cc -std=c11 -Wall -Wextra -I"$main" "$here/test_zebra.c" "$main/zebra_hs.c" -o "$out/z"
+"$out/z"
