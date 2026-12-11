@@ -202,6 +202,10 @@ static void close_device(void)
     ESP_LOGW(TAG, "link down (Z1 unplugged or powered off)");
 }
 
+static volatile uint8_t s_reopen;
+
+void link_reconnect(void) { s_reopen = 1; }
+
 static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
 {
     (void)arg;
@@ -232,6 +236,16 @@ static void client_task(void *arg)
         usb_host_client_handle_events(s_client, pdMS_TO_TICKS(100));
         if (s_new_addr) { uint8_t a = s_new_addr; s_new_addr = 0; open_device(a); }
         if (s_gone)     { s_gone = 0; close_device(); }
+        if (s_reopen) {
+            s_reopen = 0;
+            if (s_dev) {
+                uint8_t a = s_dev_addr;
+                ESP_LOGW(TAG, "reconnect requested");
+                close_device();
+                vTaskDelay(pdMS_TO_TICKS(300));
+                open_device(a);
+            }
+        }
     }
 }
 

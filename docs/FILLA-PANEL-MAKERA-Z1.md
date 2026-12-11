@@ -391,6 +391,25 @@ mapping into the panel's states:
      shows motion it did not send.
    - Bench testing without the screen: `CONFIG_FILLA_PANEL_HTTP_MACHINE_CONTROL` (off in
      releases) adds `GET/POST /api/v1/machine/control` running the same calls.
+   - **Machine diagnostics** (Panel settings → Diagnostics → Machine diagnostics;
+     `CONFIG_FILLA_PANEL_Z1_DIAGNOSTICS`): what Makera's own Diagnose page does, with the
+     commands MakeraZ1Firmware's `SimpleShell.cpp` takes. While the screen is open the bridge
+     sends `diagnose` (read-only) every 0.5 s, as the Carvera Community Controller does, and
+     shows the reply (frame `0x82`, parsed by `z1_diag.c`): limit switches, probe, tool
+     length setter, E-stop, cover, extend input, spindle and power-supply temperatures.
+     - Switch off (`M5`, `M802`, `M812`, `M822`, `M832`, `M852`): unless a program is
+       being sent or played.
+     - Switch on (`M801`/`M811`/`M851 S1-100` fans and extend output, `M821` light,
+       `M831` probe laser): the same rules as jog, unlock and reset above.
+     - Spindle (`M3 S1-14000`): those rules, Idle, and never with the 3D probe (T0) or
+       laser module (T8888) in the spindle.
+     - Closing the screen, or a program starting, puts every output it switched back as the
+       first reading after opening found it.
+     - The 3D probe test switches on the probe laser (`M831`, the receiver) and shows the
+       Probe input: pressing the stylus should turn its light from blue to green.
+     - Not yet: Laser (Makera's 0–100 control) and Anti-Static. Their commands are to be read
+       from Makera's app first: `CONFIG_FILLA_PANEL_Z1_LOG_APP_COMMANDS` logs each text
+       command an app sends through the panel (not `?` or `diagnose`) to `GET /api/v1/log`.
 9. **Never two controllers.** In USB mode, either turn the Z1's Wi-Fi off or never connect an
    app to the Z1's own Wi-Fi entry while the bridge is in use: whether the ctrlboard arbitrates
    USB and TCP clients is unknown (**HW VERIFY**, B8 — on an idle machine only).

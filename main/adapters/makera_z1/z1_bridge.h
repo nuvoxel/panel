@@ -23,5 +23,11 @@ const char *z1_bridge_unlock(void);
 const char *z1_bridge_reset(void);
 void z1_bridge_prepare_restart(void);
 
+// Machine diagnostics: poll "diagnose" while open; send one of its commands
+// (z1_policy.h; NULL = sent, else why not); why an output cannot go on now.
+void z1_bridge_diag_open(bool open);
+const char *z1_bridge_diag_send(const char *command);
+const char *z1_bridge_diag_refusal(bool spindle);
+
 // The adapter saw the reply to the bridge's one-time read-only "version" query.
 void z1_bridge_identity_reply(void);
