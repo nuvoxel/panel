@@ -33,5 +33,7 @@ bool fiq_report_registered(void);
 // For the gateway (gateway.c): publish on fiq/d/<hw>/<channel> (false when not
 // connected), and GET a nuvoxel.com path as this device into out (HTTP status, 0 if
 // no answer; *len the bytes read, max when there were more).
+// Something in the capabilities changed (the label printer): send them again.
+void fiq_report_caps_changed(void);
 bool fiq_report_publish(const char *channel, const char *json, int qos, bool retain);
 int  fiq_report_http_get(const char *path, uint8_t *out, size_t max, size_t *len);

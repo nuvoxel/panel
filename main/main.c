@@ -28,6 +28,7 @@
 #include "webapi.h"
 #include "gamepad.h"
 #include "gateway.h"
+#include "lp.h"
 #include "ota.h"
 #include "crash.h"
 #include "update.h"
@@ -118,7 +119,8 @@ void app_main(void)
     eth_start();          // includes the IP101 rev-C loopback clear — do not reorder inside
     panel_wifi_start();   // the panel's own Wi-Fi, only if configured (Ethernet stays primary)
     webapi_start(&g_machine_adapter);
-    gamepad_start();      // Bluetooth pad + its link to Spinnvill (wakes the C6 only once a pad is paired)
+    gamepad_start();
+    lp_start();           // a Bluetooth label printer (shares the gamepad's Bluetooth host)      // Bluetooth pad + its link to Spinnvill (wakes the C6 only once a pad is paired)
 #if !CONFIG_FILLA_PANEL_UI_DEMO
     fiq_report_start(g_machine_adapter.fiq_protocol);   // never report made-up demo data
     gateway_start();      // other machines on the network, status only (and Zebra labels)
