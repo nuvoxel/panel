@@ -18,6 +18,17 @@ static update_info_t     s_info = { .age_s = -1 };
 static int64_t           s_checked_at;
 static volatile bool     s_check_req, s_install_req, s_allow_unofficial;
 
+// The release list (Settings > Firmware) and the one release picked from it.
+#define LIST_MAX 8
+static volatile bool s_list_req, s_pick_req, s_install_pick;
+static update_job_t  s_list_state, s_pick_state;
+static char          s_list[LIST_MAX][40];
+static int           s_list_n;
+static char          s_list_err[112];
+static char          s_pick_tag[40];
+static nv_release_t  s_pick;
+static char          s_pick_err[112];
+
 static void lock(void)   { xSemaphoreTake(s_mx, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_mx); }
 
@@ -45,19 +56,46 @@ static void do_check(void)
     }
     s_checked_at = esp_timer_get_time();
     unlock();
-    if (ok) ESP_LOGI(TAG, "latest %s (%s), running %s: %s", rel.version, rel.signed_official ? "official" : "unofficial",
+    if (ok) ESP_LOGI(TAG, "latest %s (%s), running %s: %s", rel.version, rel.label,
                      nv_update_running_version(), rel.newer ? "update available" : "up to date");
     else ESP_LOGW(TAG, "check failed: %s", err.msg);
     ESP_LOGI(TAG, "stack left after check: %u bytes", (unsigned)uxTaskGetStackHighWaterMark(NULL));
 }
 
+static void do_list(void)
+{
+    char tags[LIST_MAX][40];
+    nv_update_err_t err = {0};
+    int n = nv_update_list(tags, LIST_MAX, &err);
+    lock();
+    if (n >= 0) { memcpy(s_list, tags, sizeof(tags)); s_list_n = n; s_list_state = UPDATE_JOB_DONE; }
+    else { strlcpy(s_list_err, err.msg, sizeof(s_list_err)); s_list_state = UPDATE_JOB_FAILED; }
+    unlock();
+    ESP_LOGI(TAG, "release list: %d", n);
+}
+
+static void do_pick(void)
+{
+    char tag[40];
+    lock(); strlcpy(tag, s_pick_tag, sizeof(tag)); unlock();
+    nv_release_t rel;
+    nv_update_err_t err = {0};
+    bool ok = nv_update_check(tag, &rel, &err);
+    lock();
+    if (ok && !strcmp(tag, s_pick_tag)) { s_pick = rel; s_pick_state = UPDATE_JOB_DONE; }
+    else if (!ok) { strlcpy(s_pick_err, err.msg, sizeof(s_pick_err)); s_pick_state = UPDATE_JOB_FAILED; }
+    unlock();
+}
+
 static void do_install(bool allow_unofficial)
 {
     lock();
-    bool have = s_info.ok;
-    nv_release_t rel = s_info.rel;
+    bool have = s_install_pick ? s_pick_state == UPDATE_JOB_DONE : s_info.ok;
+    nv_release_t rel = s_install_pick ? s_pick : s_info.rel;
+    bool picked = s_install_pick;
+    s_install_pick = false;
     unlock();
-    if (!have) { do_check(); lock(); have = s_info.ok; rel = s_info.rel; unlock(); }
+    if (!have && !picked) { do_check(); lock(); have = s_info.ok; rel = s_info.rel; unlock(); }
     if (!have) return;
     nv_update_err_t err = {0};
     if (!nv_update_install(&rel, allow_unofficial, &err)) {
@@ -82,6 +120,8 @@ static void task(void *arg)
         if (!net_since) net_since = now;
         if (ota_in_progress() || nv_update_restart_pending()) continue;
 
+        if (s_list_req) { s_list_req = false; do_list(); continue; }
+        if (s_pick_req) { s_pick_req = false; do_pick(); continue; }
         if (s_install_req) {
             s_install_req = false;
             do_install(s_allow_unofficial);
@@ -133,9 +173,68 @@ bool update_install(bool allow_unofficial, nv_update_err_t *err)
     unlock();
     if (unofficial && !allow_unofficial) {
         err->code = "unofficial";
-        snprintf(err->msg, sizeof(err->msg), "this release is not signed by NuVoxel; confirm to install it anyway");
+        snprintf(err->msg, sizeof(err->msg), "%.60s, not NuVoxel: confirm to install it anyway", s_info.rel.label);
         return false;
     }
+    s_allow_unofficial = allow_unofficial;
+    s_install_req = true;
+    return true;
+}
+
+void update_list_now(void)
+{
+    lock(); s_list_state = UPDATE_JOB_BUSY; unlock();
+    s_list_req = true;
+}
+
+update_job_t update_list(char tags[][40], int max, int *n, char *err, size_t errn)
+{
+    lock();
+    update_job_t st = s_list_state;
+    *n = s_list_n < max ? s_list_n : max;
+    memcpy(tags, s_list, (size_t)*n * 40);
+    strlcpy(err, s_list_err, errn);
+    unlock();
+    return st;
+}
+
+void update_pick(const char *tag)
+{
+    lock();
+    strlcpy(s_pick_tag, tag, sizeof(s_pick_tag));
+    s_pick_state = UPDATE_JOB_BUSY;
+    unlock();
+    s_pick_req = true;
+}
+
+update_job_t update_picked(nv_release_t *out, char *err, size_t errn)
+{
+    lock();
+    update_job_t st = s_pick_state;
+    *out = s_pick;
+    strlcpy(err, s_pick_err, errn);
+    unlock();
+    return st;
+}
+
+bool update_install_picked(bool allow_unofficial, nv_update_err_t *err)
+{
+    if (ota_in_progress()) { err->code = "update_in_progress"; snprintf(err->msg, sizeof(err->msg), "an update is in progress"); return false; }
+    if (nv_update_restart_pending()) { err->code = "restart_pending"; snprintf(err->msg, sizeof(err->msg), "an update is installed and waiting to restart"); return false; }
+    char why[96];
+    const char *g = ota_gate(why, sizeof(why));
+    if (g) { err->code = g; snprintf(err->msg, sizeof(err->msg), "%s", why); return false; }
+    lock();
+    bool ready = s_pick_state == UPDATE_JOB_DONE;
+    bool unofficial = ready && s_pick.signer != NV_SIGNER_NUVOXEL;
+    unlock();
+    if (!ready) { err->code = "not_ready"; snprintf(err->msg, sizeof(err->msg), "pick a release first"); return false; }
+    if (unofficial && !allow_unofficial) {
+        err->code = "unofficial";
+        snprintf(err->msg, sizeof(err->msg), "%.60s, not NuVoxel: confirm to install it anyway", s_pick.label);
+        return false;
+    }
+    lock(); s_install_pick = true; unlock();
     s_allow_unofficial = allow_unofficial;
     s_install_req = true;
     return true;
