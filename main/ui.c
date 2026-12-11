@@ -25,6 +25,7 @@
 #include "bsp.h"
 #include "halo.h"
 #include "gamepad.h"
+#include "lp.h"
 #include "crash.h"
 #include "esp_timer.h"
 #include "esp_system.h"
@@ -1802,8 +1803,8 @@ static lv_obj_t *text_block(lv_obj_t *parent, int x, int y, int w)
 }
 
 // ── pages ──
-enum { PG_DISPLAY, PG_NETWORK, PG_MACHINE, PG_DIAG, PG_FIRMWARE, PG_ABOUT, PG_N };
-static const char *const PG_NAME[PG_N] = {"Display", "Network", "Machine", "Diagnostics", "Firmware", "About"};
+enum { PG_DISPLAY, PG_NETWORK, PG_MACHINE, PG_PRINTER, PG_DIAG, PG_FIRMWARE, PG_ABOUT, PG_N };
+static const char *const PG_NAME[PG_N] = {"Display", "Network", "Machine", "Printer", "Diagnostics", "Firmware", "About"};
 #define RAIL_X  PAD
 #define RAIL_W  180
 #define PG_X    (RAIL_X + RAIL_W + 24)
@@ -2655,6 +2656,67 @@ static void refresh_machine(const panel_model_t *m)
     set_vis(s_m_gp_forget, g.paired);
 }
 
+// ── Printer: a Bluetooth label printer (lp.c) ──
+static lv_obj_t *s_lp_info, *s_lp_pair, *s_lp_forget, *s_lp_test, *s_lp_msg;
+
+static void lp_pair_cb(lv_event_t *e)
+{
+    (void)e;
+    char m[120];
+    bool ok = lp_pair(m, sizeof(m));
+    msg(s_lp_msg, m, ok ? C_GREEN : C_WARN);
+}
+
+static void lp_forget_cb(lv_event_t *e)
+{
+    (void)e;
+    char m[120];
+    bool ok = lp_forget(m, sizeof(m));
+    msg(s_lp_msg, m, ok ? C_GREEN : C_WARN);
+}
+
+static void lp_test_cb(lv_event_t *e)
+{
+    (void)e;
+    char m[120];
+    bool ok = lp_test(m, sizeof(m));
+    msg(s_lp_msg, m, ok ? C_GREEN : C_WARN);
+}
+
+static void build_printer(lv_obj_t *pg)
+{
+    lv_obj_set_pos(lbl(pg, T_CAPTION, C_MUTED, "LABEL PRINTER"), 0, 0);
+    s_lp_info = text_block(pg, 0, 26, PG_W);
+    const int w = (PG_W - 24) / 3;
+    s_lp_pair = button(pg, 0, 150, w, 52, "Pair printer", lp_pair_cb);
+    s_lp_test = button(pg, w + 12, 150, w, 52, "Test label", lp_test_cb);
+    s_lp_forget = button(pg, 2 * (w + 12), 150, w, 52, "Forget", lp_forget_cb);
+    s_lp_msg = text_block(pg, 0, 214, PG_W);
+}
+
+static void refresh_printer(void)
+{
+    lp_info_t p;
+    lp_info(&p);
+    char b[320];
+    if (!p.paired && !p.searching)
+        snprintf(b, sizeof(b), "None paired.\nPhomemo printers (M110, M120, M220, Q244), as NuVoxel Scan uses. "
+                 "Labels printed to this panel on nuvoxel.com come out here.");
+    else if (p.searching) snprintf(b, sizeof(b), "Looking for a label printer\xE2\x80\xA6");
+    else {
+        char bat[24] = "";
+        if (p.battery >= 0) snprintf(bat, sizeof(bat), ", battery %d%%", p.battery);
+        snprintf(b, sizeof(b), "%s  \xC2\xB7  %s\n%s%s%s%s%s", p.name, p.addr,
+                 p.printing ? "Printing" : p.connected ? "Connected" : p.detail, bat,
+                 p.connected && !p.paper ? "\nOut of labels" : "", p.connected && !p.cover ? "\nCover open" : "",
+                 p.supported ? "" : "\nBluetooth is not up yet");
+    }
+    set_text(s_lp_info, b);
+    set_vis(s_lp_pair, !p.searching);
+    set_vis(s_lp_test, p.paired && !p.searching);
+    set_vis(s_lp_forget, p.paired);
+}
+
 // ── Diagnostics: reconnect to the machine, restart the panel ──
 static lv_obj_t *s_g_info, *s_g_msg, *s_g_reconn, *s_g_restart;
 static bool s_restart_armed;
@@ -2887,6 +2949,7 @@ static void build_settings(void)
     build_display(s_pg[PG_DISPLAY]);
     build_network(s_pg[PG_NETWORK]);
     build_machine(s_pg[PG_MACHINE]);
+    build_printer(s_pg[PG_PRINTER]);
     build_diag(s_pg[PG_DIAG]);
     build_firmware(s_pg[PG_FIRMWARE]);
     s_a_info = text_block(s_pg[PG_ABOUT], 0, 0, PG_W);
@@ -2931,6 +2994,7 @@ static void refresh_settings(const panel_model_t *m)
     switch (s_page) {
         case PG_NETWORK:  refresh_network(m); break;
         case PG_MACHINE:  refresh_machine(m); break;
+        case PG_PRINTER:  refresh_printer(); break;
         case PG_DIAG:     refresh_diag(m); break;
         case PG_FIRMWARE: refresh_firmware(); break;
         case PG_ABOUT:    refresh_about(m); break;
