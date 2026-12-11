@@ -306,7 +306,7 @@ char *webapi_info_json(void)
 
     // The fields Spinnvill reads (docs/fillapanel.md in Spinnvill, "Panel API, version 1").
     cJSON *o = cJSON_CreateObject();
-    cJSON_AddStringToObject(o, "product", "FillaPanel");
+    cJSON_AddStringToObject(o, "product", "NuVoxel Panel");
     cJSON_AddNumberToObject(o, "api", 1);
     cJSON_AddStringToObject(o, "id", m.hostname);
     cJSON_AddStringToObject(o, "version", d->version);

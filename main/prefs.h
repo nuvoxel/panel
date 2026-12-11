@@ -10,6 +10,7 @@ typedef struct {
     uint8_t idle_level;     // index into PREFS_IDLE_PCT (0 = screen off)
     bool    flipped;        // landscape upside down
     uint8_t halo;           // halo ring brightness, 0..100 %
+    bool    gamepad_off;    // the gamepad is switched off: forwarded as disconnected
 } prefs_t;
 
 #define PREFS_DIM_AFTER_N 5

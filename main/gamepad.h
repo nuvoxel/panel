@@ -52,6 +52,10 @@ void gamepad_pad(rgp_pad_t *out);                   // the pad as it is now (fai
 // POST /gamepad/pair, DELETE /gamepad. False with a reason when Bluetooth is not up.
 bool gamepad_pair(char *msg, size_t n);
 bool gamepad_forget(char *msg, size_t n);
+// Switched off (Machine controls; kept in prefs): the pad is forwarded as disconnected,
+// centered and with no buttons, as when its link drops.
+void gamepad_set_enabled(bool on);
+bool gamepad_enabled(void);
 // PUT / DELETE /gamepad/spinnvill changed the destination: reconnect (bye first).
 void gamepad_target_changed(void);
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""panelctl — talk to a FillaPanel's HTTP API (/api/v1). Python standard library only.
+"""panelctl — talk to a NuVoxel Panel's HTTP API (/api/v1). Python standard library only.
 
   panelctl.py info     HOST                      read-only state (no token needed)
   panelctl.py log      HOST [-f]                 the panel's recent log (-f follows it)
@@ -125,7 +125,7 @@ def cmd_push(args):
     if st != 200:
         sys.exit(f"{args.host}: /api/v1/info answered HTTP {st}")
     panel = info.get("panel", {})
-    if info.get("product") != "FillaPanel" or panel.get("project") != project:
+    if info.get("product") not in ("NuVoxel Panel", "FillaPanel") or panel.get("project") != project:
         sys.exit(f"refusing: image is '{project}', {args.host} runs '{panel.get('project')}'")
     idle = info.get("idle", {})
     if not idle.get("ok", False):
