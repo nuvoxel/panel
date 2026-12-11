@@ -401,7 +401,7 @@ mapping into the panel's states:
        being sent or played.
      - Switch on (`M801`/`M811`/`M851 S1-100` fans and extend output, `M821` light,
        `M831` probe laser): the same rules as jog, unlock and reset above.
-     - Spindle (`M3 S1-14000`): those rules, Idle, and never with the 3D probe (T0) or
+     - Spindle (`M3 S1-14000`): those rules, Idle, and never with the wired probe (T0), the 3D probe (T9999) or the
        laser module (T8888) in the spindle.
      - Closing the screen, or a program starting, puts every output it switched back as the
        first reading after opening found it.

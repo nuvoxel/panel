@@ -123,7 +123,10 @@ int main(void)
     alarm.machine_state = Z1_ST_ALARM; probe.tool = Z1_TOOL_PROBE; laser.tool = Z1_TOOL_LASER; bit.tool = 3;
     eq(cmd("M821", &alarm), NULL);
     eq(cmd("M3 S8000", &alarm), "The spindle needs Idle: unlock first");
-    eq(cmd("M3 S8000", &probe), "The 3D probe is in the spindle");
+    eq(cmd("M3 S8000", &probe), "The probe is in the spindle");
+    z1p_state_t probe3d = idle; probe3d.tool = Z1_TOOL_3D_PROBE;
+    eq(cmd("M3 S8000", &probe3d), "The 3D probe is in the spindle");
+    eq(cmd("M831", &probe3d), NULL);
     eq(cmd("M3 S8000", &laser), "The laser module is in the spindle");
     eq(cmd("M3 S8000", &bit), NULL);
     // The laser pulse (test mode): laser module in, laser mode, Idle; off like any output.

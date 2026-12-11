@@ -65,7 +65,7 @@ bool z1p_is_pilot_query(uint8_t type, const uint8_t *p, size_t n);
 //   M5 M802 M812 M822 M832 M852 M332.4   switch an output off: unless a program runs
 //   M801/M811/M851 S1..100, M821, M831, M331.4 (anti-static)   on: only when z1p_manual_allowed
 //   M3 S1..Z1P_SPINDLE_MAX_RPM       the spindle: also Idle, and never with the
-//                                    3D probe or the laser module in the spindle
+//                                    wired probe (T0), 3D probe (T9999) or laser module in the spindle
 //   M323 / M324                      laser test mode on / off: the module fires at its
 //                                    configured test power (1% duty on a Z1), only in
 //                                    laser mode with the module in, at Idle. Off as above.
