@@ -58,7 +58,8 @@ const char *z1p_diag_refusal(const z1p_state_t *s, z1p_out_kind_t kind)
         return NULL;
     }
     if (s->machine_state != Z1_ST_IDLE) return "The spindle needs Idle: unlock first";
-    if (s->tool == Z1_TOOL_PROBE) return "The 3D probe is in the spindle";
+    if (s->tool == Z1_TOOL_PROBE) return "The probe is in the spindle";
+    if (s->tool == Z1_TOOL_3D_PROBE) return "The 3D probe is in the spindle";
     if (s->tool == Z1_TOOL_LASER) return "The laser module is in the spindle";
     return NULL;
 }
