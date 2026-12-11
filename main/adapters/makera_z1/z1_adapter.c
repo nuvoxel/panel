@@ -251,7 +251,7 @@ void z1_on_host_frame(uint8_t type, const uint8_t *p, size_t n)
 static pm_tool_kind_t z1_tool_kind(int id)
 {
     if (id < 0) return PM_TOOL_NONE;
-    if (id == Z1_TOOL_PROBE) return PM_TOOL_PROBE;
+    if (id == Z1_TOOL_PROBE || id == Z1_TOOL_3D_PROBE) return PM_TOOL_PROBE;
     if (id == Z1_TOOL_LASER) return PM_TOOL_LASER;
     return PM_TOOL_BIT;
 }

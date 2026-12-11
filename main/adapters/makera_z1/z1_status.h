@@ -18,7 +18,8 @@
 
 // Tool numbers with a meaning of their own (Makera firmware convention):
 #define Z1_TOOL_NONE   (-1)     // spindle empty
-#define Z1_TOOL_PROBE    0      // the 3D probe
+#define Z1_TOOL_PROBE    0      // the wired probe (Makera's standard probe)
+#define Z1_TOOL_3D_PROBE 9999   // the 3D probe (NuVoxel Machines, the CCC: T9999)
 #define Z1_TOOL_LASER 8888      // the laser module (M6 T8888; M321 changes to it)
 
 typedef enum {
