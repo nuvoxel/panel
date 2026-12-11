@@ -492,7 +492,8 @@ void lp_start(void)
     nvs_load();
     detail(p.paired ? "Starting Bluetooth" : "None paired");
     s_jobs = xQueueCreate(6, sizeof(lp_job_t));
-    xTaskCreate(print_task, "lp_print", 4096, NULL, 4, NULL);
+    // Stack in PSRAM: printing never writes flash (pairing saves on the NimBLE task).
+    xTaskCreateWithCaps(print_task, "lp_print", 4096, NULL, 4, NULL, MALLOC_CAP_SPIRAM);
     if (p.paired) lp_wake_bt();
 }
 
