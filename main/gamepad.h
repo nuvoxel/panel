@@ -9,9 +9,11 @@
 //   rgp.c         the remote gamepad protocol v1 (Spinnvill docs/remote-gamepad.md),
 //                 pure, host-tested against Spinnvill's own receiver.
 //
-// The panel never moves the machine with the pad. It only forwards the pad to the
-// Spinnvill it was linked to (PUT /api/v1/gamepad/spinnvill); Spinnvill's gamepad
-// rules (arming in its Jog card, LB held for every move, B halts) decide.
+// Two owners, one at a time. Armed on the panel (Machine controls, Gamepad jog), the
+// panel jogs the machine itself with Spinnvill's Step-mode rules (ui.c, gj_tick) and
+// Spinnvill is sent no pad. Otherwise the pad goes to the Spinnvill it was linked to
+// (PUT /api/v1/gamepad/spinnvill), whose gamepad rules (arming in its Jog card, LB held
+// for every move, B halts) decide.
 //
 // Fail-safe: the pad counts as connected only while the Bluetooth link is up, the
 // HID reports are subscribed, and the link answered within GAMEPAD_LINK_ALIVE_MS;
@@ -52,10 +54,11 @@ void gamepad_pad(rgp_pad_t *out);                   // the pad as it is now (fai
 // POST /gamepad/pair, DELETE /gamepad. False with a reason when Bluetooth is not up.
 bool gamepad_pair(char *msg, size_t n);
 bool gamepad_forget(char *msg, size_t n);
-// Switched off (Machine controls; kept in prefs): the pad is forwarded as disconnected,
-// centered and with no buttons, as when its link drops.
-void gamepad_set_enabled(bool on);
-bool gamepad_enabled(void);
+// The panel itself jogs the machine with the pad (Machine controls, Arm; never kept
+// across a restart). Meanwhile Spinnvill is sent the pad as disconnected, centered
+// and with no buttons, as when its link drops: one owner at a time.
+void gamepad_set_local(bool on);
+bool gamepad_local(void);
 // PUT / DELETE /gamepad/spinnvill changed the destination: reconnect (bye first).
 void gamepad_target_changed(void);
 
