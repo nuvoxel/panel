@@ -23,6 +23,7 @@
 #include "mqtt_client.h"
 #include "gateway.h"
 #include "lp.h"
+#include "gamepad.h"
 #include "nvs.h"
 #include "cJSON.h"
 
@@ -154,6 +155,20 @@ static cJSON *capabilities(void)
     cJSON_AddStringToObject(mc, "serial", m.mach_serial);
     cJSON_AddStringToObject(mc, "wifiIp", m.mach_wifi_ip);
     cJSON_AddBoolToObject(mc, "pairMismatch", m.pair == PM_PAIR_MISMATCH);
+    // The Bluetooth gamepad (gamepad.h). Battery in steps of 5 %, so a draining
+    // pad does not resend the capabilities every minute.
+    gamepad_info_t g;
+    gamepad_info(&g);
+    if (g.paired) {
+        cJSON *gp = cJSON_AddObjectToObject(caps, "gamepad");
+        cJSON_AddBoolToObject(gp, "detected", true);
+        cJSON_AddStringToObject(gp, "name", g.name);
+        cJSON_AddStringToObject(gp, "bleAddr", g.address);
+        cJSON_AddBoolToObject(gp, "connected", g.connected);
+        if (g.connected && g.battery >= 0) cJSON_AddNumberToObject(gp, "battery", (g.battery + 2) / 5 * 5);
+        cJSON_AddBoolToObject(gp, "linkedToMachineApp", g.linked);   // NuVoxel Machines (Spinnvill)
+        cJSON_AddBoolToObject(gp, "jogging", gamepad_local());       // the panel jogs the machine with it
+    }
     // A paired Bluetooth label printer, in NuVoxel Scan's shape.
     lp_info_t lp;
     lp_info(&lp);
@@ -412,7 +427,7 @@ static void cloud_task(void *arg)
     (void)arg;
     uint32_t seen = UINT32_MAX;
     int64_t last_status = 0, last_tel = 0, last_reg = 0;
-    static char caps_sent[768];
+    static char caps_sent[1536];   // panel, machine, gamepad and printer
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(250));
         panel_model_t m;
