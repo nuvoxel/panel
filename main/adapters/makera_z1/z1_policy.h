@@ -42,6 +42,7 @@ typedef struct {
     z1_state_t machine_state;            // of the last status report, Z1_ST_UNKNOWN if none
     int32_t    status_age_ms;            // of that report, -1 if none yet
     int        inch;                     // its unit mode: 1 inch, 0 mm, -1 unknown
+    int        tool;                     // the active tool (Z1_TOOL_*), -1 none or unknown
 } z1p_state_t;
 
 bool z1p_program_busy(const z1p_state_t *s);
@@ -57,6 +58,17 @@ const char *z1p_jog_refusal(const z1p_state_t *s);
 // The app's read-only polls: the status query ('?') and "diagnose".
 bool z1p_is_pilot_query(uint8_t type, const uint8_t *p, size_t n);
 
+// Machine diagnostics (Panel settings > Diagnostics > Machine diagnostics): what
+// Makera's app does on its Diagnose page, and nothing else.
+//   "diagnose"                       read-only, whenever the machine is linked
+//   M5 M802 M812 M822 M832 M852      switch an output off: unless a program runs
+//   M801/M811/M851 S1..100, M821, M831   switch one on: only when z1p_manual_allowed
+//   M3 S1..Z1P_SPINDLE_MAX_RPM       the spindle: also Idle, and never with the
+//                                    3D probe or the laser module in the spindle
+#define Z1P_SPINDLE_MAX_RPM 14000
+// Why the screen may not switch an output on now (spindle: true for the spindle), or NULL.
+const char *z1p_diag_refusal(const z1p_state_t *s, bool spindle);
+
 // "$J X1.5 F0.1": one axis, distance and speed scale inside the limits above.
 bool z1p_valid_jog(const char *text);
 // Build one. Returns false if it would not pass z1p_valid_jog.
@@ -65,5 +77,5 @@ bool z1p_jog_command(char axis, float mm, float scale, char *out, size_t len);
 // NULL to send a frame the screen made, else why it is dropped. Stop (0x18 on the
 // realtime channel) and '?' go whenever the machine is linked; anything else must be
 // a valid jog, "$X" or "reset", and only when z1p_manual_allowed (and for a jog,
-// Idle and millimetres).
+// Idle and millimetres), or one of the diagnostics commands above under its rule.
 const char *z1p_screen_frame_verdict(uint8_t type, const uint8_t *p, size_t n, const z1p_state_t *s);
