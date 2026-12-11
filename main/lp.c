@@ -68,6 +68,7 @@ static struct {
 } p = { .conn = BLE_HS_CONN_HANDLE_NONE, .battery = -1, .paper = true, .cover = true };
 
 static volatile bool s_want_search, s_want_forget, s_want_connect;
+static int64_t s_search_since;   // when a wanted search first had to wait for the radio
 static QueueHandle_t s_jobs;
 
 static const struct ble_gap_conn_params k_conn = {
@@ -254,6 +255,7 @@ static void connect_to(void)
     p.last_try = esp_timer_get_time();
     int rc = ble_gap_connect(p.own, &p.addr, LP_CONNECT_MS, &k_conn, gap_cb, NULL);
     if (rc == 0) { p.st = S_CONNECTING; detail("Connecting"); }
+    else if (rc == BLE_HS_EBUSY) p.last_try = 0;         // the radio frees up shortly: next tick
     else ESP_LOGW(TAG, "connect: rc=%d", rc);
 }
 
@@ -361,15 +363,23 @@ void lp_tick(bool radio_free)
         fiq_report_caps_changed();
         ESP_LOGI(TAG, "forgot the label printer");
     }
-    if (!radio_free) return;
+    // A cancelled gamepad scan or connect ends a moment after the cancel: until it
+    // has, GAP refuses another procedure (BLE_HS_EBUSY), so wait for it.
+    if (!radio_free || ble_gap_disc_active() || ble_gap_conn_active()) {
+        if (s_want_search && !s_search_since) s_search_since = esp_timer_get_time();
+        if (s_search_since && esp_timer_get_time() - s_search_since > 15LL * 1000000) {
+            s_want_search = false; s_search_since = 0;
+            detail("Bluetooth stayed busy: try again");
+        }
+        return;
+    }
     if (s_want_search && p.st == S_IDLE) {
         if (p.conn != BLE_HS_CONN_HANDLE_NONE) return;
-        s_want_search = false;
         p.found = false;
         struct ble_gap_disc_params dp = { .itvl = 0x50, .window = 0x30, .passive = 0, .filter_duplicates = 1 };
         int rc = ble_gap_disc(p.own, LP_SEARCH_MS, &dp, gap_cb, NULL);
-        if (rc == 0) { p.st = S_SEARCH; detail("Looking for a label printer"); }
-        else { ESP_LOGW(TAG, "search: rc=%d", rc); detail("Bluetooth is busy: try again"); }
+        if (rc == 0) { s_want_search = false; s_search_since = 0; p.st = S_SEARCH; detail("Looking for a label printer"); }
+        else if (rc != BLE_HS_EBUSY) { s_want_search = false; s_search_since = 0; ESP_LOGW(TAG, "search: rc=%d", rc); detail("Bluetooth refused the search: try again"); }
         return;
     }
     if (p.paired && p.st == S_IDLE && p.conn == BLE_HS_CONN_HANDLE_NONE &&

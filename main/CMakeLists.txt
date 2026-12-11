@@ -21,3 +21,6 @@ idf_component_register(
              esp_driver_gpio esp_driver_i2c esp_driver_ledc esp_lcd esp_psram
              usb mqtt json mbedtls nv_update esp_app_format app_update esp_http_server esp_http_client
              console espcoredump esp_partition spi_flash esp_wifi bt esp_hosted lvgl esp_lvgl_port esp_lcd_st7701 esp_lcd_touch esp_lcd_touch_gt911 led_strip)
+
+# crash.c records a panic's pc/ra/stack across the restart (no coredump partition).
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
