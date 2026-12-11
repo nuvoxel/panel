@@ -33,6 +33,7 @@
 //  8. Before the panel restarts (update, reboot), the app's socket is shut down
 //     cleanly and new apps are refused with a console line; nothing goes to the Z1.
 #include "z1_bridge.h"
+#include "z1_camera.h"
 #include "z1_discovery.h"
 #include "link.h"
 #include "z1_frame.h"
@@ -240,6 +241,7 @@ static void poll_task(void *arg)
                 s_diag_us = esp_timer_get_time();
             xSemaphoreGive(s_south_mx);
         }
+        if (s_diag_open) z1_diag_tick();
         if (client) {
 #if CONFIG_FILLA_PANEL_Z1_CLIENT_QUIET_POLL_MS > 0
             int64_t quiet = (esp_timer_get_time() - s_client_poll_us) / 1000;
@@ -267,6 +269,7 @@ static void policy_state(z1p_state_t *s)
     s->last_transfer_age_ms = z1_transfer_active() ? 0 : -1;
     s->last_pilot_command_age_ms = s_pilot_cmd_us ? (int32_t)((now - s_pilot_cmd_us) / 1000) : -1;
     z1_last_status(&s->machine_state, &playing, &s->inch, &s->tool);
+    s->laser_mode = z1_last_laser_mode();
     s->program_running = playing;
     panel_model_t m;
     panel_model_snapshot(&m);
@@ -317,11 +320,11 @@ const char *z1_bridge_jog(char axis, float mm, float speed_scale)
 
 void z1_bridge_diag_open(bool open) { s_diag_open = open; }
 
-const char *z1_bridge_diag_refusal(bool spindle)
+const char *z1_bridge_diag_refusal(int kind)
 {
     z1p_state_t s;
     policy_state(&s);
-    return z1p_diag_refusal(&s, spindle);
+    return z1p_diag_refusal(&s, (z1p_out_kind_t)kind);
 }
 
 const char *z1_bridge_diag_send(const char *command) { return screen_send(Z1F_CTRL_MULTI, command, false); }
@@ -360,4 +363,5 @@ void z1_bridge_start(void)
     xTaskCreate(server_task, "bridge_srv", 6144, NULL, 5, NULL);
     xTaskCreate(poll_task, "bridge_poll", 3072, NULL, 4, NULL);
     z1_discovery_start();
+    z1_camera_start();
 }

@@ -94,12 +94,21 @@ static z1_state_t   s_last_state;
 static bool         s_last_playing;
 static int          s_last_inch = -1;
 static int          s_last_tool = -1;
+static bool         s_last_laser_mode;
 
 void z1_last_status(z1_state_t *state, bool *playing, int *inch, int *tool)
 {
     taskENTER_CRITICAL(&s_last_mux);
     *state = s_last_state; *playing = s_last_playing; *inch = s_last_inch; *tool = s_last_tool;
     taskEXIT_CRITICAL(&s_last_mux);
+}
+
+bool z1_last_laser_mode(void)
+{
+    taskENTER_CRITICAL(&s_last_mux);
+    bool on = s_last_laser_mode;
+    taskEXIT_CRITICAL(&s_last_mux);
+    return on;
 }
 
 static void on_status(const uint8_t *p, size_t n)
@@ -109,6 +118,7 @@ static void on_status(const uint8_t *p, size_t n)
     taskENTER_CRITICAL(&s_last_mux);
     s_last_state = st.state; s_last_playing = st.playing;
     if (st.has_tool) s_last_tool = st.tool;
+    if (st.has_laser) s_last_laser_mode = st.laser_mode;
     if (st.inch >= 0 || st.model >= 0) s_last_inch = st.inch;   // a report with a C field says it
     taskEXIT_CRITICAL(&s_last_mux);
     panel_model_t *m = panel_model_lock();
@@ -208,7 +218,10 @@ void z1_on_host_frame(uint8_t type, const uint8_t *p, size_t n)
 #if CONFIG_FILLA_PANEL_Z1_LOG_APP_COMMANDS
     // What the app sends, so its commands can be read off the panel's log
     // (GET /api/v1/log): status polls and "diagnose" are left out.
-    if (type == Z1F_CTRL_MULTI && strcmp(text, "diagnose")) ESP_LOGI(TAG, "app sent \"%.64s\"", text);
+    size_t tl = strlen(text);
+    while (tl && (text[tl - 1] == '\n' || text[tl - 1] == '\r' || text[tl - 1] == ' ')) tl--;
+    if (type == Z1F_CTRL_MULTI && !(tl == 8 && !strncmp(text, "diagnose", 8)))
+        ESP_LOGI(TAG, "app sent \"%.*s\"", (int)(tl < 64 ? tl : 64), text);
     else if (type == Z1F_CTRL_SINGLE && n == 1 && p[0] != '?') ESP_LOGI(TAG, "app sent realtime 0x%02X", p[0]);
 #endif
 
@@ -277,7 +290,7 @@ static void on_diag(const uint8_t *p, size_t n)
 // Outputs, in the order Makera's page lists them. The laser and anti-static are
 // not here yet: their commands are to be read from Makera's app first (the app
 // command log above).
-enum { DO_SPINDLE, DO_SPINDLE_FAN, DO_POWER_FAN, DO_EXT_OUT, DO_LIGHT, DO_PROBE_LASER, DO_N };
+enum { DO_SPINDLE, DO_SPINDLE_FAN, DO_POWER_FAN, DO_EXT_OUT, DO_LIGHT, DO_PROBE_LASER, DO_ANTISTATIC, DO_LASER, DO_N };
 static const md_output_t k_outputs[DO_N] = {
     [DO_SPINDLE]     = {"Spindle", Z1P_SPINDLE_MAX_RPM, "rpm", 10000},
     [DO_SPINDLE_FAN] = {"Spindle fan", 100, "%", 50},
@@ -285,9 +298,17 @@ static const md_output_t k_outputs[DO_N] = {
     [DO_EXT_OUT]     = {"Extend output", 100, "%", 100},
     [DO_LIGHT]       = {"Light", 0, NULL, 0},
     [DO_PROBE_LASER] = {"Probe laser", 0, NULL, 0},
+    [DO_ANTISTATIC]  = {"Anti-static", 0, NULL, 0},
+    // Laser test mode: the module fires at its configured test power, 1% duty on a Z1.
+    [DO_LASER]       = {"Laser pulse (1%)", 0, NULL, 0, .momentary = true},
 };
-static const char *const k_on[DO_N]  = {"M3 S%d", "M811 S%d", "M801 S%d", "M851 S%d", "M821", "M831"};
-static const char *const k_off[DO_N] = {"M5", "M812", "M802", "M852", "M822", "M832"};
+#define LASER_PULSE_MAX_US 2000000   // a held pulse ends here whatever the screen does
+static const char *const k_on[DO_N]  = {"M3 S%d", "M811 S%d", "M801 S%d", "M851 S%d", "M821", "M831", "M331.4", "M323"};
+static const char *const k_off[DO_N] = {"M5", "M812", "M802", "M852", "M822", "M832", "M332.4", "M324"};
+// The diagnose reply does not report anti-static (as Makera's app sends it, read off
+// the app command log): the screen shows what the panel last set.
+static bool s_antistatic_on;
+static volatile int64_t s_pulse_us;   // when the laser pulse started, 0 none
 enum { DI_X, DI_Y, DI_Z, DI_A, DI_PROBE, DI_CALIBRATE, DI_ESTOP, DI_COVER, DI_EXT_IN, DI_N };
 static const char *const k_inputs[DI_N] = {
     "X+ limit", "Y+ limit", "Z+ limit", "A+ limit", "Probe", "Calibrate", "E-stop", "Cover switch", "Extend input",
@@ -306,7 +327,9 @@ static void out_state(const z1_diag_t *d, int i, bool *on, int *level)
     case DO_POWER_FAN:   *on = d->power_fan_on;   *level = d->power_fan; break;
     case DO_EXT_OUT:     *on = d->ext_out_on;     *level = d->ext_out; break;
     case DO_LIGHT:       *on = d->light_on;       *level = 0; break;
-    default:             *on = d->probe_laser_on; *level = 0; break;
+    case DO_PROBE_LASER: *on = d->probe_laser_on; *level = 0; break;
+    case DO_LASER:       *on = s_pulse_us != 0;   *level = 0; break;
+    default:             *on = s_antistatic_on;   *level = 0; break;
     }
 }
 
@@ -323,11 +346,27 @@ static const char *z1_diag_set(int out, bool on, int level)
     if (out < 0 || out >= DO_N) return "no such output";
     if (on && k_outputs[out].max && (level < 1 || level > k_outputs[out].max)) return "level out of range";
     const char *why = diag_send(out, on, level);
-    if (!why) s_diag_changed |= 1u << out;
+    if (!why) {
+        s_diag_changed |= 1u << out;
+        if (out == DO_ANTISTATIC) s_antistatic_on = on;
+        if (out == DO_LASER) s_pulse_us = on ? esp_timer_get_time() : 0;
+    } else if (out == DO_LASER && on) diag_send(DO_LASER, false, 0);   // never leave it half-started
     return why;
 }
 
-static const char *z1_diag_refusal(int out) { return z1_bridge_diag_refusal(out == DO_SPINDLE); }
+static const char *z1_diag_refusal(int out)
+{
+    return z1_bridge_diag_refusal(out == DO_SPINDLE ? Z1P_OUT_SPINDLE : out == DO_LASER ? Z1P_OUT_LASER_TEST : Z1P_OUT_PLAIN);
+}
+
+void z1_diag_tick(void)
+{
+    int64_t at = s_pulse_us;
+    if (!at || esp_timer_get_time() - at < LASER_PULSE_MAX_US) return;
+    const char *why = diag_send(DO_LASER, false, 0);
+    if (!why) s_pulse_us = 0;
+    ESP_LOGW(TAG, "laser pulse held past %d s: %s", LASER_PULSE_MAX_US / 1000000, why ? why : "ended");
+}
 
 static void z1_diag_open(bool open)
 {
@@ -352,10 +391,12 @@ static void z1_diag_open(bool open)
         if (!(s_diag_changed & (1u << i))) continue;
         bool on = false;
         int level = 0;
-        if (have) out_state(&first, i, &on, &level);
+        if (have && i != DO_ANTISTATIC && i != DO_LASER) out_state(&first, i, &on, &level);   // anti-static: unknown before, so off
         if (on && k_outputs[i].max && level < 1) on = false;
         const char *why = diag_send(i, on, level);
-        if (why && on) why = diag_send(i, false, 0);    // cannot put it back on: leave it off
+        if (why && on) why = diag_send(i, false, 0);
+        if (!why && i == DO_ANTISTATIC) s_antistatic_on = on;
+        if (!why && i == DO_LASER) s_pulse_us = 0;    // cannot put it back on: leave it off
         ESP_LOGI(TAG, "diagnostics closed: %s %s%s%s", k_outputs[i].name, on ? "back on" : "off",
                  why ? ", not sent: " : "", why ? why : "");
         vTaskDelay(pdMS_TO_TICKS(30));
@@ -383,6 +424,8 @@ static bool z1_diag_read(md_state_t *o)
     return true;
 }
 
+#else
+void z1_diag_tick(void) {}
 #endif
 
 const machine_adapter_t g_machine_adapter = {

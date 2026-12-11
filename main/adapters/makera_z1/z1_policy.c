@@ -47,10 +47,16 @@ const char *z1p_jog_refusal(const z1p_state_t *s)
     return NULL;
 }
 
-const char *z1p_diag_refusal(const z1p_state_t *s, bool spindle)
+const char *z1p_diag_refusal(const z1p_state_t *s, z1p_out_kind_t kind)
 {
     const char *why = z1p_manual_refusal(s);
-    if (why || !spindle) return why;
+    if (why || kind == Z1P_OUT_PLAIN) return why;
+    if (kind == Z1P_OUT_LASER_TEST) {
+        if (s->tool != Z1_TOOL_LASER) return "The laser module is not in the spindle";
+        if (!s->laser_mode) return "Laser mode is off: switch to it in the app";
+        if (s->machine_state != Z1_ST_IDLE) return "The laser needs Idle: unlock first";
+        return NULL;
+    }
     if (s->machine_state != Z1_ST_IDLE) return "The spindle needs Idle: unlock first";
     if (s->tool == Z1_TOOL_PROBE) return "The 3D probe is in the spindle";
     if (s->tool == Z1_TOOL_LASER) return "The laser module is in the spindle";
@@ -111,8 +117,8 @@ static bool is_any(const char *text, const char *const *words)
     return false;
 }
 
-static const char *const k_diag_off[] = {"M5", "M802", "M812", "M822", "M832", "M852", NULL};
-static const char *const k_diag_on[] = {"M821", "M831", NULL};
+static const char *const k_diag_off[] = {"M5", "M802", "M812", "M822", "M832", "M852", "M332.4", "M324", NULL};
+static const char *const k_diag_on[] = {"M821", "M831", "M331.4", NULL};
 
 // NULL if text is a diagnostics command allowed now, a reason if it is one but not
 // now, "" if it is not a diagnostics command at all.
@@ -120,10 +126,11 @@ static const char *diag_verdict(const char *text, const z1p_state_t *s)
 {
     if (!strcmp(text, "diagnose")) return NULL;
     if (is_any(text, k_diag_off)) return z1p_program_busy(s) ? "a program is being sent or played" : NULL;
+    if (!strcmp(text, "M323")) return z1p_diag_refusal(s, Z1P_OUT_LASER_TEST);
     bool spindle = word_with_s(text, "M3", 1, Z1P_SPINDLE_MAX_RPM);
     if (spindle || is_any(text, k_diag_on) || word_with_s(text, "M801", 1, 100) ||
         word_with_s(text, "M811", 1, 100) || word_with_s(text, "M851", 1, 100)) {
-        const char *why = z1p_diag_refusal(s, spindle);
+        const char *why = z1p_diag_refusal(s, spindle ? Z1P_OUT_SPINDLE : Z1P_OUT_PLAIN);
         return why ? why : NULL;
     }
     return "";
