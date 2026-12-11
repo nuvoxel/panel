@@ -1709,7 +1709,7 @@ static lv_obj_t *button(lv_obj_t *parent, int x, int y, int w, int h, const char
     lv_obj_set_style_bg_opa(b, OPA_SURFACE_PRESS, LV_STATE_PRESSED);
     lv_obj_t *l = lbl(b, T_BODY, C_TEXT, text);
     lv_obj_center(l);
-    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+    if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
     return b;
 }
 
@@ -2143,6 +2143,19 @@ static void dg_switch(int i, bool on)
     else lv_obj_add_state(s_dg_sw[i], LV_STATE_CHECKED);
 }
 
+// A momentary output (a laser pulse): on while the finger is down, off when it lifts
+// or slides off. The adapter ends it anyway after a few seconds.
+static void dg_hold_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    bool down = lv_event_get_code(e) == LV_EVENT_PRESSED;
+    const md_output_t *o = &s_adapter->diag->out[i];
+    char what[48];
+    snprintf(what, sizeof(what), "%s %s", o->name, down ? "on" : "off");
+    const char *why = s_adapter->diag_set(i, down, 0);
+    if (down || why) dg_result(what, why);
+}
+
 static void dg_sw_cb(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
@@ -2198,7 +2211,7 @@ static void open_diagnostics(lv_event_t *e)
     const md_layout_t *L = s_adapter->diag;
     for (int i = 0; i < L->n_out; i++) {
         s_dg_pending_us[i] = 0;
-        lv_obj_remove_state(s_dg_sw[i], LV_STATE_CHECKED);
+        if (!L->out[i].momentary) lv_obj_remove_state(s_dg_sw[i], LV_STATE_CHECKED);
     }
     s_dg_msg_us = 0;
     lv_obj_scroll_to_y(s_dg_body, 0, LV_ANIM_OFF);
@@ -2247,6 +2260,15 @@ static void build_diagnostics(void)
             const md_output_t *o = &L->out[k];
             lv_obj_t *c = dg_card(b, PAD + (k - i) * (DG_CW + 16), y, DG_CW, h);
             lv_obj_set_pos(lbl(c, T_BODY, C_TEXT, o->name), 18, 16);
+            if (o->momentary) {
+                s_dg_sw[k] = button(c, DG_CW - 18 - 150, 6, 150, 50, "Hold to fire", NULL);
+                lv_obj_add_event_cb(s_dg_sw[k], dg_hold_cb, LV_EVENT_PRESSED, (void *)(intptr_t)k);
+                lv_obj_add_event_cb(s_dg_sw[k], dg_hold_cb, LV_EVENT_RELEASED, (void *)(intptr_t)k);
+                lv_obj_add_event_cb(s_dg_sw[k], dg_hold_cb, LV_EVENT_PRESS_LOST, (void *)(intptr_t)k);
+                lv_obj_remove_flag(s_dg_sw[k], LV_OBJ_FLAG_SCROLL_CHAIN);   // a held finger must not scroll away
+                lv_obj_set_style_opa(s_dg_sw[k], LV_OPA_40, LV_STATE_DISABLED);
+                continue;
+            }
             s_dg_sw[k] = lv_switch_create(c);
             lv_obj_set_size(s_dg_sw[k], 72, 38);
             lv_obj_set_pos(s_dg_sw[k], DG_CW - 18 - 72, 12);
@@ -2331,6 +2353,13 @@ static void refresh_diagnostics(const panel_model_t *m)
     const char *why = NULL;
 
     for (int i = 0; i < L->n_out; i++) {
+        if (L->out[i].momentary) {
+            // Greyed while it may not fire; never greyed mid-press, so the release still sends off.
+            const char *r = lv_obj_has_state(s_dg_sw[i], LV_STATE_PRESSED) ? NULL : s_adapter->diag_refusal(i);
+            if (r) lv_obj_add_state(s_dg_sw[i], LV_STATE_DISABLED);
+            else lv_obj_remove_state(s_dg_sw[i], LV_STATE_DISABLED);
+            continue;
+        }
         bool pending = s_dg_pending_us[i] && now - s_dg_pending_us[i] < 1500000;
         if (have && !pending) {
             if (st.out_on[i]) lv_obj_add_state(s_dg_sw[i], LV_STATE_CHECKED);

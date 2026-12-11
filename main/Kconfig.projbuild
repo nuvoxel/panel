@@ -197,6 +197,19 @@ menu "FillaPanel"
             depends on FILLA_PANEL_Z1_LINK_TCP
             default 2222
 
+        config FILLA_PANEL_Z1_CAMERA_RELAY
+            bool "Relay the Z1's camera to apps connected through the panel"
+            default y
+            help
+                Makera's apps open the camera as a WebSocket on port 82 of the address they
+                connect to. The panel passes that port through to the Z1's own Wi-Fi
+                address, unchanged. The camera needs the Z1 on Wi-Fi.
+
+        config FILLA_PANEL_Z1_CAMERA_PORT
+            int "Camera port"
+            depends on FILLA_PANEL_Z1_CAMERA_RELAY
+            default 82
+
         config FILLA_PANEL_Z1_LISTEN_PORT
             int "Port the bridge serves the Makera protocol on"
             default 2222
