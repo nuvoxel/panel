@@ -48,6 +48,7 @@
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "esp_log.h"
+#include "esp_app_desc.h"
 #include "esp_timer.h"
 #include "lwip/sockets.h"
 #include "sdkconfig.h"
@@ -134,6 +135,20 @@ static void serve_client(int s, const char *ip)
     static uint8_t buf[4096];
     s_client_poll_us = esp_timer_get_time();
     z1f_parser_reset(&s_up_parser);
+#if CONFIG_FILLA_PANEL_Z1_GREET_APP
+    // Say in the app's console that it reached the Z1 through the panel. Sent before
+    // s_client is set, so it cannot land inside a frame forwarded from the Z1.
+    {
+        panel_model_t m;
+        panel_model_snapshot(&m);
+        char t[140];
+        snprintf(t, sizeof(t), "NuVoxel Panel: connected through the panel at %s (firmware %s)\n",
+                 m.eth_up ? m.my_ip : m.wifi_ip, esp_app_get_description()->version);
+        uint8_t f[192];
+        size_t len = z1f_build(Z1F_NORMAL_INFO, (const uint8_t *)t, strlen(t), f, sizeof(f));
+        if (len) send(s, f, len, 0);
+    }
+#endif
     s_client = s;
     panel_model_set_client(true, ip);
     ESP_LOGI(TAG, "app connected from %s", ip);
