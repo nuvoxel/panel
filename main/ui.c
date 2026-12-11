@@ -37,6 +37,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include "esp_log.h"
 #include "sdkconfig.h"
 
 #if !LV_USE_TINY_TTF
@@ -1259,7 +1260,7 @@ static void update_status_bar(const panel_model_t *m, const char *state, uint32_
     bool gp = m->gp != PM_GP_NONE;
     set_vis(s_sb_gp_i, gp);
     set_vis(s_sb_gp, gp);
-    set_vis(s_sb_armed, m->gp == PM_GP_CONNECTED && m->gp_linked && m->gp_armed);
+    set_vis(s_sb_armed, gamepad_local() || (m->gp == PM_GP_CONNECTED && m->gp_linked && m->gp_armed));
     uint32_t gpc = sub;
     if (m->gp == PM_GP_PAIRING) {
         snprintf(b, sizeof(b), "Pairing\xE2\x80\xA6 %d s", m->gp_pair_left_s);
@@ -2051,19 +2052,118 @@ static void ct_step(lv_event_t *e)  { s_ct_step_i = (int)(intptr_t)lv_event_get_
 static void ct_speed(lv_event_t *e) { s_ct_speed_i = (int)(intptr_t)lv_event_get_user_data(e); ct_mark(s_ct_speed, s_ct_speed_i); }
 
 static lv_obj_t *s_ct_gp, *s_ct_gp_sw;
+static lv_timer_t *s_gj_timer;
+
+// ── The gamepad, jogging the machine from the panel ─────────────────────────
+// NuVoxel Machines' Step mode for a physical Z1 (its docs/gamepad-prototype.md),
+// on the panel's own jog: finite single-axis $J steps under z1_policy's rules.
+//   Arm (the switch) with the sticks centered and nothing pressed. Never kept.
+//   Hold LB, then the left stick or D-pad: one X/Y step; right stick up/down: one Z
+//   step. Return to center before the next; the next waits for the machine to report
+//   Idle after this one.
+//   RB + D-pad left/right: step size. L3: speed. B or X: Stop, and disarm.
+//   Disarmed by: the pad disconnecting, the screen closing, a program starting.
+// Meanwhile Spinnvill is sent no pad (gamepad_set_local).
+enum { GB_A, GB_B, GB_X, GB_Y, GB_LB, GB_RB, GB_LT, GB_RT, GB_BACK, GB_START, GB_L3, GB_R3,
+       GB_UP, GB_DOWN, GB_LEFT, GB_RIGHT };
+#define GJ_ON   0.6f    // stick past this: a step
+#define GJ_REST 0.25f   // every stick inside this: centered again
+static uint32_t s_gj_prev;          // buttons last tick
+static bool     s_gj_wait_center;   // a step was sent: back to center first
+static int64_t  s_gj_sent_us;       // when the last step was sent
+
+static bool gj_centered(const rgp_pad_t *p)
+{
+    for (int i = 0; i < 4; i++) if (fabsf(p->axes[i]) > GJ_REST) return false;
+    return !(p->buttons & ((1u << GB_UP) | (1u << GB_DOWN) | (1u << GB_LEFT) | (1u << GB_RIGHT)));
+}
+
+static void gj_disarm(const char *why)
+{
+    if (!gamepad_local()) return;
+    gamepad_set_local(false);
+    if (s_gj_timer) { lv_timer_delete(s_gj_timer); s_gj_timer = NULL; }
+    if (s_ct_gp_sw) lv_obj_remove_state(s_ct_gp_sw, LV_STATE_CHECKED);
+    if (why) ct_result("Gamepad disarmed", why);
+}
+
+static void gj_tick(lv_timer_t *t)
+{
+    (void)t;
+    rgp_pad_t p;
+    gamepad_pad(&p);
+    if (!p.connected) { gj_disarm("the gamepad disconnected"); return; }
+    uint32_t b = p.buttons, pressed = b & ~s_gj_prev;
+    s_gj_prev = b;
+    if (pressed & ((1u << GB_B) | (1u << GB_X))) {
+        ct_result("Stop", s_adapter->stop());
+        gj_disarm(NULL);
+        return;
+    }
+    if (pressed & (1u << GB_L3)) { s_ct_speed_i = (s_ct_speed_i + 1) % 3; ct_mark(s_ct_speed, s_ct_speed_i); }
+    bool lb = b & (1u << GB_LB), rb = b & (1u << GB_RB);
+    if (rb && !lb) {
+        if ((pressed & (1u << GB_LEFT)) && s_ct_step_i > 0) s_ct_step_i--;
+        if ((pressed & (1u << GB_RIGHT)) && s_ct_step_i < 2) s_ct_step_i++;
+        ct_mark(s_ct_step, s_ct_step_i);
+        s_gj_wait_center = true;
+        return;
+    }
+    if (s_gj_wait_center) { if (gj_centered(&p)) s_gj_wait_center = false; return; }
+    if (!lb) return;
+
+    // One axis, by the D-pad or the stick pushed furthest (y is down on a gamepad).
+    char axis = 0; int dir = 0;
+    float lx = p.axes[0], ly = p.axes[1], ry = p.axes[3];
+    if (b & (1u << GB_UP))         { axis = 'Y'; dir = 1; }
+    else if (b & (1u << GB_DOWN))  { axis = 'Y'; dir = -1; }
+    else if (b & (1u << GB_LEFT))  { axis = 'X'; dir = -1; }
+    else if (b & (1u << GB_RIGHT)) { axis = 'X'; dir = 1; }
+    else if (fabsf(ry) > GJ_ON && fabsf(ry) >= fabsf(lx) && fabsf(ry) >= fabsf(ly)) { axis = 'Z'; dir = ry < 0 ? 1 : -1; }
+    else if (fabsf(lx) > GJ_ON && fabsf(lx) >= fabsf(ly)) { axis = 'X'; dir = lx > 0 ? 1 : -1; }
+    else if (fabsf(ly) > GJ_ON) { axis = 'Y'; dir = ly < 0 ? 1 : -1; }
+    if (!axis) return;
+
+    // The last step done: the machine reported Idle after it was sent.
+    panel_model_t m;
+    panel_model_snapshot(&m);
+    int64_t now = esp_timer_get_time();
+    if (s_gj_sent_us) {
+        int64_t status_at = now - (int64_t)m.status_age_ms * 1000;
+        if (!m.have_status || m.state != PM_IDLE || status_at < s_gj_sent_us + 250000) return;
+    }
+    char what[32];
+    float mm = dir * k_steps[s_ct_step_i];
+    snprintf(what, sizeof(what), "Gamepad: jog %c%s%g mm", axis, dir > 0 ? "+" : "-", (double)k_steps[s_ct_step_i]);
+    const char *why = s_adapter->jog(axis, mm, k_speeds[s_ct_speed_i]);
+    ct_result(what, why);
+    s_gj_wait_center = true;
+    if (!why) s_gj_sent_us = now;
+}
 
 static void ct_gp_cb(lv_event_t *e)
 {
     (void)e;
-    bool on = lv_obj_has_state(s_ct_gp_sw, LV_STATE_CHECKED);
-    gamepad_set_enabled(on);
-    prefs_t p;
-    prefs_get(&p);
-    p.gamepad_off = !on;
-    prefs_set(&p);
+    if (!lv_obj_has_state(s_ct_gp_sw, LV_STATE_CHECKED)) { gj_disarm(NULL); ct_result("Gamepad disarmed", NULL); return; }
+    rgp_pad_t p;
+    gamepad_pad(&p);
+    const char *why = !p.connected ? "no gamepad connected"
+                    : (!gj_centered(&p) || p.buttons) ? "center the sticks and let go of every button"
+                    : s_adapter->manual_refusal(true);
+    if (why) {
+        lv_obj_remove_state(s_ct_gp_sw, LV_STATE_CHECKED);
+        ct_result("Gamepad not armed", why);
+        return;
+    }
+    s_gj_prev = p.buttons;
+    s_gj_wait_center = false;
+    s_gj_sent_us = 0;
+    gamepad_set_local(true);
+    s_gj_timer = lv_timer_create(gj_tick, 40, NULL);
+    ct_result("Gamepad armed: hold LB to jog", NULL);
 }
 
-static void close_controls(lv_event_t *e) { (void)e; s_ct_reset_armed_us = 0; set_vis(s_ct, false); }
+static void close_controls(lv_event_t *e) { (void)e; s_ct_reset_armed_us = 0; gj_disarm(NULL); set_vis(s_ct, false); }
 
 static void open_controls(lv_event_t *e)
 {
@@ -2116,15 +2216,14 @@ static void build_controls(void)
     surface(gc, 14, false);
     lv_obj_t *gi = icon(gc, &fp_icon_gamepad_26, C_TEXT);
     lv_obj_align(gi, LV_ALIGN_LEFT_MID, 16, 0);
-    lv_obj_align(lbl(gc, T_BODY, C_TEXT, "Gamepad"), LV_ALIGN_LEFT_MID, 56, 0);
+    lv_obj_align(lbl(gc, T_BODY, C_TEXT, "Gamepad jog"), LV_ALIGN_LEFT_MID, 56, 0);
     s_ct_gp = lbl(gc, T_SMALL, C_SUBTLE, "");
-    lv_obj_align(s_ct_gp, LV_ALIGN_LEFT_MID, 180, 0);
+    lv_obj_align(s_ct_gp, LV_ALIGN_LEFT_MID, 216, 0);
     s_ct_gp_sw = lv_switch_create(gc);
     lv_obj_set_size(s_ct_gp_sw, 72, 38);
     lv_obj_align(s_ct_gp_sw, LV_ALIGN_RIGHT_MID, -16, 0);
     lv_obj_set_style_bg_color(s_ct_gp_sw, lv_color_hex(C_TRACK), LV_PART_MAIN);
     lv_obj_set_style_bg_color(s_ct_gp_sw, lv_color_hex(C_ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    if (gamepad_enabled()) lv_obj_add_state(s_ct_gp_sw, LV_STATE_CHECKED);
     lv_obj_add_event_cb(s_ct_gp_sw, ct_gp_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_flag(s_ct, LV_OBJ_FLAG_HIDDEN);
 }
@@ -2141,10 +2240,11 @@ static void refresh_controls(const panel_model_t *m)
     gamepad_info_t g;
     gamepad_info(&g);
     char gb[64];
-    if (!gamepad_enabled()) snprintf(gb, sizeof(gb), "Off: the panel ignores it");
+    if (m->job_active) gj_disarm("a program started");
+    if (gamepad_local()) snprintf(gb, sizeof(gb), "Armed: LB + stick to jog, B to stop");
     else if (!g.paired) snprintf(gb, sizeof(gb), "None paired: Settings, Machine");
     else if (g.connected && g.battery >= 0) snprintf(gb, sizeof(gb), "Connected, battery %d%%", g.battery);
-    else snprintf(gb, sizeof(gb), g.connected ? "Connected" : "Paired, not connected");
+    else snprintf(gb, sizeof(gb), g.connected ? "Connected, not armed" : "Paired, not connected");
     set_text(s_ct_gp, gb);
     const char *jog_why = s_adapter->manual_refusal(true), *why = s_adapter->manual_refusal(false);
     ct_enable(s_ct_stop, m->link == PM_LINK_UP);
@@ -2838,6 +2938,17 @@ static void refresh_settings(const panel_model_t *m)
     }
 }
 
+// Every touch, to the log (GET /api/v1/log): where it landed and what it hit.
+static void touch_log_cb(lv_event_t *e)
+{
+    lv_indev_t *in = (lv_indev_t *)lv_event_get_user_data(e);
+    lv_point_t pt;
+    lv_indev_get_point(in, &pt);
+    lv_obj_t *o = lv_indev_get_active_obj();
+    ESP_LOGI("touch", "%s %d,%d on %s", lv_event_get_code(e) == LV_EVENT_PRESSED ? "down" : "up", (int)pt.x, (int)pt.y,
+             o == s_sb ? "status bar" : o ? "a control" : "nothing");
+}
+
 static void refresh(lv_timer_t *timer)
 {
     (void)timer;
@@ -2911,4 +3022,9 @@ void ui_start(lv_display_t *disp, const machine_adapter_t *adapter)
 
     refresh(NULL);
     lv_timer_create(refresh, 200, NULL);
+    lv_indev_t *in = lv_indev_get_next(NULL);
+    if (in) {
+        lv_indev_add_event_cb(in, touch_log_cb, LV_EVENT_PRESSED, in);
+        lv_indev_add_event_cb(in, touch_log_cb, LV_EVENT_RELEASED, in);
+    }
 }

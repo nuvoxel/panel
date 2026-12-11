@@ -42,7 +42,7 @@ static esp_timer_handle_t s_pair_timer;
 
 // The link to Spinnvill, read by gamepad_info() (owned by the link task).
 static volatile bool s_linked, s_armed;
-static volatile bool s_enabled = true;
+static volatile bool s_local;
 
 static int64_t now_us(void) { return esp_timer_get_time(); }
 
@@ -144,15 +144,15 @@ static bool live_locked(int64_t now)
     return s.connected && now - s.alive_us < (int64_t)GAMEPAD_LINK_ALIVE_MS * 1000;
 }
 
-void gamepad_set_enabled(bool on) { s_enabled = on; kick(); }
-bool gamepad_enabled(void) { return s_enabled; }
+void gamepad_set_local(bool on) { s_local = on; kick(); }
+bool gamepad_local(void) { return s_local; }
 
 void gamepad_pad(rgp_pad_t *p)
 {
     int64_t now = now_us();
     memset(p, 0, sizeof(*p));
     taskENTER_CRITICAL(&s_mux);
-    p->connected = s_enabled && live_locked(now);
+    p->connected = live_locked(now);
     memcpy(p->name, s.name, sizeof(p->name));
     p->battery = s.battery;
     p->rssi = p->connected ? s.rssi : RGP_RSSI_NONE;
@@ -319,6 +319,11 @@ static void link_task(void *arg)
 
         rgp_pad_t pad;
         gamepad_pad(&pad);
+        if (s_local) {   // the panel drives the machine with it: Spinnvill sees no pad
+            pad.connected = false;
+            memset(pad.axes, 0, sizeof(pad.axes));
+            pad.buttons = 0;
+        }
         int wifi = RGP_RSSI_NONE;
         if (panel_wifi_netif()) { int d; if (panel_wifi_rssi(&d)) wifi = d; }
         rgp_tick(&r, &pad, wifi, now_ms());

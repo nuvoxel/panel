@@ -389,6 +389,14 @@ mapping into the panel's states:
      **Alarm**, which greyed jog ("unlock first"); unlock (`$X`) returned it to Idle.
      Still to check: Stop during a running job, and how an app connected through the panel
      shows motion it did not send.
+   - **Gamepad jog** (Machine controls, the Gamepad jog switch): NuVoxel Machines' Step
+     mode for a physical Z1, on the panel's own jog and the same rules. Armed only with the
+     sticks centered and nothing pressed, never kept across a restart. Hold LB, then the
+     left stick or D-pad for one X/Y step, right stick up/down for one Z step; back to
+     center before the next, which waits for a status report of Idle sent after this one.
+     RB + D-pad left/right picks the step, L3 the speed. B or X sends Stop and disarms; so
+     does nothing else. Disarmed when the pad disconnects, the screen closes or a program
+     starts. While armed the pad is not forwarded to Spinnvill.
    - Bench testing without the screen: `CONFIG_FILLA_PANEL_HTTP_MACHINE_CONTROL` (off in
      releases) adds `GET/POST /api/v1/machine/control` running the same calls.
    - **Machine diagnostics** (Panel settings → Diagnostics → Machine diagnostics;
