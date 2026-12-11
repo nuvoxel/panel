@@ -192,7 +192,7 @@ the panel (its address), the link to the machine (USB / Wi-Fi) and the panel's E
 For a filament adapter the same screens say "Filament change", "Printing with", F*n*.
 
 Over every screen: the **status bar** (state, "Panel for *machine*" / "Wi-Fi *its address* ·
-this panel *address*", app and link icons; long-press opens **Panel settings**: identity,
+this panel *address*", "App *address*" while an app is connected, and the link; hold anywhere on the bar 0.6 s to open **Panel settings**: identity,
 version, partition, addresses, the panel's Wi-Fi with an on-screen keyboard, and "Pair with
 this machine" when a different machine is attached), and the **update overlay** (progress
 bar while an update is written; "Restarting…" under the splash's NuVoxel logo before a

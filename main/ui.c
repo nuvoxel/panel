@@ -1,4 +1,4 @@
-// FillaPanel — the screens. Landscape 800x480, read from 1-2 m across a shop.
+// NuVoxel Panel — the screens. Landscape 800x480, read from 1-2 m across a shop.
 //
 // Built on the Media Keypad's UI foundation (nuvoxel/MMKeypad firmware-idf/main/ui.c,
 // Apache-2.0): its Roboto + Lucide fonts rendered with lv_tiny_ttf (the keypad's
@@ -87,7 +87,6 @@ static const lv_font_t *I_BIG;       // Lucide 112   disconnected
 // Lucide glyphs (all in the keypad's embedded subset, tools/fonts/embed-lucide.sh).
 #define G_PLUG   "\xEE\x8D\xBF"   // plug        USB link
 #define G_WIFI   "\xEE\x86\xAE"   // wifi        TCP / Wi-Fi link
-#define G_SCREEN "\xEE\x86\x95"   // tv          a host app connected
 #define G_BELL   "\xEE\x88\xA4"   // bell-ring   alarm
 #define G_PAUSE  "\xEE\x84\xAE"   // pause       hold
 #define G_PLAY   "\xEE\x84\xBC"   // play        running
@@ -862,6 +861,25 @@ static void strip(lv_obj_t *parent, int x, int y, int w, int h, int n, const cha
 }
 
 static void open_settings(lv_event_t *e);
+static void open_controls(lv_event_t *e);
+static lv_obj_t *button(lv_obj_t *parent, int x, int y, int w, int h, const char *text, lv_event_cb_t cb);
+
+// Hold anywhere on the bar for 0.6 s to open the settings. Timed here rather than
+// with LVGL's long-press, which a finger drifting a few pixels cancels: at the bar's
+// far end, where the touch panel is least steady, it often did.
+#define SB_HOLD_US 600000
+static int64_t s_sb_down_us;
+
+static void sb_hold_cb(lv_event_t *e)
+{
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_PRESSED) { s_sb_down_us = esp_timer_get_time(); return; }
+    if (c != LV_EVENT_PRESSING) { s_sb_down_us = 0; return; }   // released or lost
+    if (s_sb_down_us && esp_timer_get_time() - s_sb_down_us >= SB_HOLD_US) {
+        s_sb_down_us = 0;
+        open_settings(e);
+    }
+}
 
 static void build_status_bar(void)
 {
@@ -869,7 +887,11 @@ static void build_status_bar(void)
     // Long-press anywhere on the bar opens the panel's settings: deliberate, and
     // nowhere near the Hold button.
     lv_obj_add_flag(s_sb, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(s_sb, open_settings, LV_EVENT_LONG_PRESSED, NULL);
+    lv_obj_remove_flag(s_sb, LV_OBJ_FLAG_SCROLL_CHAIN_HOR | LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+    lv_obj_add_event_cb(s_sb, sb_hold_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_sb, sb_hold_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s_sb, sb_hold_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s_sb, sb_hold_cb, LV_EVENT_PRESS_LOST, NULL);
     s_sb_dot = dot(s_sb, 16);
     lv_obj_set_style_border_width(s_sb_dot, 0, 0);
     lv_obj_align(s_sb_dot, LV_ALIGN_LEFT_MID, PAD, 0);
@@ -916,7 +938,7 @@ static void build_status_bar(void)
     lv_obj_add_flag(s_sb_gp_i, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_sb_gp, LV_OBJ_FLAG_HIDDEN);
 
-    s_sb_app_i  = lbl(s_sb_right, I_SMALL, C_SUBTLE, G_SCREEN);
+    s_sb_app_i  = lbl(s_sb_right, T_SMALL, C_SUBTLE, "App");   // an app is connected through the panel
     s_sb_app    = lbl(s_sb_right, T_SMALL, C_SUBTLE, "");
     lv_obj_set_style_margin_right(s_sb_app, 14, 0);
     s_sb_link_i = lbl(s_sb_right, I_SMALL, C_SUBTLE, G_PLUG);
@@ -972,9 +994,11 @@ static void build_idle(void)
     lv_obj_set_pos(s_id_art, lw - ART_ID_W - 16, 10);
     lv_obj_add_flag(s_id_art, LV_OBJ_FLAG_HIDDEN);
 
-    s_id_conn = lbl(p, T_BODY, C_SUBTLE, "");
-    lv_obj_set_width(s_id_conn, lw);
-    lv_obj_set_pos(s_id_conn, PAD, TOP + 320);
+    s_id_conn = lbl(p, T_SMALL, C_SUBTLE, "");
+    one_line(s_id_conn, lw);
+    lv_obj_set_pos(s_id_conn, PAD, TOP + 312);
+    if (s_adapter->stop)
+        button(p, PAD, H_SCR - PAD - 56, lw, 56, "Machine controls", open_controls);
 
     const int px = PAD + lw + 20, pw = W_SCR - PAD - px;
     lv_obj_t *pc = card(p, px, TOP + 4, pw, H_SCR - TOP - 4 - PAD);
@@ -1218,6 +1242,7 @@ static void update_status_bar(const panel_model_t *m, const char *state, uint32_
     else b[0] = 0;
     set_text(s_sb_app, b);
     set_vis(s_sb_app, m->client);
+    set_vis(s_sb_app_i, m->client);
     bool usb = !strncmp(m->link_desc, "USB", 3);
     set_text(s_sb_link_i, usb ? G_PLUG : G_WIFI);
     set_text(s_sb_link, m->link != PM_LINK_UP ? "No link" : usb ? "USB" : "Wi-Fi");
@@ -1282,6 +1307,9 @@ static void refresh_conn(const panel_model_t *m)
         snprintf(b, sizeof(b), "Waiting for the %s", name);
         set_text(s_cn_icon, G_INFO);
     }
+    lv_point_t hs;
+    lv_text_get_size(&hs, b, T_HEAD, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_obj_set_style_text_font(s_cn_head, hs.x > W_SCR - 2 * PAD ? T_TITLE : T_HEAD, 0);
     set_text(s_cn_head, b);
 
     if (m->link == PM_LINK_UP) {
@@ -1352,10 +1380,10 @@ static void refresh_idle(const panel_model_t *m)
 
     char a[40];
     panel_addr(m, a, sizeof(a));
-    if (m->fiq_code[0]) snprintf(b, sizeof(b), "%s\nNuVoxel pairing code %s", m->client ? "App connected" : "No app connected", m->fiq_code);
+    if (m->fiq_code[0]) snprintf(b, sizeof(b), "%s  \xC2\xB7  NuVoxel pairing code %s", m->client ? "App connected" : "No app connected", m->fiq_code);
     else if (m->client) b[0] = 0;   // the header's app icon and address already say so
-    else if (m->eth_up || m->wifi_up) snprintf(b, sizeof(b), "No app connected\nApps connect to %s", a);
-    else snprintf(b, sizeof(b), "No app connected\nNo network link");
+    else if (m->eth_up || m->wifi_up) snprintf(b, sizeof(b), "No app connected  \xC2\xB7  apps connect to %s", a);
+    else snprintf(b, sizeof(b), "No app connected  \xC2\xB7  no network link");
     set_text(s_id_conn, b);
     set_vis(s_id_conn, b[0] != 0);
 
@@ -1622,7 +1650,7 @@ static void refresh_overlay(const panel_model_t *m)
 }
 
 // ── Boot splash ─────────────────────────────────────────────────────────────
-// The NuVoxel logo, "FillaPanel" and the firmware version over everything at boot,
+// The NuVoxel logo, "NuVoxel Panel" and the firmware version over everything at boot,
 // after the Media Keypad's boot splash (MMKeypad firmware-idf/main/ui.c ui_splash():
 // the logo centered on a full-screen layer over the already-built UI, removed by an
 // LVGL timer). Here it sits on the panel's own ground rather than the keypad's white
@@ -1683,7 +1711,7 @@ static void build_splash(void)
     lv_obj_t *logo = lv_image_create(s_sp);
     lv_image_set_src(logo, &nuvoxel_logo);
     lv_obj_align(logo, LV_ALIGN_TOP_MID, 0, 138);
-    lv_obj_t *name = lbl(s_sp, T_HEAD, C_TEXT, "FillaPanel");
+    lv_obj_t *name = lbl(s_sp, T_HEAD, C_TEXT, "NuVoxel Panel");
     lv_obj_align(name, LV_ALIGN_TOP_MID, 0, 238);
     char b[64];
     snprintf(b, sizeof(b), "Firmware %s  \xC2\xB7  %s", esp_app_get_description()->version, s_adapter->display_name);
@@ -2022,6 +2050,19 @@ static void ct_mark(lv_obj_t **row, int sel)
 static void ct_step(lv_event_t *e)  { s_ct_step_i = (int)(intptr_t)lv_event_get_user_data(e); ct_mark(s_ct_step, s_ct_step_i); }
 static void ct_speed(lv_event_t *e) { s_ct_speed_i = (int)(intptr_t)lv_event_get_user_data(e); ct_mark(s_ct_speed, s_ct_speed_i); }
 
+static lv_obj_t *s_ct_gp, *s_ct_gp_sw;
+
+static void ct_gp_cb(lv_event_t *e)
+{
+    (void)e;
+    bool on = lv_obj_has_state(s_ct_gp_sw, LV_STATE_CHECKED);
+    gamepad_set_enabled(on);
+    prefs_t p;
+    prefs_get(&p);
+    p.gamepad_off = !on;
+    prefs_set(&p);
+}
+
 static void close_controls(lv_event_t *e) { (void)e; s_ct_reset_armed_us = 0; set_vis(s_ct, false); }
 
 static void open_controls(lv_event_t *e)
@@ -2069,6 +2110,22 @@ static void build_controls(void)
     s_ct_msg = lbl(s_ct, T_SMALL, C_MUTED, "");
     lv_obj_set_width(s_ct_msg, W_SCR - 2 * PAD - 230);
     lv_obj_set_pos(s_ct_msg, 245, 300);
+
+    // The gamepad, on or off: off, the panel forwards it as disconnected.
+    lv_obj_t *gc = box(s_ct, PAD, 362, W_SCR - 2 * PAD, 58);
+    surface(gc, 14, false);
+    lv_obj_t *gi = icon(gc, &fp_icon_gamepad_26, C_TEXT);
+    lv_obj_align(gi, LV_ALIGN_LEFT_MID, 16, 0);
+    lv_obj_align(lbl(gc, T_BODY, C_TEXT, "Gamepad"), LV_ALIGN_LEFT_MID, 56, 0);
+    s_ct_gp = lbl(gc, T_SMALL, C_SUBTLE, "");
+    lv_obj_align(s_ct_gp, LV_ALIGN_LEFT_MID, 180, 0);
+    s_ct_gp_sw = lv_switch_create(gc);
+    lv_obj_set_size(s_ct_gp_sw, 72, 38);
+    lv_obj_align(s_ct_gp_sw, LV_ALIGN_RIGHT_MID, -16, 0);
+    lv_obj_set_style_bg_color(s_ct_gp_sw, lv_color_hex(C_TRACK), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_ct_gp_sw, lv_color_hex(C_ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    if (gamepad_enabled()) lv_obj_add_state(s_ct_gp_sw, LV_STATE_CHECKED);
+    lv_obj_add_event_cb(s_ct_gp_sw, ct_gp_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_flag(s_ct, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -2081,6 +2138,14 @@ static void ct_enable(lv_obj_t *b, bool on)
 static void refresh_controls(const panel_model_t *m)
 {
     if (!s_ct || lv_obj_has_flag(s_ct, LV_OBJ_FLAG_HIDDEN)) return;
+    gamepad_info_t g;
+    gamepad_info(&g);
+    char gb[64];
+    if (!gamepad_enabled()) snprintf(gb, sizeof(gb), "Off: the panel ignores it");
+    else if (!g.paired) snprintf(gb, sizeof(gb), "None paired: Settings, Machine");
+    else if (g.connected && g.battery >= 0) snprintf(gb, sizeof(gb), "Connected, battery %d%%", g.battery);
+    else snprintf(gb, sizeof(gb), g.connected ? "Connected" : "Paired, not connected");
+    set_text(s_ct_gp, gb);
     const char *jog_why = s_adapter->manual_refusal(true), *why = s_adapter->manual_refusal(false);
     ct_enable(s_ct_stop, m->link == PM_LINK_UP);
     for (int i = 0; i < 6; i++) ct_enable(s_ct_jog[i], !jog_why);
@@ -2526,8 +2591,7 @@ static void build_diag(lv_obj_t *pg)
     s_g_reconn = button(pg, 0, 180, w, 52, "Reconnect to machine", reconnect_cb);
     s_g_restart = button(pg, w + 12, 180, w, 52, "Restart panel", restart_cb);
     s_g_msg = text_block(pg, 0, 246, PG_W);
-    if (s_adapter->stop) button(pg, 0, 300, w, 52, "Machine controls", open_controls);
-    if (s_adapter->diag) button(pg, w + 12, 300, w, 52, "Machine diagnostics", open_diagnostics);
+    if (s_adapter->diag) button(pg, 0, 300, w, 52, "Machine diagnostics", open_diagnostics);
 }
 
 static void refresh_diag(const panel_model_t *m)

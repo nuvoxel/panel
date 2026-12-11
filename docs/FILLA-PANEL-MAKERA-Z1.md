@@ -366,7 +366,7 @@ mapping into the panel's states:
    Nothing is sent to the Z1; over USB it sees only its host disappear, which on an idle Z1
    did not reset or move it (§11 bench results). The panel's Wi-Fi settings are the panel's;
    nothing ever changes the Z1's network configuration.
-8. **Machine controls on the screen** (Panel settings → Machine controls;
+8. **Machine controls on the screen** (the Machine controls button on the Ready screen;
    `CONFIG_FILLA_PANEL_Z1_MANUAL_CONTROLS`). The rules are Chris (didlawowo)'s, from his
    Pi panel relay for OpenSpindle (`tools/pi-panel/policy.py`, MIT), ported to
    `adapters/makera_z1/z1_policy.c` with his test cases in `test/host/test_policy.c`.

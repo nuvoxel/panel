@@ -179,8 +179,8 @@ static void server_task(void *arg)
         setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
         struct timeval tv = { .tv_sec = 10 };
         setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        if (s_closing) { refuse(s, "FillaPanel: the panel is restarting\n"); continue; }
-        if (!link_is_up()) { refuse(s, "FillaPanel: the Z1 is not connected to the panel\n"); continue; }
+        if (s_closing) { refuse(s, "NuVoxel Panel: the panel is restarting\n"); continue; }
+        if (!link_is_up()) { refuse(s, "NuVoxel Panel: the Z1 is not connected to the panel\n"); continue; }
         // Accept is serialized in this task, so a second app waits in the backlog
         // only until the first leaves. TODO: refuse immediately with a reason
         // instead (needs a second accept task); bitcue/Z1 behave the same way.

@@ -93,6 +93,7 @@ void app_main(void)
     halo_init();
     prefs_t pr;
     prefs_get(&pr);
+    gamepad_set_enabled(!pr.gamepad_off);
     halo_set_brightness(pr.halo);
     halo_show(HALO_CHASE, (halo_rgb_t){0, 60, 255}, (halo_rgb_t){0});
 
@@ -123,5 +124,5 @@ void app_main(void)
 #endif
     console_start();
 
-    ESP_LOGI(TAG, "FillaPanel up: %s adapter", g_machine_adapter.display_name);
+    ESP_LOGI(TAG, "NuVoxel Panel up: %s adapter", g_machine_adapter.display_name);
 }

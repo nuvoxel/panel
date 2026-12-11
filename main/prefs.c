@@ -37,6 +37,7 @@ void prefs_init(void)
         if (nvs_get_u8(h, "idle_lvl", &v) == ESP_OK && v < PREFS_IDLE_N) s_p.idle_level = v;
         if (nvs_get_u8(h, "flipped", &v) == ESP_OK) s_p.flipped = v != 0;
         if (nvs_get_u8(h, "halo", &v) == ESP_OK && v <= 100) s_p.halo = v;
+        if (nvs_get_u8(h, "gp_off", &v) == ESP_OK) s_p.gamepad_off = v != 0;
         nvs_close(h);
     }
     ESP_LOGI(TAG, "screen %u%%, dim after %u min to %u%%, %s; halo %u%%", s_p.brightness,
@@ -63,6 +64,7 @@ void prefs_set(const prefs_t *p)
     nvs_set_u8(h, "idle_lvl", p->idle_level);
     nvs_set_u8(h, "flipped", p->flipped);
     nvs_set_u8(h, "halo", p->halo);
+    nvs_set_u8(h, "gp_off", p->gamepad_off);
     nvs_commit(h);
     nvs_close(h);
 }
