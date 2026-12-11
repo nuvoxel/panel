@@ -545,7 +545,7 @@ under `panel`, `bridge`, `fillaiq`, `network.httpPort`, `wifi.passwordSet`/`avai
 | `POST /wifi` | `{"ssid": "Shop", "password": "…"}` | 200 | idle gate; `ssid` ≤ 32, `""` forgets; `password` 8–63, or `""` = open network, or keep the stored password when the SSID is the stored one. Extension: `{"clear": true}` forgets |
 | `POST /reboot` | none (any body is ignored) | **202** | idle gate; the app's socket is closed first, screen shows "Restarting…"; the machine is never touched |
 | `POST /ota` | image, `application/octet-stream`, `Content-Length` required | 200 `{message, restart: "now"\|"deferred", waitingFor}` | §13 |
-| `GET /update` | — | 200 `{running, image, source, checked, checkedSecondsAgo, latest: {version, tag, official, newer, size, minDriverProto} \| null, error, errorCode, installing, restartPending}` | §13 |
+| `GET /update` | — | 200 `{running, image, source, checked, checkedSecondsAgo, latest: {version, tag, official, signer, label, newer, size, minDriverProto} \| null, error, errorCode, installing, restartPending}` | §13 |
 | `POST /update/check` | — | 202 `{message}` | §13 |
 | `POST /update/install` | `{allowUnofficial?}` | 202 `{message}`; 409 `confirm`/`unofficial`, 409 `busy` | §13 |
 | `GET /crash` | — | 200 the stored core dump (ELF, `application/octet-stream`); 404 `no_crash` | §13 |
@@ -662,9 +662,11 @@ then every `CONFIG_FILLA_PANEL_UPDATE_CHECK_H` (24) hours, and picks the build w
 `image` is `CONFIG_FILLA_PANEL_IMAGE_ID` (`nuvoxel-panel-ws43`). No NuVoxel server is
 involved. The manifest format and release steps are in nv_update's `docs/`.
 
-* **Official builds:** a release whose `manifest.json.sig` verifies against NuVoxel's
-  release key (`main/release_key.h`, ECDSA P-256) is *official*. Anything else (a fork, an
-  owner's own build) installs only with an explicit confirmation. Nothing is locked: USB
+* **Labels:** every release is labelled **NuVoxel** (its `manifest.json.sig` verifies
+  against NuVoxel's release key, `main/release_key.h`, ECDSA P-256), **Community, signed
+  by owner/repo**, or **Unsigned** (nv-update's docs/COMMUNITY.md). The log, the console
+  and `GET /update` (`signer`, `label`) say which. Anything but NuVoxel (a fork, an
+  owner's own build) installs only with an explicit confirmation; a label never blocks. Nothing is locked: USB
   flashing always works.
 * **Checks:** the download must match the manifest's sha256 and size, on top of the
   header checks and the idle gate every 64 KiB.

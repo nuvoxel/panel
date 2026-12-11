@@ -464,7 +464,10 @@ static cJSON *update_json(void)
         cJSON *r = cJSON_AddObjectToObject(o, "latest");
         cJSON_AddStringToObject(r, "version", u.rel.version);
         cJSON_AddStringToObject(r, "tag", u.rel.tag);
-        cJSON_AddBoolToObject(r, "official", u.rel.signed_official);
+        cJSON_AddBoolToObject(r, "official", u.rel.signed_official);   // kept: signer == "nuvoxel"
+        static const char *const signer[] = {"none", "maker", "nuvoxel"};
+        cJSON_AddStringToObject(r, "signer", signer[u.rel.signer <= NV_SIGNER_NUVOXEL ? u.rel.signer : 0]);
+        cJSON_AddStringToObject(r, "label", u.rel.label);
         cJSON_AddBoolToObject(r, "newer", u.rel.newer);
         cJSON_AddNumberToObject(r, "size", u.rel.size);
         cJSON_AddNumberToObject(r, "minDriverProto", u.rel.min_driver_proto);
