@@ -10,6 +10,7 @@
 #include "panel_id.h"
 #include "netcfg.h"
 #include "gamepad.h"
+#include "lp.h"
 #include "panel_wifi.h"
 #include "ota.h"
 #include "update.h"
@@ -690,6 +691,39 @@ static esp_err_t h_gp_pair(httpd_req_t *req)
     return send_ok(req, "200 OK", msg, NULL);
 }
 
+// The Bluetooth label printer (lp.h): GET its state; POST /printer/pair searches
+// 10 s for one; POST /printer/test prints a test label; DELETE forgets it.
+static esp_err_t h_lp_get(httpd_req_t *req)
+{
+    if (!authorized(req)) return ESP_OK;
+    lp_info_t p;
+    lp_info(&p);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "bluetooth", p.supported);
+    cJSON_AddBoolToObject(o, "paired", p.paired);
+    cJSON_AddBoolToObject(o, "searching", p.searching);
+    cJSON_AddBoolToObject(o, "connected", p.connected);
+    cJSON_AddBoolToObject(o, "printing", p.printing);
+    cJSON_AddStringToObject(o, "name", p.name);
+    cJSON_AddStringToObject(o, "address", p.addr);
+    if (p.battery >= 0) cJSON_AddNumberToObject(o, "battery", p.battery);
+    cJSON_AddBoolToObject(o, "paperLoaded", p.paper);
+    cJSON_AddBoolToObject(o, "coverClosed", p.cover);
+    return send_ok(req, "200 OK", p.detail, o);
+}
+
+static esp_err_t lp_reply(httpd_req_t *req, bool (*fn)(char *, size_t))
+{
+    if (!authorized(req)) return ESP_OK;
+    discard_body(req);
+    char msg[160];
+    if (!fn(msg, sizeof(msg))) return send_err(req, "409 Conflict", "conflict", "printer_refused", msg);
+    return send_ok(req, "200 OK", msg, NULL);
+}
+static esp_err_t h_lp_pair(httpd_req_t *req)   { return lp_reply(req, lp_pair); }
+static esp_err_t h_lp_test(httpd_req_t *req)   { return lp_reply(req, lp_test); }
+static esp_err_t h_lp_forget(httpd_req_t *req) { return lp_reply(req, lp_forget); }
+
 static esp_err_t h_gp_forget(httpd_req_t *req)
 {
     if (!authorized(req)) return ESP_OK;
@@ -923,7 +957,7 @@ void webapi_start(const machine_adapter_t *adapter)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.server_port = CONFIG_FILLA_PANEL_HTTP_PORT;
     cfg.ctrl_port = 32769;
-    cfg.max_uri_handlers = 32;
+    cfg.max_uri_handlers = 40;
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
     cfg.max_open_sockets = 4;
@@ -947,6 +981,10 @@ void webapi_start(const machine_adapter_t *adapter)
         { .uri = "/api/v1/wifi",              .method = HTTP_GET,     .handler = h_wifi_get },
         { .uri = "/api/v1/wifi",              .method = HTTP_POST,    .handler = h_wifi_post },
         { .uri = "/api/v1/gamepad/pair",      .method = HTTP_POST,    .handler = h_gp_pair },
+        { .uri = "/api/v1/printer",           .method = HTTP_GET,     .handler = h_lp_get },
+        { .uri = "/api/v1/printer",           .method = HTTP_DELETE,  .handler = h_lp_forget },
+        { .uri = "/api/v1/printer/pair",      .method = HTTP_POST,    .handler = h_lp_pair },
+        { .uri = "/api/v1/printer/test",      .method = HTTP_POST,    .handler = h_lp_test },
         { .uri = "/api/v1/gamepad",           .method = HTTP_DELETE,  .handler = h_gp_forget },
         { .uri = "/api/v1/gamepad/spinnvill", .method = HTTP_PUT,     .handler = h_gp_target_put },
         { .uri = "/api/v1/gamepad/spinnvill", .method = HTTP_DELETE,  .handler = h_gp_target_delete },
