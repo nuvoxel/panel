@@ -126,25 +126,26 @@ menu "FillaPanel"
 
     menu "Filla IQ reporting"
         config FILLA_PANEL_FIQ_ENABLE
-            bool "Report machine status to Filla IQ over MQTT"
-            default n
+            bool "Pair with nuvoxel.com and report machine status over MQTT"
+            default y
             help
-                Publishes on the same topics FillaScan uses:
-                fiq/d/<hardwareId>/{status,telemetry,machine/<machineId>}.
+                Registers like NuVoxel Scan (POST /api/v1/devices/pair), shows a
+                pairing code until the panel is claimed on nuvoxel.com, then
+                publishes fiq/d/<hardwareId>/{status,telemetry,machine/<machineId>}.
                 The panel works fully without it.
 
         config FILLA_PANEL_FIQ_BROKER_URL
             string "Broker URL"
             depends on FILLA_PANEL_FIQ_ENABLE
-            default "mqtts://mqtt.fillaiq.com:8883"
+            default "wss://mqtt.nuvoxel.com/mqtt"
 
         config FILLA_PANEL_FIQ_API_URL
             string "API base URL (registration)"
             depends on FILLA_PANEL_FIQ_ENABLE
-            default "https://www.fillaiq.com"
+            default "https://nuvoxel.com"
 
         config FILLA_PANEL_FIQ_DEVICE_TOKEN
-            string "Device token override (empty = register like FillaScan)"
+            string "Device token override (empty = register like NuVoxel Scan)"
             depends on FILLA_PANEL_FIQ_ENABLE
             default ""
             help
@@ -153,7 +154,7 @@ menu "FillaPanel"
                 to force a token on the bench.
 
         config FILLA_PANEL_FIQ_MACHINE_ID
-            string "Filla IQ machine id (machines.id) this panel reports for"
+            string "Machine id this panel reports for (empty = set from nuvoxel.com)"
             depends on FILLA_PANEL_FIQ_ENABLE
             default ""
 

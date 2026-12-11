@@ -1352,7 +1352,7 @@ static void refresh_idle(const panel_model_t *m)
 
     char a[40];
     panel_addr(m, a, sizeof(a));
-    if (m->fiq_code[0]) snprintf(b, sizeof(b), "%s\nFilla IQ pairing code %s", m->client ? "App connected" : "No app connected", m->fiq_code);
+    if (m->fiq_code[0]) snprintf(b, sizeof(b), "%s\nNuVoxel pairing code %s", m->client ? "App connected" : "No app connected", m->fiq_code);
     else if (m->client) b[0] = 0;   // the header's app icon and address already say so
     else if (m->eth_up || m->wifi_up) snprintf(b, sizeof(b), "No app connected\nApps connect to %s", a);
     else snprintf(b, sizeof(b), "No app connected\nNo network link");
