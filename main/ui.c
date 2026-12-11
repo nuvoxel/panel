@@ -1,4 +1,4 @@
-// FillaPanel — the screens. Landscape 800x480, read from 1-2 m across a shop.
+// NuVoxel Panel — the screens. Landscape 800x480, read from 1-2 m across a shop.
 //
 // Built on the Media Keypad's UI foundation (nuvoxel/MMKeypad firmware-idf/main/ui.c,
 // Apache-2.0): its Roboto + Lucide fonts rendered with lv_tiny_ttf (the keypad's
@@ -37,6 +37,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include "esp_log.h"
 #include "sdkconfig.h"
 
 #if !LV_USE_TINY_TTF
@@ -87,7 +88,6 @@ static const lv_font_t *I_BIG;       // Lucide 112   disconnected
 // Lucide glyphs (all in the keypad's embedded subset, tools/fonts/embed-lucide.sh).
 #define G_PLUG   "\xEE\x8D\xBF"   // plug        USB link
 #define G_WIFI   "\xEE\x86\xAE"   // wifi        TCP / Wi-Fi link
-#define G_SCREEN "\xEE\x86\x95"   // tv          a host app connected
 #define G_BELL   "\xEE\x88\xA4"   // bell-ring   alarm
 #define G_PAUSE  "\xEE\x84\xAE"   // pause       hold
 #define G_PLAY   "\xEE\x84\xBC"   // play        running
@@ -862,6 +862,25 @@ static void strip(lv_obj_t *parent, int x, int y, int w, int h, int n, const cha
 }
 
 static void open_settings(lv_event_t *e);
+static void open_controls(lv_event_t *e);
+static lv_obj_t *button(lv_obj_t *parent, int x, int y, int w, int h, const char *text, lv_event_cb_t cb);
+
+// Hold anywhere on the bar for 0.6 s to open the settings. Timed here rather than
+// with LVGL's long-press, which a finger drifting a few pixels cancels: at the bar's
+// far end, where the touch panel is least steady, it often did.
+#define SB_HOLD_US 600000
+static int64_t s_sb_down_us;
+
+static void sb_hold_cb(lv_event_t *e)
+{
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_PRESSED) { s_sb_down_us = esp_timer_get_time(); return; }
+    if (c != LV_EVENT_PRESSING) { s_sb_down_us = 0; return; }   // released or lost
+    if (s_sb_down_us && esp_timer_get_time() - s_sb_down_us >= SB_HOLD_US) {
+        s_sb_down_us = 0;
+        open_settings(e);
+    }
+}
 
 static void build_status_bar(void)
 {
@@ -869,7 +888,11 @@ static void build_status_bar(void)
     // Long-press anywhere on the bar opens the panel's settings: deliberate, and
     // nowhere near the Hold button.
     lv_obj_add_flag(s_sb, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(s_sb, open_settings, LV_EVENT_LONG_PRESSED, NULL);
+    lv_obj_remove_flag(s_sb, LV_OBJ_FLAG_SCROLL_CHAIN_HOR | LV_OBJ_FLAG_SCROLL_CHAIN_VER);
+    lv_obj_add_event_cb(s_sb, sb_hold_cb, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_sb, sb_hold_cb, LV_EVENT_PRESSING, NULL);
+    lv_obj_add_event_cb(s_sb, sb_hold_cb, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(s_sb, sb_hold_cb, LV_EVENT_PRESS_LOST, NULL);
     s_sb_dot = dot(s_sb, 16);
     lv_obj_set_style_border_width(s_sb_dot, 0, 0);
     lv_obj_align(s_sb_dot, LV_ALIGN_LEFT_MID, PAD, 0);
@@ -916,7 +939,7 @@ static void build_status_bar(void)
     lv_obj_add_flag(s_sb_gp_i, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(s_sb_gp, LV_OBJ_FLAG_HIDDEN);
 
-    s_sb_app_i  = lbl(s_sb_right, I_SMALL, C_SUBTLE, G_SCREEN);
+    s_sb_app_i  = lbl(s_sb_right, T_SMALL, C_SUBTLE, "App");   // an app is connected through the panel
     s_sb_app    = lbl(s_sb_right, T_SMALL, C_SUBTLE, "");
     lv_obj_set_style_margin_right(s_sb_app, 14, 0);
     s_sb_link_i = lbl(s_sb_right, I_SMALL, C_SUBTLE, G_PLUG);
@@ -972,9 +995,11 @@ static void build_idle(void)
     lv_obj_set_pos(s_id_art, lw - ART_ID_W - 16, 10);
     lv_obj_add_flag(s_id_art, LV_OBJ_FLAG_HIDDEN);
 
-    s_id_conn = lbl(p, T_BODY, C_SUBTLE, "");
-    lv_obj_set_width(s_id_conn, lw);
-    lv_obj_set_pos(s_id_conn, PAD, TOP + 320);
+    s_id_conn = lbl(p, T_SMALL, C_SUBTLE, "");
+    one_line(s_id_conn, lw);
+    lv_obj_set_pos(s_id_conn, PAD, TOP + 312);
+    if (s_adapter->stop)
+        button(p, PAD, H_SCR - PAD - 56, lw, 56, "Machine controls", open_controls);
 
     const int px = PAD + lw + 20, pw = W_SCR - PAD - px;
     lv_obj_t *pc = card(p, px, TOP + 4, pw, H_SCR - TOP - 4 - PAD);
@@ -1218,6 +1243,7 @@ static void update_status_bar(const panel_model_t *m, const char *state, uint32_
     else b[0] = 0;
     set_text(s_sb_app, b);
     set_vis(s_sb_app, m->client);
+    set_vis(s_sb_app_i, m->client);
     bool usb = !strncmp(m->link_desc, "USB", 3);
     set_text(s_sb_link_i, usb ? G_PLUG : G_WIFI);
     set_text(s_sb_link, m->link != PM_LINK_UP ? "No link" : usb ? "USB" : "Wi-Fi");
@@ -1234,7 +1260,7 @@ static void update_status_bar(const panel_model_t *m, const char *state, uint32_
     bool gp = m->gp != PM_GP_NONE;
     set_vis(s_sb_gp_i, gp);
     set_vis(s_sb_gp, gp);
-    set_vis(s_sb_armed, m->gp == PM_GP_CONNECTED && m->gp_linked && m->gp_armed);
+    set_vis(s_sb_armed, gamepad_local() || (m->gp == PM_GP_CONNECTED && m->gp_linked && m->gp_armed));
     uint32_t gpc = sub;
     if (m->gp == PM_GP_PAIRING) {
         snprintf(b, sizeof(b), "Pairing\xE2\x80\xA6 %d s", m->gp_pair_left_s);
@@ -1282,6 +1308,9 @@ static void refresh_conn(const panel_model_t *m)
         snprintf(b, sizeof(b), "Waiting for the %s", name);
         set_text(s_cn_icon, G_INFO);
     }
+    lv_point_t hs;
+    lv_text_get_size(&hs, b, T_HEAD, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_obj_set_style_text_font(s_cn_head, hs.x > W_SCR - 2 * PAD ? T_TITLE : T_HEAD, 0);
     set_text(s_cn_head, b);
 
     if (m->link == PM_LINK_UP) {
@@ -1352,10 +1381,10 @@ static void refresh_idle(const panel_model_t *m)
 
     char a[40];
     panel_addr(m, a, sizeof(a));
-    if (m->fiq_code[0]) snprintf(b, sizeof(b), "%s\nNuVoxel pairing code %s", m->client ? "App connected" : "No app connected", m->fiq_code);
+    if (m->fiq_code[0]) snprintf(b, sizeof(b), "%s  \xC2\xB7  NuVoxel pairing code %s", m->client ? "App connected" : "No app connected", m->fiq_code);
     else if (m->client) b[0] = 0;   // the header's app icon and address already say so
-    else if (m->eth_up || m->wifi_up) snprintf(b, sizeof(b), "No app connected\nApps connect to %s", a);
-    else snprintf(b, sizeof(b), "No app connected\nNo network link");
+    else if (m->eth_up || m->wifi_up) snprintf(b, sizeof(b), "No app connected  \xC2\xB7  apps connect to %s", a);
+    else snprintf(b, sizeof(b), "No app connected  \xC2\xB7  no network link");
     set_text(s_id_conn, b);
     set_vis(s_id_conn, b[0] != 0);
 
@@ -1622,7 +1651,7 @@ static void refresh_overlay(const panel_model_t *m)
 }
 
 // ── Boot splash ─────────────────────────────────────────────────────────────
-// The NuVoxel logo, "FillaPanel" and the firmware version over everything at boot,
+// The NuVoxel logo, "NuVoxel Panel" and the firmware version over everything at boot,
 // after the Media Keypad's boot splash (MMKeypad firmware-idf/main/ui.c ui_splash():
 // the logo centered on a full-screen layer over the already-built UI, removed by an
 // LVGL timer). Here it sits on the panel's own ground rather than the keypad's white
@@ -1683,7 +1712,7 @@ static void build_splash(void)
     lv_obj_t *logo = lv_image_create(s_sp);
     lv_image_set_src(logo, &nuvoxel_logo);
     lv_obj_align(logo, LV_ALIGN_TOP_MID, 0, 138);
-    lv_obj_t *name = lbl(s_sp, T_HEAD, C_TEXT, "FillaPanel");
+    lv_obj_t *name = lbl(s_sp, T_HEAD, C_TEXT, "NuVoxel Panel");
     lv_obj_align(name, LV_ALIGN_TOP_MID, 0, 238);
     char b[64];
     snprintf(b, sizeof(b), "Firmware %s  \xC2\xB7  %s", esp_app_get_description()->version, s_adapter->display_name);
@@ -2022,7 +2051,119 @@ static void ct_mark(lv_obj_t **row, int sel)
 static void ct_step(lv_event_t *e)  { s_ct_step_i = (int)(intptr_t)lv_event_get_user_data(e); ct_mark(s_ct_step, s_ct_step_i); }
 static void ct_speed(lv_event_t *e) { s_ct_speed_i = (int)(intptr_t)lv_event_get_user_data(e); ct_mark(s_ct_speed, s_ct_speed_i); }
 
-static void close_controls(lv_event_t *e) { (void)e; s_ct_reset_armed_us = 0; set_vis(s_ct, false); }
+static lv_obj_t *s_ct_gp, *s_ct_gp_sw;
+static lv_timer_t *s_gj_timer;
+
+// ── The gamepad, jogging the machine from the panel ─────────────────────────
+// NuVoxel Machines' Step mode for a physical Z1 (its docs/gamepad-prototype.md),
+// on the panel's own jog: finite single-axis $J steps under z1_policy's rules.
+//   Arm (the switch) with the sticks centered and nothing pressed. Never kept.
+//   Hold LB, then the left stick or D-pad: one X/Y step; right stick up/down: one Z
+//   step. Return to center before the next; the next waits for the machine to report
+//   Idle after this one.
+//   RB + D-pad left/right: step size. L3: speed. B or X: Stop, and disarm.
+//   Disarmed by: the pad disconnecting, the screen closing, a program starting.
+// Meanwhile Spinnvill is sent no pad (gamepad_set_local).
+enum { GB_A, GB_B, GB_X, GB_Y, GB_LB, GB_RB, GB_LT, GB_RT, GB_BACK, GB_START, GB_L3, GB_R3,
+       GB_UP, GB_DOWN, GB_LEFT, GB_RIGHT };
+#define GJ_ON   0.6f    // stick past this: a step
+#define GJ_REST 0.25f   // every stick inside this: centered again
+static uint32_t s_gj_prev;          // buttons last tick
+static bool     s_gj_wait_center;   // a step was sent: back to center first
+static int64_t  s_gj_sent_us;       // when the last step was sent
+
+static bool gj_centered(const rgp_pad_t *p)
+{
+    for (int i = 0; i < 4; i++) if (fabsf(p->axes[i]) > GJ_REST) return false;
+    return !(p->buttons & ((1u << GB_UP) | (1u << GB_DOWN) | (1u << GB_LEFT) | (1u << GB_RIGHT)));
+}
+
+static void gj_disarm(const char *why)
+{
+    if (!gamepad_local()) return;
+    gamepad_set_local(false);
+    if (s_gj_timer) { lv_timer_delete(s_gj_timer); s_gj_timer = NULL; }
+    if (s_ct_gp_sw) lv_obj_remove_state(s_ct_gp_sw, LV_STATE_CHECKED);
+    if (why) ct_result("Gamepad disarmed", why);
+}
+
+static void gj_tick(lv_timer_t *t)
+{
+    (void)t;
+    rgp_pad_t p;
+    gamepad_pad(&p);
+    if (!p.connected) { gj_disarm("the gamepad disconnected"); return; }
+    uint32_t b = p.buttons, pressed = b & ~s_gj_prev;
+    s_gj_prev = b;
+    if (pressed & ((1u << GB_B) | (1u << GB_X))) {
+        ct_result("Stop", s_adapter->stop());
+        gj_disarm(NULL);
+        return;
+    }
+    if (pressed & (1u << GB_L3)) { s_ct_speed_i = (s_ct_speed_i + 1) % 3; ct_mark(s_ct_speed, s_ct_speed_i); }
+    bool lb = b & (1u << GB_LB), rb = b & (1u << GB_RB);
+    if (rb && !lb) {
+        if ((pressed & (1u << GB_LEFT)) && s_ct_step_i > 0) s_ct_step_i--;
+        if ((pressed & (1u << GB_RIGHT)) && s_ct_step_i < 2) s_ct_step_i++;
+        ct_mark(s_ct_step, s_ct_step_i);
+        s_gj_wait_center = true;
+        return;
+    }
+    if (s_gj_wait_center) { if (gj_centered(&p)) s_gj_wait_center = false; return; }
+    if (!lb) return;
+
+    // One axis, by the D-pad or the stick pushed furthest (y is down on a gamepad).
+    char axis = 0; int dir = 0;
+    float lx = p.axes[0], ly = p.axes[1], ry = p.axes[3];
+    if (b & (1u << GB_UP))         { axis = 'Y'; dir = 1; }
+    else if (b & (1u << GB_DOWN))  { axis = 'Y'; dir = -1; }
+    else if (b & (1u << GB_LEFT))  { axis = 'X'; dir = -1; }
+    else if (b & (1u << GB_RIGHT)) { axis = 'X'; dir = 1; }
+    else if (fabsf(ry) > GJ_ON && fabsf(ry) >= fabsf(lx) && fabsf(ry) >= fabsf(ly)) { axis = 'Z'; dir = ry < 0 ? 1 : -1; }
+    else if (fabsf(lx) > GJ_ON && fabsf(lx) >= fabsf(ly)) { axis = 'X'; dir = lx > 0 ? 1 : -1; }
+    else if (fabsf(ly) > GJ_ON) { axis = 'Y'; dir = ly < 0 ? 1 : -1; }
+    if (!axis) return;
+
+    // The last step done: the machine reported Idle after it was sent.
+    panel_model_t m;
+    panel_model_snapshot(&m);
+    int64_t now = esp_timer_get_time();
+    if (s_gj_sent_us) {
+        int64_t status_at = now - (int64_t)m.status_age_ms * 1000;
+        if (!m.have_status || m.state != PM_IDLE || status_at < s_gj_sent_us + 250000) return;
+    }
+    char what[32];
+    float mm = dir * k_steps[s_ct_step_i];
+    snprintf(what, sizeof(what), "Gamepad: jog %c%s%g mm", axis, dir > 0 ? "+" : "-", (double)k_steps[s_ct_step_i]);
+    const char *why = s_adapter->jog(axis, mm, k_speeds[s_ct_speed_i]);
+    ct_result(what, why);
+    s_gj_wait_center = true;
+    if (!why) s_gj_sent_us = now;
+}
+
+static void ct_gp_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!lv_obj_has_state(s_ct_gp_sw, LV_STATE_CHECKED)) { gj_disarm(NULL); ct_result("Gamepad disarmed", NULL); return; }
+    rgp_pad_t p;
+    gamepad_pad(&p);
+    const char *why = !p.connected ? "no gamepad connected"
+                    : (!gj_centered(&p) || p.buttons) ? "center the sticks and let go of every button"
+                    : s_adapter->manual_refusal(true);
+    if (why) {
+        lv_obj_remove_state(s_ct_gp_sw, LV_STATE_CHECKED);
+        ct_result("Gamepad not armed", why);
+        return;
+    }
+    s_gj_prev = p.buttons;
+    s_gj_wait_center = false;
+    s_gj_sent_us = 0;
+    gamepad_set_local(true);
+    s_gj_timer = lv_timer_create(gj_tick, 40, NULL);
+    ct_result("Gamepad armed: hold LB to jog", NULL);
+}
+
+static void close_controls(lv_event_t *e) { (void)e; s_ct_reset_armed_us = 0; gj_disarm(NULL); set_vis(s_ct, false); }
 
 static void open_controls(lv_event_t *e)
 {
@@ -2069,6 +2210,21 @@ static void build_controls(void)
     s_ct_msg = lbl(s_ct, T_SMALL, C_MUTED, "");
     lv_obj_set_width(s_ct_msg, W_SCR - 2 * PAD - 230);
     lv_obj_set_pos(s_ct_msg, 245, 300);
+
+    // The gamepad, on or off: off, the panel forwards it as disconnected.
+    lv_obj_t *gc = box(s_ct, PAD, 362, W_SCR - 2 * PAD, 58);
+    surface(gc, 14, false);
+    lv_obj_t *gi = icon(gc, &fp_icon_gamepad_26, C_TEXT);
+    lv_obj_align(gi, LV_ALIGN_LEFT_MID, 16, 0);
+    lv_obj_align(lbl(gc, T_BODY, C_TEXT, "Gamepad jog"), LV_ALIGN_LEFT_MID, 56, 0);
+    s_ct_gp = lbl(gc, T_SMALL, C_SUBTLE, "");
+    lv_obj_align(s_ct_gp, LV_ALIGN_LEFT_MID, 216, 0);
+    s_ct_gp_sw = lv_switch_create(gc);
+    lv_obj_set_size(s_ct_gp_sw, 72, 38);
+    lv_obj_align(s_ct_gp_sw, LV_ALIGN_RIGHT_MID, -16, 0);
+    lv_obj_set_style_bg_color(s_ct_gp_sw, lv_color_hex(C_TRACK), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_ct_gp_sw, lv_color_hex(C_ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_add_event_cb(s_ct_gp_sw, ct_gp_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_flag(s_ct, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -2081,6 +2237,15 @@ static void ct_enable(lv_obj_t *b, bool on)
 static void refresh_controls(const panel_model_t *m)
 {
     if (!s_ct || lv_obj_has_flag(s_ct, LV_OBJ_FLAG_HIDDEN)) return;
+    gamepad_info_t g;
+    gamepad_info(&g);
+    char gb[64];
+    if (m->job_active) gj_disarm("a program started");
+    if (gamepad_local()) snprintf(gb, sizeof(gb), "Armed: LB + stick to jog, B to stop");
+    else if (!g.paired) snprintf(gb, sizeof(gb), "None paired: Settings, Machine");
+    else if (g.connected && g.battery >= 0) snprintf(gb, sizeof(gb), "Connected, battery %d%%", g.battery);
+    else snprintf(gb, sizeof(gb), g.connected ? "Connected, not armed" : "Paired, not connected");
+    set_text(s_ct_gp, gb);
     const char *jog_why = s_adapter->manual_refusal(true), *why = s_adapter->manual_refusal(false);
     ct_enable(s_ct_stop, m->link == PM_LINK_UP);
     for (int i = 0; i < 6; i++) ct_enable(s_ct_jog[i], !jog_why);
@@ -2526,8 +2691,7 @@ static void build_diag(lv_obj_t *pg)
     s_g_reconn = button(pg, 0, 180, w, 52, "Reconnect to machine", reconnect_cb);
     s_g_restart = button(pg, w + 12, 180, w, 52, "Restart panel", restart_cb);
     s_g_msg = text_block(pg, 0, 246, PG_W);
-    if (s_adapter->stop) button(pg, 0, 300, w, 52, "Machine controls", open_controls);
-    if (s_adapter->diag) button(pg, w + 12, 300, w, 52, "Machine diagnostics", open_diagnostics);
+    if (s_adapter->diag) button(pg, 0, 300, w, 52, "Machine diagnostics", open_diagnostics);
 }
 
 static void refresh_diag(const panel_model_t *m)
@@ -2774,6 +2938,17 @@ static void refresh_settings(const panel_model_t *m)
     }
 }
 
+// Every touch, to the log (GET /api/v1/log): where it landed and what it hit.
+static void touch_log_cb(lv_event_t *e)
+{
+    lv_indev_t *in = (lv_indev_t *)lv_event_get_user_data(e);
+    lv_point_t pt;
+    lv_indev_get_point(in, &pt);
+    lv_obj_t *o = lv_indev_get_active_obj();
+    ESP_LOGI("touch", "%s %d,%d on %s", lv_event_get_code(e) == LV_EVENT_PRESSED ? "down" : "up", (int)pt.x, (int)pt.y,
+             o == s_sb ? "status bar" : o ? "a control" : "nothing");
+}
+
 static void refresh(lv_timer_t *timer)
 {
     (void)timer;
@@ -2847,4 +3022,9 @@ void ui_start(lv_display_t *disp, const machine_adapter_t *adapter)
 
     refresh(NULL);
     lv_timer_create(refresh, 200, NULL);
+    lv_indev_t *in = lv_indev_get_next(NULL);
+    if (in) {
+        lv_indev_add_event_cb(in, touch_log_cb, LV_EVENT_PRESSED, in);
+        lv_indev_add_event_cb(in, touch_log_cb, LV_EVENT_RELEASED, in);
+    }
 }
