@@ -10,13 +10,15 @@ if(CONFIG_FILLA_PANEL_ADAPTER_MAKERA_Z1)
 endif()
 
 idf_component_register(
-    SRCS "main.c" "bsp_ws43.c" "eth.c" "halo.c" "ui.c" "gateway.c" "zebra_hs.c" "lp.c" "ui_demo.c" "nuvoxel_logo.c" "fp_icons.c"
+    SRCS "main.c" "bsp_ws43.c" "eth.c" "halo.c" "ui.c" "gateway.c" "zebra_hs.c" "lp.c" "gw_bambu.c" "bambu_status.c" "ui_demo.c" "nuvoxel_logo.c" "fp_icons.c"
          "fonts/mmk_roboto.c" "fonts/mmk_lucide.c"
          "panel_model.c" "gcode_scan.c" "fiq_report.c"
          "panel_id.c" "netcfg.c" "prefs.c" "ota.c" "update.c" "webapi.c" "panel_wifi.c" "mdns_lite.c" "console.c" "logbuf.c" "screenshot.c" "crash.c"
          "gamepad.c" "gp_ble.c" "gp_hid.c" "rgp.c"
          ${ADAPTER_SRCS}
     INCLUDE_DIRS "." ${ADAPTER_DIRS}
+    # Bambu Lab's CAs (from ha-bambulab; BBL CA matches what the H2D presents)
+    EMBED_TXTFILES "certs/bambu_ca.pem"
     REQUIRES nvs_flash esp_netif esp_event lwip esp_timer esp_eth
              esp_driver_gpio esp_driver_i2c esp_driver_ledc esp_lcd esp_psram
              usb mqtt json mbedtls nv_update esp_app_format app_update esp_http_server esp_http_client
