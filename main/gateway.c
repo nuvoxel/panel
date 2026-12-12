@@ -2,6 +2,7 @@
 #include "gateway.h"
 #include "fiq_report.h"
 #include "zebra_hs.h"
+#include "gw_bambu.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,6 +35,8 @@ typedef struct {
     char    proto[12];
     char    ip[16];
     int     port;
+    char    serial[32], access[24];   // bambu
+    gw_bambu_t *bambu;
     // what the device said
     int     fails;                 // consecutive failed polls: offline after 2
     bool    have;
@@ -73,25 +76,39 @@ void gateway_config(const char *id, const cJSON *cfg)
     gw_machine_t *m = find(id);
     bool remove = !cJSON_IsString(proto) || !cJSON_IsString(ip) || !ip->valuestring[0];
     if (remove) {
-        if (m) { ESP_LOGI(TAG, "no longer reporting for %s (%s)", m->id, m->proto); memset(m, 0, sizeof(*m)); }
+        if (m) { ESP_LOGI(TAG, "no longer reporting for %s (%s)", m->id, m->proto); gw_bambu_stop(m->bambu); memset(m, 0, sizeof(*m)); }
         xSemaphoreGive(s_mx);
         return;
     }
-    if (strcmp(proto->valuestring, "zebra")) {
+    bool bambu = !strcmp(proto->valuestring, "bambu");
+    if (strcmp(proto->valuestring, "zebra") && !bambu) {
         ESP_LOGW(TAG, "%s: protocol %s is not supported yet", id, proto->valuestring);
+        xSemaphoreGive(s_mx);
+        return;
+    }
+    const cJSON *serial = cJSON_GetObjectItem(cfg, "serialNumber"), *access = cJSON_GetObjectItem(cfg, "accessCode");
+    if (bambu && (!cJSON_IsString(serial) || !cJSON_IsString(access) || !serial->valuestring[0] || !access->valuestring[0])) {
+        ESP_LOGW(TAG, "%s: a Bambu printer needs its serial number and access code", id);
         xSemaphoreGive(s_mx);
         return;
     }
     if (!m) for (int i = 0; i < GW_MAX && !m; i++) if (!s_m[i].used) m = &s_m[i];
     if (!m) { ESP_LOGW(TAG, "%s: already reporting for %d machines", id, GW_MAX); xSemaphoreGive(s_mx); return; }
-    bool same = m->used && !strcmp(m->ip, ip->valuestring) && !strcmp(m->proto, proto->valuestring);
+    bool same = m->used && !strcmp(m->ip, ip->valuestring) && !strcmp(m->proto, proto->valuestring) &&
+                (!bambu || (!strcmp(m->serial, serial->valuestring) && !strcmp(m->access, access->valuestring)));
     if (!same) {
+        gw_bambu_stop(m->bambu);
         memset(m, 0, sizeof(*m));
         m->used = true;
         strlcpy(m->id, id, sizeof(m->id));
         strlcpy(m->proto, proto->valuestring, sizeof(m->proto));
         strlcpy(m->ip, ip->valuestring, sizeof(m->ip));
         ESP_LOGI(TAG, "reporting for %s: %s at %s", m->id, m->proto, m->ip);
+        if (bambu) {
+            snprintf(m->serial, sizeof(m->serial), "%s", serial->valuestring);
+            snprintf(m->access, sizeof(m->access), "%s", access->valuestring);
+            m->bambu = gw_bambu_start(m->id, m->ip, m->serial, m->access);
+        }
     }
     m->port = cJSON_IsNumber(port) && port->valueint > 0 && port->valueint < 65536 ? port->valueint : 9100;
     xSemaphoreGive(s_mx);
@@ -314,6 +331,7 @@ static void task(void *arg)
         int64_t now = esp_timer_get_time();
         for (int i = 0; i < GW_MAX; i++) {
             xSemaphoreTake(s_mx, portMAX_DELAY);
+            if (s_m[i].used && s_m[i].bambu) { gw_bambu_tick(s_m[i].bambu); xSemaphoreGive(s_mx); continue; }
             bool due = s_m[i].used && now - s_m[i].poll_us >= ZB_POLL_US;
             gw_machine_t m = s_m[i];
             xSemaphoreGive(s_mx);
@@ -335,5 +353,6 @@ void gateway_start(void)
 {
     s_mx = xSemaphoreCreateMutex();
     s_jobs = xQueueCreate(8, sizeof(gw_job_t));
-    xTaskCreate(task, "gateway", 6144, NULL, 3, NULL);
+    // Stack in PSRAM: this task never writes flash (which needs an internal stack).
+    xTaskCreateWithCaps(task, "gateway", 6144, NULL, 3, NULL, MALLOC_CAP_SPIRAM);
 }
