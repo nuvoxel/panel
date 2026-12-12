@@ -3,6 +3,7 @@
 #include "fiq_report.h"
 #include "zebra_hs.h"
 #include "gw_bambu.h"
+#include "ruida_proto.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +46,8 @@ typedef struct {
     int64_t info_us, poll_us, sent_us;
     char    last_json[512];
     bool    printing;              // a label of ours is going to it now
+    uint64_t rd_work;              // ruida: the work-time counter at the last poll
+    bool    rd_have_work;
 } gw_machine_t;
 
 typedef struct { char id[40]; char job[40]; } gw_job_t;
@@ -81,7 +84,8 @@ void gateway_config(const char *id, const cJSON *cfg)
         return;
     }
     bool bambu = !strcmp(proto->valuestring, "bambu");
-    if (strcmp(proto->valuestring, "zebra") && !bambu) {
+    bool ruida = !strcmp(proto->valuestring, "ruida");
+    if (strcmp(proto->valuestring, "zebra") && !bambu && !ruida) {
         ESP_LOGW(TAG, "%s: protocol %s is not supported yet", id, proto->valuestring);
         xSemaphoreGive(s_mx);
         return;
@@ -110,7 +114,8 @@ void gateway_config(const char *id, const cJSON *cfg)
             m->bambu = gw_bambu_start(m->id, m->ip, m->serial, m->access);
         }
     }
-    m->port = cJSON_IsNumber(port) && port->valueint > 0 && port->valueint < 65536 ? port->valueint : 9100;
+    m->port = cJSON_IsNumber(port) && port->valueint > 0 && port->valueint < 65536 && !ruida ? port->valueint
+            : ruida ? 50200 : 9100;
     xSemaphoreGive(s_mx);
 }
 
@@ -222,6 +227,80 @@ static void report(gw_machine_t *m, const char *json)
         strlcpy(m->last_json, json, sizeof(m->last_json));
         m->sent_us = now;
     }
+}
+
+// ── Ruida laser controller ─────────────────────────────────────────────────
+// Memory reads only, over a TCP connection opened for each poll and closed at
+// once: the controller serves one TCP client at a time, and LightBurn sends jobs
+// over UDP, so a short read now and then leaves it alone.
+
+#define RD_STATUS   0x0400   // 0 while idle (bits while running still to be learned)
+#define RD_WORKTIME 0x0402   // a counter that grows while a job runs
+#define RD_JOBS     0x0403   // jobs finished
+#define RD_DOCS     0x0405   // jobs stored on the controller
+#define RD_POS_X    0x0421   // um
+#define RD_POS_Y    0x0431
+#define RD_POS_Z    0x0441
+#define RD_CARD     0x057E
+#define RD_FIRMWARE 0x057F
+
+static bool rd_read(int s, uint16_t addr, uint64_t *v, char *str, size_t cap)
+{
+    uint8_t req[4];
+    ruida_read_req(addr, req);
+    if (!send_all(s, req, sizeof(req))) return false;
+    uint8_t buf[64]; size_t n = 0;
+    int64_t end = esp_timer_get_time() + 800000;
+    while (n < sizeof(buf) && esp_timer_get_time() < end) {
+        int k = recv(s, buf + n, sizeof(buf) - n, 0);
+        if (k <= 0) { if (errno == EAGAIN || errno == EWOULDBLOCK) continue; return false; }
+        for (int i = 0; i < k; i++) buf[n + i] = ruida_unswizzle(buf[n + i]);
+        n += (size_t)k;
+        if (str ? ruida_find_str(buf, n, addr, str, cap) : ruida_find_value(buf, n, addr, v)) return true;
+    }
+    return false;
+}
+
+static void rd_poll(gw_machine_t *m)
+{
+    int64_t now = esp_timer_get_time();
+    m->poll_us = now;
+    int s = zb_connect(m->ip, m->port);
+    uint64_t st = 0, work = 0, jobs = 0, docs = 0, x = 0, y = 0, z = 0;
+    bool ok = false;
+    if (s >= 0) {
+        struct timeval tv = { .tv_usec = 200000 };
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        if (!m->have || now - m->info_us >= ZB_INFO_US) {
+            uint64_t card = 0;
+            if (rd_read(s, RD_FIRMWARE, NULL, m->firmware, sizeof(m->firmware))) m->info_us = now;
+            if (rd_read(s, RD_CARD, &card, NULL, 0)) snprintf(m->model, sizeof(m->model), "Ruida card %08llx", (unsigned long long)card);
+        }
+        ok = rd_read(s, RD_STATUS, &st, NULL, 0) && rd_read(s, RD_WORKTIME, &work, NULL, 0) &&
+             rd_read(s, RD_JOBS, &jobs, NULL, 0) && rd_read(s, RD_DOCS, &docs, NULL, 0) &&
+             rd_read(s, RD_POS_X, &x, NULL, 0) && rd_read(s, RD_POS_Y, &y, NULL, 0) && rd_read(s, RD_POS_Z, &z, NULL, 0);
+        close(s);
+    }
+    if (!ok) {
+        if (++m->fails < 2) return;
+        report(m, "{\"state\":\"offline\",\"message\":\"The panel cannot reach the controller\"}");
+        return;
+    }
+    m->fails = 0;
+    m->have = true;
+    // Running: the status word is not 0, or the work-time counter moved since last time.
+    bool working = m->rd_have_work && work != m->rd_work;
+    m->rd_work = work; m->rd_have_work = true;
+    const char *state = (st || working) ? "run" : "idle";
+    char js[400];
+    snprintf(js, sizeof(js),
+             "{\"state\":\"%s\",\"message\":\"%s\",\"model\":\"%s\",\"firmware\":\"%s\","
+             "\"position\":{\"x\":%.3f,\"y\":%.3f,\"z\":%.3f},"
+             "\"statusWord\":%llu,\"workCounter\":%llu,\"jobsCompleted\":%llu,\"storedJobs\":%llu}",
+             state, (st || working) ? "Running a job" : "Idle", m->model, m->firmware,
+             ruida_signed(x) / 1000.0, ruida_signed(y) / 1000.0, ruida_signed(z) / 1000.0,
+             (unsigned long long)st, (unsigned long long)work, (unsigned long long)jobs, (unsigned long long)docs);
+    report(m, js);
 }
 
 static void zb_poll(gw_machine_t *m)
@@ -336,7 +415,7 @@ static void task(void *arg)
             gw_machine_t m = s_m[i];
             xSemaphoreGive(s_mx);
             if (!due) continue;
-            zb_poll(&m);
+            if (!strcmp(m.proto, "ruida")) rd_poll(&m); else zb_poll(&m);
             // Keep what the poll learned unless the config changed meanwhile.
             xSemaphoreTake(s_mx, portMAX_DELAY);
             if (s_m[i].used && !strcmp(s_m[i].id, m.id) && !strcmp(s_m[i].ip, m.ip)) {

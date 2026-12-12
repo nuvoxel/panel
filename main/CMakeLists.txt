@@ -10,7 +10,7 @@ if(CONFIG_FILLA_PANEL_ADAPTER_MAKERA_Z1)
 endif()
 
 idf_component_register(
-    SRCS "main.c" "bsp_ws43.c" "eth.c" "halo.c" "ui.c" "gateway.c" "zebra_hs.c" "lp.c" "gw_bambu.c" "bambu_status.c" "ui_demo.c" "nuvoxel_logo.c" "fp_icons.c"
+    SRCS "main.c" "bsp_ws43.c" "eth.c" "halo.c" "ui.c" "gateway.c" "zebra_hs.c" "lp.c" "gw_bambu.c" "bambu_status.c" "ruida_proto.c" "ui_demo.c" "nuvoxel_logo.c" "fp_icons.c"
          "fonts/mmk_roboto.c" "fonts/mmk_lucide.c"
          "panel_model.c" "gcode_scan.c" "fiq_report.c"
          "panel_id.c" "netcfg.c" "prefs.c" "ota.c" "update.c" "webapi.c" "panel_wifi.c" "mdns_lite.c" "console.c" "logbuf.c" "screenshot.c" "crash.c"
