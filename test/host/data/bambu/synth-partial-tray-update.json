@@ -1,0 +1,172 @@
+{
+ "description": "A delta listing one unit with one tray and only its remain. ha-bambulab merges such updates by unit and tray id; the panel replaces its whole AMS state with them, so the relay loses every spool and puts what is left in unit index 0. Whether printers send this shape is not confirmed. Synthesized.",
+ "source": "nuvoxel/nuvoxel apps/fillaiq/web/src/lib/fixtures/bambu/ams/synth-partial-tray-update.json at 5ba3eb98 (messages only). Synthesized.",
+ "messages": [
+  {
+   "print": {
+    "command": "push_status",
+    "gcode_state": "IDLE",
+    "nozzle_temper": 26,
+    "bed_temper": 24,
+    "ams": {
+     "ams": [
+      {
+       "id": "0",
+       "info": "2103",
+       "humidity": "5",
+       "humidity_raw": "18",
+       "temp": "26.4",
+       "dry_time": 0,
+       "tray": [
+        {
+         "id": "0",
+         "tray_type": "PLA",
+         "tray_color": "000000FF",
+         "cols": [
+          "000000FF"
+         ],
+         "remain": 50,
+         "tag_uid": "0A1B2C3D00000100",
+         "tray_uuid": "1A2B3C4D5E6F40718293A4B5C6D7E8F9",
+         "tray_sub_brands": "PLA Basic",
+         "tray_info_idx": "GFA00",
+         "tray_id_name": "A00-K0",
+         "tray_weight": "1000",
+         "tray_diameter": "1.75",
+         "drying_temp": "55",
+         "drying_time": "8",
+         "nozzle_temp_min": "190",
+         "nozzle_temp_max": "230",
+         "bed_temp": "35",
+         "bed_temp_type": "1",
+         "state": 11,
+         "total_len": 330000
+        },
+        {
+         "id": "1",
+         "tray_type": "PETG",
+         "tray_color": "F98C36FF",
+         "cols": [
+          "F98C36FF"
+         ],
+         "remain": -1,
+         "tag_uid": "0000000000000000",
+         "tray_uuid": "00000000000000000000000000000000",
+         "tray_sub_brands": "",
+         "tray_info_idx": "GFG99",
+         "tray_id_name": "",
+         "tray_weight": "0",
+         "tray_diameter": "1.75",
+         "drying_temp": "0",
+         "drying_time": "0",
+         "nozzle_temp_min": "0",
+         "nozzle_temp_max": "0",
+         "bed_temp": "35",
+         "bed_temp_type": "1",
+         "state": 11,
+         "total_len": 330000
+        },
+        {
+         "id": "2",
+         "tray_type": "",
+         "tray_color": "00000000",
+         "remain": 0,
+         "tag_uid": "0000000000000000",
+         "tray_uuid": "00000000000000000000000000000000"
+        },
+        {
+         "id": "3",
+         "tray_type": "",
+         "tray_color": "00000000",
+         "remain": 0,
+         "tag_uid": "0000000000000000",
+         "tray_uuid": "00000000000000000000000000000000"
+        }
+       ]
+      },
+      {
+       "id": "1",
+       "info": "2103",
+       "humidity": "5",
+       "humidity_raw": "18",
+       "temp": "26.4",
+       "dry_time": 0,
+       "tray": [
+        {
+         "id": "0",
+         "tray_type": "PLA",
+         "tray_color": "0086D6FF",
+         "cols": [
+          "0086D6FF"
+         ],
+         "remain": 100,
+         "tag_uid": "1B2C3D4E00000100",
+         "tray_uuid": "9F8E7D6C5B4A43219807F6E5D4C3B2A1",
+         "tray_sub_brands": "PLA Basic",
+         "tray_info_idx": "GFA00",
+         "tray_id_name": "A00-B8",
+         "tray_weight": "1000",
+         "tray_diameter": "1.75",
+         "drying_temp": "55",
+         "drying_time": "8",
+         "nozzle_temp_min": "190",
+         "nozzle_temp_max": "230",
+         "bed_temp": "35",
+         "bed_temp_type": "1",
+         "state": 11,
+         "total_len": 330000
+        },
+        {
+         "id": "1",
+         "tray_type": "",
+         "tray_color": "00000000",
+         "remain": 0,
+         "tag_uid": "0000000000000000",
+         "tray_uuid": "00000000000000000000000000000000"
+        },
+        {
+         "id": "2",
+         "tray_type": "",
+         "tray_color": "00000000",
+         "remain": 0,
+         "tag_uid": "0000000000000000",
+         "tray_uuid": "00000000000000000000000000000000"
+        },
+        {
+         "id": "3",
+         "tray_type": "",
+         "tray_color": "00000000",
+         "remain": 0,
+         "tag_uid": "0000000000000000",
+         "tray_uuid": "00000000000000000000000000000000"
+        }
+       ]
+      }
+     ],
+     "ams_exist_bits": "3",
+     "tray_exist_bits": "f",
+     "tray_now": "255",
+     "version": 11
+    }
+   }
+  },
+  {
+   "print": {
+    "ams": {
+     "ams": [
+      {
+       "id": "1",
+       "humidity": "3",
+       "tray": [
+        {
+         "id": "0",
+         "remain": 99
+        }
+       ]
+      }
+     ]
+    }
+   }
+  }
+ ]
+}

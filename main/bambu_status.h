@@ -11,6 +11,8 @@
 
 #define BS_UNITS 8    // AMS units the panel follows (an H2D takes 4 AMS + HTs)
 #define BS_TRAYS (BS_UNITS * 4)   // slot = unit index * 4 + tray
+#define BS_EXT    2   // external spools: vt_tray, or an H2D's vir_slot[] (left and right)
+#define BS_EXT_ID0 254   // the printer's id for the first; the second is 255
 
 // One tray, with what the AMS read off a Bambu spool's RFID tag when it has one
 // (uuid empty for third-party spools). The struct lives inside gw_bambu's PSRAM
@@ -23,7 +25,7 @@ typedef struct {
     float temp_min, temp_max;
     char  uuid[33];          // tray_uuid: the spool's identity, "" when none
     char  tag_uid[17];       // tag_uid: the RFID chip
-    char  filament_id[8];    // tray_info_idx, e.g. GFA00 (the tag's material id)
+    char  filament_id[16];   // tray_info_idx: GFA00, GFSNL08, or a user preset's P8d19ba6
     char  variant_id[12];    // tray_id_name, e.g. A00-K0 (the tag's variant: material + color)
     char  sub_brand[32];     // tray_sub_brands, e.g. "PLA Basic"
     int   weight_g;          // tray_weight: the spool's net weight when full, 0 unknown
@@ -57,9 +59,13 @@ typedef struct {
     int   ams_count, tray_count;
     bs_unit_t units[BS_UNITS];
     bs_tray_t trays[BS_TRAYS];
+    bs_tray_t ext[BS_EXT];   // the external spools, slots 254 and 255 in the relay
 } bambu_status_t;
 
 // Merge one report (the whole message, {"print":{...}}). False when it has no "print".
+// AMS units are matched by id and trays by tray id, so a report with only some
+// units, trays or fields changes only those; a unit list as long as
+// ams_exist_bits says is the whole list, and drops units no longer in it.
 bool bambu_status_merge(bambu_status_t *s, const char *json, size_t len);
 // The relay JSON (free() it), or NULL. Written into one PSRAM buffer, not a cJSON
 // tree: a tree of a full AMS is hundreds of small internal-RAM allocations.
