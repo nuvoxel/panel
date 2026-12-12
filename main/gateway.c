@@ -44,10 +44,13 @@ typedef struct {
     char    model[24], firmware[24], name[40];
     int     dpi, width_dots;
     int64_t info_us, poll_us, sent_us;
-    char    last_json[512];
+    char    last_json[704];
     bool    printing;              // a label of ours is going to it now
     uint64_t rd_work;              // ruida: the work-time counter at the last poll
     bool    rd_have_work;
+    uint64_t rd_bed_x, rd_bed_y, rd_laser_s, rd_last_job_ms;   // slow reads
+    bool    rd_busy;               // a job was running at the last poll
+    int64_t rd_job_start_us;
 } gw_machine_t;
 
 typedef struct { char id[40]; char job[40]; } gw_job_t;
@@ -234,8 +237,19 @@ static void report(gw_machine_t *m, const char *json)
 // once: the controller serves one TCP client at a time, and LightBurn sends jobs
 // over UDP, so a short read now and then leaves it alone.
 
-#define RD_STATUS   0x0400   // 0 while idle (bits while running still to be learned)
-#define RD_WORKTIME 0x0402   // a counter that grows while a job runs
+// Addresses and bits as laser-cutterd (github.com/romkey/laser-cutterd) and
+// meerk40t read them; all but 0620/0621 checked against the RDC8445S.
+#define RD_STATUS   0x0400   // bits below
+#define RD_ST_JOB     0x00000001u
+#define RD_ST_PAUSED  0x00000002u   // meerk40t calls it "part end"
+#define RD_ST_MOVING  0x01000000u
+#define RD_WORKTIME 0x0402   // total processing time, s
+#define RD_LAST_JOB 0x0408   // the last job's time, ms
+#define RD_LASER_S  0x0411   // total laser-on time, s
+#define RD_JOB_LEN  0x0620   // job length / done: progress (unverified; junk while idle)
+#define RD_JOB_DONE 0x0621
+#define RD_BED_X    0x0026   // travel, um
+#define RD_BED_Y    0x0036
 #define RD_JOBS     0x0403   // jobs finished
 #define RD_DOCS     0x0405   // jobs stored on the controller
 #define RD_POS_X    0x0421   // um
@@ -266,8 +280,8 @@ static void rd_poll(gw_machine_t *m)
     int64_t now = esp_timer_get_time();
     m->poll_us = now;
     int s = zb_connect(m->ip, m->port);
-    uint64_t st = 0, work = 0, jobs = 0, docs = 0, x = 0, y = 0, z = 0;
-    bool ok = false;
+    uint64_t st = 0, work = 0, jobs = 0, docs = 0, x = 0, y = 0, z = 0, len = 0, done = 0;
+    bool ok = false, have_prog = false;
     if (s >= 0) {
         struct timeval tv = { .tv_usec = 200000 };
         setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -275,10 +289,19 @@ static void rd_poll(gw_machine_t *m)
             uint64_t card = 0;
             if (rd_read(s, RD_FIRMWARE, NULL, m->firmware, sizeof(m->firmware))) m->info_us = now;
             if (rd_read(s, RD_CARD, &card, NULL, 0)) snprintf(m->model, sizeof(m->model), "Ruida card %08llx", (unsigned long long)card);
+            rd_read(s, RD_BED_X, &m->rd_bed_x, NULL, 0);
+            rd_read(s, RD_BED_Y, &m->rd_bed_y, NULL, 0);
+            rd_read(s, RD_LASER_S, &m->rd_laser_s, NULL, 0);
+            rd_read(s, RD_LAST_JOB, &m->rd_last_job_ms, NULL, 0);
         }
         ok = rd_read(s, RD_STATUS, &st, NULL, 0) && rd_read(s, RD_WORKTIME, &work, NULL, 0) &&
              rd_read(s, RD_JOBS, &jobs, NULL, 0) && rd_read(s, RD_DOCS, &docs, NULL, 0) &&
              rd_read(s, RD_POS_X, &x, NULL, 0) && rd_read(s, RD_POS_Y, &y, NULL, 0) && rd_read(s, RD_POS_Z, &z, NULL, 0);
+        if (ok && (st & RD_ST_JOB)) {
+            have_prog = rd_read(s, RD_JOB_LEN, &len, NULL, 0) && rd_read(s, RD_JOB_DONE, &done, NULL, 0);
+        }
+        // A job just ended: its time, from the controller.
+        if (ok && m->rd_busy && !(st & RD_ST_JOB)) rd_read(s, RD_LAST_JOB, &m->rd_last_job_ms, NULL, 0);
         close(s);
     }
     if (!ok) {
@@ -288,18 +311,32 @@ static void rd_poll(gw_machine_t *m)
     }
     m->fails = 0;
     m->have = true;
-    // Running: the status word is not 0, or the work-time counter moved since last time.
-    bool working = m->rd_have_work && work != m->rd_work;
+    // State from the status bits; the processing-time counter moving is the
+    // fallback, should a firmware not set the job bit.
+    bool counted = m->rd_have_work && work != m->rd_work;
     m->rd_work = work; m->rd_have_work = true;
-    const char *state = (st || working) ? "run" : "idle";
-    char js[400];
+    bool job = (st & RD_ST_JOB) || counted, paused = job && (st & RD_ST_PAUSED);
+    if (job && !m->rd_busy) m->rd_job_start_us = now;
+    m->rd_busy = job;
+    const char *state = !job ? "idle" : paused ? "pause" : "run";
+    const char *msg = !job ? ((st & RD_ST_MOVING) ? "Moving" : "Idle") : paused ? "Paused" : "Running a job";
+    char prog[48] = "";
+    if (job && have_prog && len > 0 && len < (1ull << 31) && done <= len)
+        snprintf(prog, sizeof(prog), "\"job\":{\"progress\":%.1f},", 100.0 * (double)done / (double)len);
+    char js[640];
     snprintf(js, sizeof(js),
-             "{\"state\":\"%s\",\"message\":\"%s\",\"model\":\"%s\",\"firmware\":\"%s\","
-             "\"position\":{\"x\":%.3f,\"y\":%.3f,\"z\":%.3f},"
-             "\"statusWord\":%llu,\"workCounter\":%llu,\"jobsCompleted\":%llu,\"storedJobs\":%llu}",
-             state, (st || working) ? "Running a job" : "Idle", m->model, m->firmware,
+             "{\"state\":\"%s\",\"message\":\"%s\",%s\"model\":\"%s\",\"firmware\":\"%s\","
+             "\"position\":{\"x\":%.3f,\"y\":%.3f,\"z\":%.3f},\"moving\":%s,"
+             "\"bed\":{\"x\":%.0f,\"y\":%.0f},\"jobElapsedS\":%lld,\"lastJobS\":%.1f,"
+             "\"processingHours\":%.1f,\"laserHours\":%.1f,\"statusWord\":%llu,"
+             "\"jobsCompleted\":%llu,\"storedJobs\":%llu}",
+             state, msg, prog, m->model, m->firmware,
              ruida_signed(x) / 1000.0, ruida_signed(y) / 1000.0, ruida_signed(z) / 1000.0,
-             (unsigned long long)st, (unsigned long long)work, (unsigned long long)jobs, (unsigned long long)docs);
+             (st & RD_ST_MOVING) ? "true" : "false",
+             m->rd_bed_x / 1000.0, m->rd_bed_y / 1000.0,
+             job ? (long long)((now - m->rd_job_start_us) / 1000000) : 0LL,
+             m->rd_last_job_ms / 1000.0, work / 3600.0, m->rd_laser_s / 3600.0,
+             (unsigned long long)st, (unsigned long long)jobs, (unsigned long long)docs);
     report(m, js);
 }
 
@@ -406,8 +443,17 @@ static void task(void *arg)
     for (;;) {
         gw_job_t j;
         if (xQueueReceive(s_jobs, &j, pdMS_TO_TICKS(500)) == pdTRUE) do_print(&j);
-        if (!fiq_report_registered()) continue;
         int64_t now = esp_timer_get_time();
+        static int64_t heap_log_us;
+        if (now - heap_log_us >= 300000000LL) {
+            heap_log_us = now;
+            ESP_LOGI(TAG, "heap: internal %u free, %u largest, %u lowest; dma %u",
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+        }
+        if (!fiq_report_registered()) continue;
         for (int i = 0; i < GW_MAX; i++) {
             xSemaphoreTake(s_mx, portMAX_DELAY);
             if (s_m[i].used && s_m[i].bambu) { gw_bambu_tick(s_m[i].bambu); xSemaphoreGive(s_mx); continue; }
