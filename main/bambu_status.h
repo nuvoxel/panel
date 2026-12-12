@@ -9,15 +9,39 @@
 #include <stddef.h>
 #include "cJSON.h"
 
-#define BS_TRAYS 20   // 4 AMS units x 4, plus room for external spools
+#define BS_UNITS 8    // AMS units the panel follows (an H2D takes 4 AMS + HTs)
+#define BS_TRAYS (BS_UNITS * 4)   // slot = unit index * 4 + tray
 
+// One tray, with what the AMS read off a Bambu spool's RFID tag when it has one
+// (uuid empty for third-party spools). The struct lives inside gw_bambu's PSRAM
+// allocation, so its size costs no internal RAM.
 typedef struct {
     bool  present;
     char  type[16];
     unsigned long color;     // RRGGBBAA
     int   remain, humidity;  // %, -1 unknown
     float temp_min, temp_max;
+    char  uuid[33];          // tray_uuid: the spool's identity, "" when none
+    char  tag_uid[17];       // tag_uid: the RFID chip
+    char  filament_id[8];    // tray_info_idx, e.g. GFA00 (the tag's material id)
+    char  variant_id[12];    // tray_id_name, e.g. A00-K0 (the tag's variant: material + color)
+    char  sub_brand[32];     // tray_sub_brands, e.g. "PLA Basic"
+    int   weight_g;          // tray_weight: the spool's net weight when full, 0 unknown
+    float diameter_mm;       // tray_diameter
+    int   bed_temp, dry_temp, dry_hours;  // 0 unknown
+    int   ncols;             // cols: a multi-color spool's colors
+    unsigned long cols[4];
 } bs_tray_t;
+
+typedef struct {
+    bool  present;
+    int   id;                // the printer's unit id; an AMS HT is 128 and up
+    int   trays;             // how many trays it reported
+    int   humidity_level;    // 1-5 (5 dry), -1 unknown
+    int   humidity_pct;      // humidity_raw, -1 unknown
+    float temp;              // -1000 unknown
+    char  info[12];          // the unit's info word, as sent
+} bs_unit_t;
 
 typedef struct {
     bool  valid;
@@ -31,10 +55,12 @@ typedef struct {
     int   wifi_dbm;
     long  print_error;
     int   ams_count, tray_count;
+    bs_unit_t units[BS_UNITS];
     bs_tray_t trays[BS_TRAYS];
 } bambu_status_t;
 
 // Merge one report (the whole message, {"print":{...}}). False when it has no "print".
 bool bambu_status_merge(bambu_status_t *s, const char *json, size_t len);
-// The relay JSON (cJSON_free it), or NULL.
+// The relay JSON (free() it), or NULL. Written into one PSRAM buffer, not a cJSON
+// tree: a tree of a full AMS is hundreds of small internal-RAM allocations.
 char *bambu_status_json(const bambu_status_t *s);
