@@ -1,5 +1,7 @@
 // NuVoxel Panel — the gateway (see gateway.h).
 #include "gateway.h"
+#include "esp_attr.h"
+#include "psram_task.h"
 #include "fiq_report.h"
 #include "zebra_hs.h"
 #include "gw_bambu.h"
@@ -55,7 +57,7 @@ typedef struct {
 
 typedef struct { char id[40]; char job[40]; } gw_job_t;
 
-static gw_machine_t      s_m[GW_MAX];
+static EXT_RAM_BSS_ATTR gw_machine_t s_m[GW_MAX];   // 8 KB: in PSRAM
 static SemaphoreHandle_t s_mx;
 static QueueHandle_t     s_jobs;
 
@@ -479,5 +481,5 @@ void gateway_start(void)
     s_mx = xSemaphoreCreateMutex();
     s_jobs = xQueueCreate(8, sizeof(gw_job_t));
     // Stack in PSRAM: this task never writes flash (which needs an internal stack).
-    xTaskCreateWithCaps(task, "gateway", 16384, NULL, 3, NULL, MALLOC_CAP_SPIRAM);
+    psram_task(task, "gateway", 16384, NULL, 3, NULL);
 }

@@ -2,6 +2,8 @@
 // Firmware updates no longer come from here: they come from GitHub (update.c).
 #include "fiq_report.h"
 #include "memstat.h"
+#include "psram_task.h"
+#include "esp_attr.h"
 #include "sdkconfig.h"
 
 #if CONFIG_FILLA_PANEL_FIQ_ENABLE
@@ -429,7 +431,7 @@ static void cloud_task(void *arg)
     (void)arg;
     uint32_t seen = UINT32_MAX;
     int64_t last_status = 0, last_tel = 0, last_reg = 0;
-    static char caps_sent[1536];   // panel, machine, gamepad and printer
+    static EXT_RAM_BSS_ATTR char caps_sent[1536];   // panel, machine, gamepad and printer
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(250));
         panel_model_t m;
@@ -517,7 +519,7 @@ void fiq_report_start(const char *fiq_protocol)
         s_paired = true;
     }
     ESP_LOGI(TAG, "nuvoxel.com: hardware id %s, %s", s_hw, s_paired ? "registered" : s_token[0] ? "waiting for pairing" : "not registered");
-    xTaskCreate(cloud_task, "fiq", 8192, NULL, 2, NULL);
+    psram_task(cloud_task, "fiq", 8192, NULL, 2, NULL);
 }
 
 void fiq_report_stop(void)

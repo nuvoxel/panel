@@ -1,5 +1,6 @@
 // FillaPanel Makera Z1 adapter — UDP :3333 listener + announcer. See z1_discovery.h.
 #include "z1_discovery.h"
+#include "psram_task.h"
 #include "link.h"
 #include "panel_model.h"
 #include "z1_adapter.h"
@@ -94,6 +95,6 @@ void z1_discovery_start(void)
     setsockopt(s_sock, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
     struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(DISC_PORT), .sin_addr.s_addr = htonl(INADDR_ANY) };
     if (bind(s_sock, (struct sockaddr *)&a, sizeof(a)) != 0) ESP_LOGW(TAG, "bind :%d failed", DISC_PORT);
-    xTaskCreate(listen_task, "disc_rx", 3072, NULL, 3, NULL);
-    xTaskCreate(announce_task, "disc_tx", 3072, NULL, 3, NULL);
+    psram_task(listen_task, "disc_rx", 4096, NULL, 3, NULL);
+    psram_task(announce_task, "disc_tx", 4096, NULL, 3, NULL);
 }

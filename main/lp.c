@@ -11,6 +11,7 @@
 // callbacks); the print worker only writes to the connection it is given, and NimBLE
 // serializes those calls itself.
 #include "sdkconfig.h"
+#include "psram_task.h"
 #include "lp.h"
 #include "fiq_report.h"
 #include <stdio.h>
@@ -493,7 +494,7 @@ void lp_start(void)
     detail(p.paired ? "Starting Bluetooth" : "None paired");
     s_jobs = xQueueCreate(6, sizeof(lp_job_t));
     // Stack in PSRAM: printing never writes flash (pairing saves on the NimBLE task).
-    xTaskCreateWithCaps(print_task, "lp_print", 4096, NULL, 4, NULL, MALLOC_CAP_SPIRAM);
+    psram_task(print_task, "lp_print", 4096, NULL, 4, NULL);
     if (p.paired) lp_wake_bt();
 }
 

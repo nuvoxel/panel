@@ -87,7 +87,7 @@ static void read_dump(void)
     s.have_dump = true;
     s.dump_size = size;
 #if CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH && CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF
-    static esp_core_dump_summary_t sum;   // large: keep it off the stack
+    static EXT_RAM_BSS_ATTR esp_core_dump_summary_t sum;   // large: keep it off the stack
     if (esp_core_dump_get_summary(&sum) == ESP_OK) {
         strlcpy(s.task, sum.exc_task, sizeof(s.task));
         s.pc = sum.exc_pc;

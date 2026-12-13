@@ -1,6 +1,7 @@
 // FillaPanel — the gamepad as it is now, its pairing window, and the link that sends
 // it to Spinnvill. See gamepad.h; the protocol itself is rgp.c.
 #include "gamepad.h"
+#include "psram_task.h"
 #include "netcfg.h"
 #include "panel_id.h"
 #include "panel_wifi.h"
@@ -350,6 +351,6 @@ void gamepad_start(void)
 {
     const esp_timer_create_args_t ta = { .callback = pair_timeout, .name = "gp_pair" };
     esp_timer_create(&ta, &s_pair_timer);
-    xTaskCreate(link_task, "gp_link", 6144, NULL, 6, &s_link_task);
+    psram_task(link_task, "gp_link", 6144, NULL, 6, &s_link_task);
     gp_ble_start();
 }

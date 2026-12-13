@@ -10,6 +10,7 @@
 // connection is not known to disturb a running job (apps reconnect routinely),
 // but nothing is ever sent on connect.
 #include "sdkconfig.h"
+#include "psram_task.h"
 #if CONFIG_FILLA_PANEL_Z1_LINK_TCP
 
 #include "link.h"
@@ -116,7 +117,7 @@ static void link_task(void *arg)
 void link_start(link_rx_cb_t rx, link_state_cb_t state)
 {
     s_rx = rx; s_state = state;
-    xTaskCreate(link_task, "link_tcp", 4096, NULL, 5, NULL);
+    psram_task(link_task, "link_tcp", 4096, NULL, 5, NULL);
 }
 
 #endif // CONFIG_FILLA_PANEL_Z1_LINK_TCP

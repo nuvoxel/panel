@@ -19,6 +19,7 @@
 // Threading: every NimBLE call is made on the NimBLE host task (GAP/GATT callbacks,
 // and a 200 ms tick posted to its event queue), so the state here has one writer.
 #include "sdkconfig.h"
+#include "psram_task.h"
 #include "gamepad.h"
 
 #if CONFIG_BT_NIMBLE_ENABLED
@@ -650,7 +651,7 @@ void gp_ble_start(void)
     nvs_load();
     publish_identity();
     gamepad_tp_supported(true, b.bonded ? "Starting Bluetooth" : "Not checked yet: Bluetooth starts when a gamepad is paired");
-    xTaskCreate(bt_task, "gp_bt", 4096, NULL, 5, &s_task);
+    psram_task(bt_task, "gp_bt", 6144, NULL, 5, &s_task);
 }
 
 // lp.c: start Bluetooth if it has not started (a printer is paired or being
