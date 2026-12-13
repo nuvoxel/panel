@@ -312,6 +312,15 @@ char *webapi_info_json(void)
     cJSON_AddStringToObject(o, "id", m.hostname);
     cJSON_AddStringToObject(o, "version", d->version);
     cJSON_AddNumberToObject(o, "uptimeS", (double)(esp_timer_get_time() / 1000000));
+    // Internal RAM is the scarce kind: TLS, Wi-Fi and DMA all need it.
+    cJSON *hp = cJSON_AddObjectToObject(o, "heap");
+    if (hp) {
+        cJSON_AddNumberToObject(hp, "internalFree", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+        cJSON_AddNumberToObject(hp, "internalLargest", heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        cJSON_AddNumberToObject(hp, "internalMinEver", heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+        cJSON_AddNumberToObject(hp, "dmaFree", heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL));
+        cJSON_AddNumberToObject(hp, "psramFree", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    }
 
     cJSON *mc = cJSON_AddObjectToObject(o, "machine");
     cJSON_AddStringToObject(mc, "adapter", m.adapter);

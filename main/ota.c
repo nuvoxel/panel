@@ -1,6 +1,8 @@
 // NuVoxel Panel — firmware updates and restarts. See ota.h.
 // The writer, restart and rollback are nv_update's; this is the Panel's glue.
 #include "ota.h"
+#include "esp_system.h"
+#include "esp_timer.h"
 #include "panel_model.h"
 #include "fiq_report.h"
 #include "release_key.h"
@@ -72,9 +74,22 @@ static void status_cb(nv_update_state_t st, int pct, const char *msg, void *ctx)
     }
 }
 
+static void force_restart(void *arg)
+{
+    (void)arg;
+    ESP_LOGE("ota", "restart cleanup did not finish in 4 s: restarting anyway");
+    esp_restart();
+}
+
 static void prepare_restart_cb(void *ctx)
 {
     (void)ctx;
+    // The cleanup below can hang (an MQTT client stuck reconnecting blocks its
+    // stop forever, which once left a panel unable to restart at all), so the
+    // restart happens in 4 s whatever it is doing.
+    static esp_timer_handle_t t;
+    const esp_timer_create_args_t a = { .callback = force_restart, .name = "force_restart" };
+    if (!t && esp_timer_create(&a, &t) == ESP_OK) esp_timer_start_once(t, 4000000);
     fiq_report_stop();                          // retained offline, clean MQTT close
     if (s_adapter && s_adapter->prepare_restart) s_adapter->prepare_restart();
 }
