@@ -1,6 +1,7 @@
 // NuVoxel Panel — nuvoxel.com pairing and status reporting. See fiq_report.h.
 // Firmware updates no longer come from here: they come from GitHub (update.c).
 #include "fiq_report.h"
+#include "memstat.h"
 #include "sdkconfig.h"
 
 #if CONFIG_FILLA_PANEL_FIQ_ENABLE
@@ -321,6 +322,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         snprintf(sub, sizeof(sub), "fiq/s/%s/#", s_hw);
         esp_mqtt_client_subscribe(s_client, sub, 1);
         ESP_LOGI(TAG, "connected as %s", s_hw);
+        memstat_mark("nuvoxel.com MQTT up");
     } else if (id == MQTT_EVENT_DISCONNECTED) {
         s_connected = false;
     } else if (id == MQTT_EVENT_DATA && ev->topic && ev->data) {

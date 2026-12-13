@@ -1,0 +1,13 @@
+# Bench only: GET /api/v1/mem/trace (main/memstat.c). Build with
+#   idf.py -B build.trace -D SDKCONFIG=build.trace/sdkconfig \
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.memtrace" build
+# and read it with tools/memtrace.py. Never ship it: every allocation is slower.
+CONFIG_HEAP_TRACING_STANDALONE=y
+CONFIG_HEAP_TRACE_HASH_MAP=y
+CONFIG_HEAP_TRACE_HASH_MAP_IN_EXT_RAM=y
+CONFIG_HEAP_TRACE_HASH_MAP_SIZE=4096
+CONFIG_ESP_SYSTEM_USE_FRAME_POINTER=y
+CONFIG_HEAP_TRACING_STACK_DEPTH=10
+CONFIG_FILLA_PANEL_MEM_TRACE=y
+# (the bootloader is not flashed over the network; keep it under its 24 KiB slot with frame pointers on)
+CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y

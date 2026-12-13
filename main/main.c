@@ -5,6 +5,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "memstat.h"
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_eth.h"
@@ -67,6 +68,8 @@ static void apply_hostname(const char *host)
 void app_main(void)
 {
     logbuf_init();
+    memstat_trace_start();            // bench builds only (CONFIG_FILLA_PANEL_MEM_TRACE)
+    memstat_mark("app_main");
     crash_init();                     // why we restarted; a stored crash, if any
     esp_err_t e = nvs_flash_init();
     if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -89,6 +92,7 @@ void app_main(void)
     ota_init(&g_machine_adapter);
     ota_health_start();               // new firmware: mark valid once screen + network are up
     update_start();                   // daily check of the Panel's GitHub releases
+    memstat_mark("core services");
 
     // Halo first (needs the GPIO39-48 LDO), so the ring shows "starting" at once.
     bsp_io_ldo_start();
@@ -98,7 +102,9 @@ void app_main(void)
     halo_set_brightness(pr.halo);
     halo_show(HALO_CHASE, (halo_rgb_t){0, 60, 255}, (halo_rgb_t){0});
 
+    memstat_mark("halo");
     lv_display_t *disp = bsp_display_start();
+    memstat_mark("display + LVGL");
     if (lvgl_port_lock(0)) {
         bsp_apply_orientation(pr.flipped ? 2 : 0);
         ui_start(disp, &g_machine_adapter);
@@ -106,6 +112,7 @@ void app_main(void)
     }
     bsp_set_backlight(pr.brightness);
     ota_note_ui_up();
+    memstat_mark("UI");
 
     // The adapter comes up before Ethernet has an address: a USB-attached machine
     // and the screen work with no network at all.
@@ -116,16 +123,21 @@ void app_main(void)
 #else
     g_machine_adapter.start();
 #endif
+    memstat_mark("machine adapter");
     eth_start();          // includes the IP101 rev-C loopback clear — do not reorder inside
     panel_wifi_start();   // the panel's own Wi-Fi, only if configured (Ethernet stays primary)
+    memstat_mark("ethernet + wifi");
     webapi_start(&g_machine_adapter);
+    memstat_mark("http api");
     gamepad_start();
+    memstat_mark("gamepad");
     lp_start();           // a Bluetooth label printer (shares the gamepad's Bluetooth host)      // Bluetooth pad + its link to Spinnvill (wakes the C6 only once a pad is paired)
 #if !CONFIG_FILLA_PANEL_UI_DEMO
     fiq_report_start(g_machine_adapter.fiq_protocol);   // never report made-up demo data
     gateway_start();      // other machines on the network, status only (and Zebra labels)
 #endif
     console_start();
+    memstat_mark("boot done");
 
     ESP_LOGI(TAG, "NuVoxel Panel up: %s adapter", g_machine_adapter.display_name);
 }
