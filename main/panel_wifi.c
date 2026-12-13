@@ -5,6 +5,7 @@
 // keep-retrying reconnect. Its setup portal and BLE provisioning are not used:
 // the panel is configured over Ethernet, from its touch screen or its console.
 #include "panel_wifi.h"
+#include "psram_task.h"
 #include "panel_model.h"
 #include "netcfg.h"
 #include "ota.h"
@@ -171,7 +172,7 @@ void panel_wifi_start(void)
     netcfg_wifi_ssid(ssid, sizeof(ssid));
     if (!ssid[0]) ESP_LOGI(TAG, "panel Wi-Fi not configured; the C6 link stays down");
     // The task applies the current settings now and again on every change.
-    xTaskCreate(wifi_task, "panel_wifi", 4096, NULL, 4, &s_task);
+    psram_task(wifi_task, "panel_wifi", 4096, NULL, 4, &s_task);
 }
 
 bool panel_wifi_change(const char *ssid, const char *pass, char code[32], char *msg, size_t n)

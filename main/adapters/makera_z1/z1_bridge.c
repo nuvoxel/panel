@@ -33,6 +33,8 @@
 //  8. Before the panel restarts (update, reboot), the app's socket is shut down
 //     cleanly and new apps are refused with a console line; nothing goes to the Z1.
 #include "z1_bridge.h"
+#include "esp_attr.h"
+#include "psram_task.h"
 #include "z1_camera.h"
 #include "z1_discovery.h"
 #include "link.h"
@@ -132,7 +134,7 @@ static void refuse(int s, const char *why)
 
 static void serve_client(int s, const char *ip)
 {
-    static uint8_t buf[4096];
+    static EXT_RAM_BSS_ATTR uint8_t buf[4096];
     s_client_poll_us = esp_timer_get_time();
     z1f_parser_reset(&s_up_parser);
 #if CONFIG_FILLA_PANEL_Z1_GREET_APP
@@ -375,8 +377,8 @@ void z1_bridge_start(void)
     ESP_ERROR_CHECK(z1f_parser_init(&s_up_parser, true, on_up_frame, NULL) ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(z1f_parser_init(&s_down_parser, true, on_down_frame, NULL) ? ESP_OK : ESP_ERR_NO_MEM);
     link_start(south_rx, south_state);
-    xTaskCreate(server_task, "bridge_srv", 6144, NULL, 5, NULL);
-    xTaskCreate(poll_task, "bridge_poll", 3072, NULL, 4, NULL);
+    psram_task(server_task, "bridge_srv", 6144, NULL, 5, NULL);
+    psram_task(poll_task, "bridge_poll", 4096, NULL, 4, NULL);
     z1_discovery_start();
     z1_camera_start();
 }

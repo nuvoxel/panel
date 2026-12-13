@@ -6,6 +6,7 @@
 // Wi-Fi only: docs/FILLA-PANEL-MAKERA-Z1.md §1.2). Nothing here reads or changes
 // what goes by, and nothing reaches the machine's controller.
 #include "sdkconfig.h"
+#include "psram_task.h"
 #include "z1_camera.h"
 #include "panel_model.h"
 #include <string.h>
@@ -111,7 +112,7 @@ static void listen_task(void *arg)
     for (;;) {
         int s = accept(ls, NULL, NULL);
         if (s < 0) continue;
-        if (s_pipes >= MAX_PIPES || xTaskCreate(pipe_task, "z1cam", 4096, (void *)(intptr_t)s, 4, NULL) != pdPASS) {
+        if (s_pipes >= MAX_PIPES || psram_task(pipe_task, "z1cam", 4096, (void *)(intptr_t)s, 4, NULL) != pdPASS) {
             close(s);
             continue;
         }
@@ -119,7 +120,7 @@ static void listen_task(void *arg)
     }
 }
 
-void z1_camera_start(void) { xTaskCreate(listen_task, "z1cam_srv", 3072, NULL, 4, NULL); }
+void z1_camera_start(void) { psram_task(listen_task, "z1cam_srv", 4096, NULL, 4, NULL); }
 #else
 void z1_camera_start(void) {}
 #endif

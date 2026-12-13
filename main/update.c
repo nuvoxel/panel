@@ -1,7 +1,9 @@
 // NuVoxel Panel — pulling releases from GitHub. See update.h.
 #include "update.h"
+#include "esp_attr.h"
 #include "ota.h"
 #include "panel_model.h"
+#include "psram_task.h"
 #include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
@@ -26,7 +28,7 @@ static char          s_list[LIST_MAX][40];
 static int           s_list_n;
 static char          s_list_err[112];
 static char          s_pick_tag[40];
-static nv_release_t  s_pick;
+static EXT_RAM_BSS_ATTR nv_release_t s_pick;
 static char          s_pick_err[112];
 
 static void lock(void)   { xSemaphoreTake(s_mx, portMAX_DELAY); }
@@ -108,6 +110,36 @@ static void do_install(bool allow_unofficial)
     ESP_LOGI(TAG, "stack left after install: %u bytes", (unsigned)uxTaskGetStackHighWaterMark(NULL));
 }
 
+// An install ends in esp_ota_end / esp_ota_set_boot_partition, which remap flash
+// with the cache off: that must run on an internal-RAM stack. The checking task
+// below lives in PSRAM, so each install gets its own internal task for as long as
+// it runs (TLS download, the writer, the status callbacks), then hands it back.
+typedef struct { bool allow_unofficial; SemaphoreHandle_t done; } install_job_t;
+
+static void install_task(void *arg)
+{
+    install_job_t *j = arg;
+    do_install(j->allow_unofficial);
+    xSemaphoreGive(j->done);
+    vTaskDelete(NULL);
+}
+
+static void run_install(bool allow_unofficial)
+{
+    install_job_t j = { .allow_unofficial = allow_unofficial, .done = xSemaphoreCreateBinary() };
+    if (!j.done || xTaskCreate(install_task, "update_inst", CONFIG_FILLA_PANEL_UPDATE_STACK, &j, 4, NULL) != pdPASS) {
+        if (j.done) vSemaphoreDelete(j.done);
+        ESP_LOGE(TAG, "install: no internal RAM for its %d-byte stack", CONFIG_FILLA_PANEL_UPDATE_STACK);
+        lock();
+        strlcpy(s_info.error, "not enough memory to install", sizeof(s_info.error));
+        strlcpy(s_info.error_code, "no_memory", sizeof(s_info.error_code));
+        unlock();
+        return;
+    }
+    xSemaphoreTake(j.done, portMAX_DELAY);
+    vSemaphoreDelete(j.done);
+}
+
 static void task(void *arg)
 {
     (void)arg;
@@ -124,7 +156,7 @@ static void task(void *arg)
         if (s_pick_req) { s_pick_req = false; do_pick(); continue; }
         if (s_install_req) {
             s_install_req = false;
-            do_install(s_allow_unofficial);
+            run_install(s_allow_unofficial);
             last = esp_timer_get_time();
             continue;
         }
@@ -140,7 +172,7 @@ static void task(void *arg)
         bool go = s_info.ok && s_info.rel.newer && s_info.rel.signed_official;
         unlock();
         char why[96];
-        if (go && !ota_gate(why, sizeof(why))) do_install(false);
+        if (go && !ota_gate(why, sizeof(why))) run_install(false);
 #endif
     }
 }
@@ -148,7 +180,7 @@ static void task(void *arg)
 void update_start(void)
 {
     s_mx = xSemaphoreCreateMutex();
-    xTaskCreate(task, "update", CONFIG_FILLA_PANEL_UPDATE_STACK, NULL, 4, NULL);
+    psram_task(task, "update", CONFIG_FILLA_PANEL_UPDATE_STACK, NULL, 4, NULL);   // checks only: installs run in install_task
 }
 
 void update_check_now(void) { s_check_req = true; }

@@ -1,6 +1,7 @@
 // FillaPanel — minimal mDNS responder. See mdns_lite.h. Written for this panel
 // (RFC 6762 subset: A records for one host name, multicast answers, announcements).
 #include "mdns_lite.h"
+#include "psram_task.h"
 #include "eth.h"
 #include "panel_wifi.h"
 #include <string.h>
@@ -146,7 +147,7 @@ void mdns_lite_start(void)
     setsockopt(s_sock, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
     struct timeval tv = { .tv_sec = 1 };
     setsockopt(s_sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    xTaskCreate(mdns_task, "mdns", 3584, NULL, 3, NULL);
+    psram_task(mdns_task, "mdns", 4096, NULL, 3, NULL);
 }
 
 void mdns_lite_announce(void)
