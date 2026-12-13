@@ -343,6 +343,7 @@ lv_display_t *bsp_display_start(void)
 
     lvgl_port_cfg_t lvgl_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     lvgl_cfg.task_stack = 8192 * 2;       // big panels need a deeper LVGL task stack
+    lvgl_cfg.task_stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;   // in PSRAM: see psram_task.h (the UI never maps flash)
     lvgl_cfg.task_max_sleep_ms = 10;      // snappier touch (matches crowpanel7)
     ESP_ERROR_CHECK(lvgl_port_init(&lvgl_cfg));
 

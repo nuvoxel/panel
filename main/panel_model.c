@@ -1,5 +1,6 @@
 // FillaPanel — machine-independent model. See panel_model.h.
 #include "panel_model.h"
+#include "esp_attr.h"
 #include "halo.h"
 #include "machine_adapter.h"
 
@@ -10,7 +11,7 @@
 #include "esp_timer.h"
 
 static SemaphoreHandle_t s_mx;
-static panel_model_t     s_m;
+static EXT_RAM_BSS_ATTR panel_model_t s_m;
 
 void panel_model_init(const char *adapter_id, pm_consumable_t kind)
 {
@@ -176,7 +177,7 @@ const char *pm_state_name(pm_state_t s)
 // already records ring_color per bit); filaments from the spool's color_hex in
 // Filla IQ inventory (or the AMS slot a Bambu adapter reports).
 typedef struct { bool known, has_color, has_geom; uint8_t r, g, b; char desc[64]; pm_bit_geom_t geom; } pm_info_t;
-static pm_info_t   s_cat[PM_CATALOG_MAX];
+static EXT_RAM_BSS_ATTR pm_info_t s_cat[PM_CATALOG_MAX];
 static portMUX_TYPE s_cat_mux = portMUX_INITIALIZER_UNLOCKED;
 
 void panel_model_set_consumable_info(int id, const char *desc, bool has_color,
