@@ -109,3 +109,7 @@ CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
 CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y
 # TLS buffers (~25 KB per connection: nuvoxel.com, a Bambu printer) in PSRAM, not internal RAM
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# AES in software: the hardware engine allocates internal DMA descriptors for
+# every TLS record, and with two TLS links (nuvoxel.com, a Bambu printer) that
+# exhausted internal RAM and stopped all TLS.
+# CONFIG_MBEDTLS_HARDWARE_AES is not set
