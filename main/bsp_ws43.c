@@ -41,6 +41,7 @@
 #include "esp_lcd_touch_gt911.h"
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -302,6 +303,35 @@ static esp_lcd_touch_handle_t touch_start(void)
     return NULL;
 }
 
+static volatile int64_t s_render_t0;
+static volatile uint32_t s_frames, s_over16, s_over33;
+static volatile int64_t s_render_sum_us, s_render_max_us;
+
+static void render_evt(lv_event_t *e)
+{
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_RENDER_START) {
+        s_render_t0 = esp_timer_get_time();
+    } else if (c == LV_EVENT_REFR_READY && s_render_t0) {
+        int64_t d = esp_timer_get_time() - s_render_t0;
+        s_render_t0 = 0;
+        s_frames++;
+        s_render_sum_us += d;
+        if (d > s_render_max_us) s_render_max_us = d;
+        if (d > 16667) s_over16++;
+        if (d > 33333) s_over33++;
+    }
+}
+
+void bsp_render_stats(bsp_render_stats_t *out)
+{
+    out->frames = s_frames;
+    out->over16ms = s_over16;
+    out->over33ms = s_over33;
+    out->avg_ms = s_frames ? (float)s_render_sum_us / s_frames / 1000.0f : 0;
+    out->max_ms = (float)s_render_max_us / 1000.0f;
+}
+
 lv_display_t *bsp_display_start(void)
 {
     i2c_start();
@@ -313,6 +343,7 @@ lv_display_t *bsp_display_start(void)
 
     lvgl_port_cfg_t lvgl_cfg = ESP_LVGL_PORT_INIT_CONFIG();
     lvgl_cfg.task_stack = 8192 * 2;       // big panels need a deeper LVGL task stack
+    lvgl_cfg.task_stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;   // in PSRAM: see psram_task.h (the UI never maps flash)
     lvgl_cfg.task_max_sleep_ms = 10;      // snappier touch (matches crowpanel7)
     ESP_ERROR_CHECK(lvgl_port_init(&lvgl_cfg));
 
@@ -345,6 +376,11 @@ lv_display_t *bsp_display_start(void)
     };
     lvgl_port_display_dsi_cfg_t dsi_cfg = { .flags = { .avoid_tearing = false } };
     s_disp = lvgl_port_add_disp_dsi(&disp_cfg, &dsi_cfg);
+    if (s_disp && lvgl_port_lock(0)) {
+        lv_display_add_event_cb(s_disp, render_evt, LV_EVENT_RENDER_START, NULL);
+        lv_display_add_event_cb(s_disp, render_evt, LV_EVENT_REFR_READY, NULL);
+        lvgl_port_unlock();
+    }
 
     // Apply the persisted orientation (driver/web Display Orientation, default
     // portrait) now that the display exists — comes up landscape if so configured.

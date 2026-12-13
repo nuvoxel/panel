@@ -22,6 +22,7 @@
 //   the ctrlboard or a running job; (4) if the Z1 turns out to be FTDI/CDC with
 //   line coding, add the minimal class requests (115200 8N1, DTR untouched).
 #include "sdkconfig.h"
+#include "psram_task.h"
 #if CONFIG_FILLA_PANEL_Z1_LINK_USB
 
 #include "link.h"
@@ -262,8 +263,8 @@ void link_start(link_rx_cb_t rx, link_state_cb_t state)
     };
     ESP_ERROR_CHECK(usb_host_install(&hc));
     panel_model_set_link(PM_LINK_CONNECTING, "USB: waiting for Z1");
-    xTaskCreate(lib_task, "usb_lib", 4096, NULL, 6, NULL);
-    xTaskCreate(client_task, "usb_z1", 4096, NULL, 5, NULL);
+    psram_task(lib_task, "usb_lib", 4096, NULL, 6, NULL);
+    psram_task(client_task, "usb_z1", 6144, NULL, 5, NULL);
     ESP_LOGI(TAG, "USB host up; plug the Z1 into the ws43's native USB-C (#1)");
 }
 

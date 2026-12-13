@@ -17,5 +17,10 @@ void bsp_io_ldo_start(void);
 // calls from other tasks must be wrapped in lvgl_port_lock()/lvgl_port_unlock().
 lv_display_t *bsp_display_start(void);
 
+// Redraws since boot: how many, and how long each took from render start to the end
+// of the flush (ms). For GET /api/v1/mem ("display"): a slower render shows here.
+typedef struct { uint32_t frames, over16ms, over33ms; float avg_ms, max_ms; } bsp_render_stats_t;
+void bsp_render_stats(bsp_render_stats_t *out);
+
 // 0 landscape, 1 portrait, 2 landscape flipped, 3 portrait flipped. Under the LVGL lock.
 void bsp_apply_orientation(uint8_t orient);

@@ -1,5 +1,6 @@
 // FillaPanel — HTTP API. See webapi.h and docs/FILLA-PANEL.md "HTTP API".
 #include "logbuf.h"
+#include "memstat.h"
 #include "screenshot.h"
 #include "halo.h"
 #include "board.h"
@@ -937,6 +938,12 @@ static esp_err_t h_log(httpd_req_t *req)
     return e;
 }
 
+// GET /api/v1/mem — where the RAM goes: tasks and their stacks, heaps, boot marks. Open like /info.
+static esp_err_t h_mem(httpd_req_t *req) { return send_json(req, "200 OK", memstat_json()); }
+
+// GET /api/v1/mem/trace — live allocations with callers (bench builds with CONFIG_FILLA_PANEL_MEM_TRACE).
+static esp_err_t h_mem_trace(httpd_req_t *req) { return memstat_trace_send(req); }
+
 // GET /api/v1/screen — what the display shows now, as a 24-bit BMP. Open like /info.
 static esp_err_t h_screen(httpd_req_t *req) { return screenshot_send(req); }
 
@@ -979,6 +986,8 @@ void webapi_start(const machine_adapter_t *adapter)
         { .uri = "/api/v1/info",              .method = HTTP_GET,     .handler = h_info },
         { .uri = "/api/v1/log",               .method = HTTP_GET,     .handler = h_log },
         { .uri = "/api/v1/screen",            .method = HTTP_GET,     .handler = h_screen },
+        { .uri = "/api/v1/mem",               .method = HTTP_GET,     .handler = h_mem },
+        { .uri = "/api/v1/mem/trace",         .method = HTTP_GET,     .handler = h_mem_trace },
         { .uri = "/api/v1/auth",              .method = HTTP_GET,     .handler = h_auth },
         { .uri = "/api/v1/ota",               .method = HTTP_POST,    .handler = h_ota },
         { .uri = "/api/v1/reboot",            .method = HTTP_POST,    .handler = h_reboot },

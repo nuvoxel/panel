@@ -117,6 +117,7 @@ if enabled, a feed hold. The Z1 adapter's rules are in
 | `main/update.c` | release checks and installs from GitHub (§13) |
 | `main/release_key.h` | public key that marks official releases (§13) |
 | `main/console.c` | serial console (§14) |
+| `main/memstat.c`, `main/psram_task.c` | `GET /api/v1/mem`; task stacks in PSRAM (§4, Memory) |
 | `main/gamepad.c` | the pad as it is now, the pairing window, the link task that sends it to Spinnvill (§15) |
 | `main/gp_ble.c` | the Bluetooth LE transport: NimBLE central, bonding, HID-over-GATT, battery, signal (§15) |
 | `main/gp_hid.c` | HID Report Map parser and standard-gamepad mapping (pure C, host-tested) |
@@ -153,6 +154,29 @@ definition, a choice entry under *FillaPanel → Machine* in `Kconfig.projbuild`
 `elseif()` in `main/CMakeLists.txt`.
 
 **Updates, network, API:** §11–§14.
+
+### Memory: internal RAM is the limit
+
+The P4 has ~550 KB of internal RAM and 32 MB of PSRAM. Internal RAM is what runs
+out: DMA descriptors, the Ethernet DMA ring, FreeRTOS TCBs and queues, IRAM code and
+ISR state must live there, and when it ran out all TLS stopped (§13). So everything
+that can live in PSRAM does:
+
+* `malloc()` goes to PSRAM first at any size (`CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0`):
+  LVGL's objects, styles and glyph cache, cJSON, MQTT and HTTP buffers, NVS. Code that
+  needs internal or DMA memory asks for it with `heap_caps_malloc`.
+* Task stacks are in PSRAM (`main/psram_task.h`): the panel's own tasks through
+  `psram_task()`, ESP-IDF's (MQTT, NimBLE, lwIP, Ethernet RX, esp_hosted, the event
+  loop, the console) by name through a link-time wrap of `xTaskCreatePinnedToCore`.
+  Mapping flash turns the cache off on the P4 and needs an internal stack, so the HTTP
+  server (OTA uploads), the update installer (a short-lived task per install),
+  nv_update's restart and health tasks, esp_timer, the timer service, IPC and idle
+  stay internal. A new task that calls `esp_ota_*` or `esp_partition_mmap` must too.
+* Large static buffers carry `EXT_RAM_BSS_ATTR`.
+
+`GET /api/v1/mem` shows where it goes (below); a bench build with
+`sdkconfig.defaults.memtrace` adds every live allocation with its callers, which
+`tools/memtrace.py HOST` groups by holder.
 
 ## 5. Screens (landscape 800×480)
 
@@ -459,6 +483,16 @@ colors stripped — the same lines the serial console prints. `?since=N` returns
 after byte offset N; the reply's `X-Log-Next` header is the N for the next call, and
 `X-Log-First` the oldest offset still held (a gap means older text was overwritten).
 `panelctl.py log HOST [-f]` prints it, and follows it with `-f`.
+
+### `GET /mem` — never needs the token
+
+Where the RAM goes: `heap` (internal, dma, psram: total, free, largest block, least
+ever free, used), `internalRegions`, `tasks` (each task's stack size, least-ever free
+bytes, and whether the stack is `internal` or `psram`), `stacksInternal`/`stacksPsram`,
+`marks` (free memory at named points of boot and when the nuvoxel.com and Bambu links
+first came up) and `display` (LVGL redraws since boot: count, average and worst ms
+from render start to the end of the flush). `GET /mem/trace` answers 404 unless the
+firmware was built with `sdkconfig.defaults.memtrace`.
 
 ### `GET /screen` — never needs the token
 

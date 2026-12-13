@@ -1,5 +1,6 @@
 // FillaPanel — streaming G-code tool-change scanner. See gcode_scan.h.
 #include "gcode_scan.h"
+#include "esp_attr.h"
 #include <string.h>
 #include <ctype.h>
 #include <stdlib.h>
@@ -7,11 +8,11 @@
 #include "freertos/semphr.h"
 
 static SemaphoreHandle_t s_mx;
-static gscan_file_t s_files[GSCAN_MAX_FILES];
+static EXT_RAM_BSS_ATTR gscan_file_t s_files[GSCAN_MAX_FILES];
 static int          s_next_slot;
 
 // The file currently being transferred.
-static gscan_file_t s_cur;
+static EXT_RAM_BSS_ATTR gscan_file_t s_cur;
 static bool         s_active;
 static uint32_t     s_last_seq;
 static char         s_line[161];         // +1: always NUL-terminated before scanning

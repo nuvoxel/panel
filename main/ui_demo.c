@@ -5,6 +5,7 @@
 // adapter is not started in this mode: nothing is bridged and nothing is sent to
 // any machine. Ethernet still comes up and is shown as it really is.
 #include "ui_demo.h"
+#include "psram_task.h"
 #include "sdkconfig.h"
 
 #if CONFIG_FILLA_PANEL_UI_DEMO
@@ -176,7 +177,7 @@ static void demo_task(void *arg)
 void ui_demo_start(const machine_adapter_t *adapter)
 {
     (void)adapter;
-    xTaskCreate(demo_task, "ui_demo", 4096, NULL, 4, NULL);
+    psram_task(demo_task, "ui_demo", 4096, NULL, 4, NULL);
 }
 #else
 void ui_demo_start(const machine_adapter_t *adapter) { (void)adapter; }

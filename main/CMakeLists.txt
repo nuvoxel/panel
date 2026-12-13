@@ -13,7 +13,7 @@ idf_component_register(
     SRCS "main.c" "bsp_ws43.c" "eth.c" "halo.c" "ui.c" "gateway.c" "zebra_hs.c" "lp.c" "gw_bambu.c" "bambu_status.c" "ruida_proto.c" "ui_demo.c" "nuvoxel_logo.c" "fp_icons.c"
          "fonts/mmk_roboto.c" "fonts/mmk_lucide.c"
          "panel_model.c" "gcode_scan.c" "fiq_report.c"
-         "panel_id.c" "netcfg.c" "prefs.c" "ota.c" "update.c" "webapi.c" "panel_wifi.c" "mdns_lite.c" "console.c" "logbuf.c" "screenshot.c" "crash.c"
+         "panel_id.c" "netcfg.c" "prefs.c" "ota.c" "update.c" "webapi.c" "panel_wifi.c" "mdns_lite.c" "console.c" "logbuf.c" "memstat.c" "psram_task.c" "screenshot.c" "crash.c"
          "gamepad.c" "gp_ble.c" "gp_hid.c" "rgp.c"
          ${ADAPTER_SRCS}
     INCLUDE_DIRS "." ${ADAPTER_DIRS}
@@ -26,3 +26,5 @@ idf_component_register(
 
 # crash.c records a panic's pc/ra/stack across the restart (no coredump partition).
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
+# psram_task.c moves named ESP-IDF tasks' stacks to PSRAM and frees them on delete.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=xTaskCreatePinnedToCore" "-Wl,--wrap=vTaskDelete")

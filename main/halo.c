@@ -1,5 +1,6 @@
 // FillaPanel — halo ring renderer. See halo.h for provenance.
 #include "halo.h"
+#include "psram_task.h"
 #include "board.h"
 
 #include <math.h>
@@ -125,7 +126,7 @@ void halo_init(void)
         return;
     }
     led_strip_clear(s_strip);
-    xTaskCreate(halo_task, "halo", 3072, NULL, 3, NULL);
+    psram_task(halo_task, "halo", 3072, NULL, 3, NULL);
     ESP_LOGI(TAG, "halo: %d px on GPIO%d", HALO_COUNT, PIN_RGB_LED);
 }
 
