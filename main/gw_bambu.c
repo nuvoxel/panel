@@ -1,5 +1,6 @@
 // NuVoxel Panel — a Bambu Lab printer on the network (see gw_bambu.h).
 #include "gw_bambu.h"
+#include "memstat.h"
 #include "bambu_status.h"
 #include "fiq_report.h"
 #include <stdio.h>
@@ -51,6 +52,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         pushall(b);
         b->connected = true;
         ESP_LOGI(TAG, "%s: connected to the printer", b->serial);
+        memstat_mark("Bambu TLS up");
     } else if (id == MQTT_EVENT_DISCONNECTED) {
         if (b->connected) ESP_LOGW(TAG, "%s: disconnected", b->serial);
         b->connected = false;

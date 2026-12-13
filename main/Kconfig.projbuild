@@ -119,6 +119,16 @@ menu "FillaPanel"
                 default route whenever it has an address. Never touches the machine's
                 Wi-Fi.
 
+        config FILLA_PANEL_MEM_TRACE
+            bool "Bench: trace live heap allocations with their callers (GET /api/v1/mem/trace)"
+            default n
+            depends on HEAP_TRACING_STANDALONE
+            help
+                OFF in every release. Records every live allocation (and who made it)
+                from the start of app_main, in PSRAM, for tools/memtrace.py. Needs
+                CONFIG_HEAP_TRACING_STANDALONE and, for callers deeper than one frame,
+                CONFIG_ESP_SYSTEM_USE_FRAME_POINTER with CONFIG_HEAP_TRACING_STACK_DEPTH.
+
         config FILLA_PANEL_CONSOLE
             bool "Serial console commands on UART0 (info, wifi, token, pair, reboot)"
             default y
