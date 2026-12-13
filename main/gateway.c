@@ -479,5 +479,5 @@ void gateway_start(void)
     s_mx = xSemaphoreCreateMutex();
     s_jobs = xQueueCreate(8, sizeof(gw_job_t));
     // Stack in PSRAM: this task never writes flash (which needs an internal stack).
-    xTaskCreateWithCaps(task, "gateway", 6144, NULL, 3, NULL, MALLOC_CAP_SPIRAM);
+    xTaskCreateWithCaps(task, "gateway", 16384, NULL, 3, NULL, MALLOC_CAP_SPIRAM);
 }
