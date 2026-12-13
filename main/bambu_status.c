@@ -3,6 +3,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#define BS_MALLOC(n)     heap_caps_malloc((n), MALLOC_CAP_SPIRAM)
+#define BS_REALLOC(p, n) heap_caps_realloc((p), (n), MALLOC_CAP_SPIRAM)
+#else
+#define BS_MALLOC(n)     malloc(n)
+#define BS_REALLOC(p, n) realloc((p), (n))
+#endif
 
 static void str(const cJSON *o, const char *k, char *out, size_t n)
 {
@@ -30,6 +39,171 @@ static bool packed(const cJSON *info, float *cur, float *target)
     *cur = (float)(v & 0xFFFF);
     *target = (float)((v >> 16) & 0xFFFF);
     return true;
+}
+
+// One tray entry, merged into what is known: a report may send only what
+// changed ({"id":"0","remain":99}). An entry with nothing but its id (and
+// state) is an empty tray, as is an empty tray_type.
+static void merge_tray(bs_tray_t *o, const cJSON *t)
+{
+    bool only_id = true;
+    const cJSON *f;
+    cJSON_ArrayForEach(f, t) if (strcmp(f->string, "id") && strcmp(f->string, "state")) { only_id = false; break; }
+    const cJSON *type = cJSON_GetObjectItem(t, "tray_type");
+    if (only_id || (cJSON_IsString(type) && !type->valuestring[0])) {
+        memset(o, 0, sizeof(*o));
+        return;
+    }
+    if (cJSON_IsString(type)) {
+        if (!o->present) { memset(o, 0, sizeof(*o)); o->humidity = -1; }
+        o->present = true;
+        snprintf(o->type, sizeof(o->type), "%s", type->valuestring);
+    }
+    if (!o->present) return;   // a change to a tray not seen yet: wait for the full report
+    const cJSON *c = cJSON_GetObjectItem(t, "tray_color");
+    if (cJSON_IsString(c)) o->color = strtoul(c->valuestring, NULL, 16);
+    NUM(t, "remain", o->remain, int);
+    NUM(t, "humidity", o->humidity, int);
+    NUM(t, "nozzle_temp_min", o->temp_min, float);
+    NUM(t, "nozzle_temp_max", o->temp_max, float);
+    // A spool without a tag reports all zeros: that is no identity.
+    str(t, "tray_uuid", o->uuid, sizeof(o->uuid));
+    if (strspn(o->uuid, "0") == strlen(o->uuid)) o->uuid[0] = 0;
+    str(t, "tag_uid", o->tag_uid, sizeof(o->tag_uid));
+    if (strspn(o->tag_uid, "0") == strlen(o->tag_uid)) o->tag_uid[0] = 0;
+    str(t, "tray_info_idx", o->filament_id, sizeof(o->filament_id));
+    str(t, "tray_id_name", o->variant_id, sizeof(o->variant_id));
+    str(t, "tray_sub_brands", o->sub_brand, sizeof(o->sub_brand));
+    NUM(t, "tray_weight", o->weight_g, int);
+    NUM(t, "tray_diameter", o->diameter_mm, float);
+    NUM(t, "bed_temp", o->bed_temp, int);
+    NUM(t, "drying_temp", o->dry_temp, int);
+    NUM(t, "drying_time", o->dry_hours, int);
+    const cJSON *cols = cJSON_GetObjectItem(t, "cols");
+    if (cJSON_IsArray(cols)) {
+        o->ncols = 0;
+        const cJSON *ci;
+        cJSON_ArrayForEach(ci, cols) {
+            if (o->ncols < 4 && cJSON_IsString(ci)) o->cols[o->ncols++] = strtoul(ci->valuestring, NULL, 16);
+        }
+    }
+}
+
+static int id_of(const cJSON *o, int fallback)
+{
+    double d;
+    return num(o, "id", &d) ? (int)d : fallback;
+}
+
+static int count_bits(const char *hex)
+{
+    int n = 0;
+    for (unsigned long v = strtoul(hex, NULL, 16); v; v &= v - 1) n++;
+    return n;
+}
+
+// Whether a unit list is every unit the printer has, so that a unit missing
+// from it was taken away. A full report says which units exist
+// (ams_exist_bits); a list with as many units as that is the whole list.
+// Anything else is a partial update, merged into what is known.
+static bool complete_list(const cJSON *ams_obj, const cJSON *list)
+{
+    const cJSON *bits = cJSON_GetObjectItem(ams_obj, "ams_exist_bits");
+    return cJSON_IsString(bits) && count_bits(bits->valuestring) == cJSON_GetArraySize(list);
+}
+
+static int find_unit(const bambu_status_t *s, int id, int from)
+{
+    for (int i = from; i < BS_UNITS; i++) if (s->units[i].present && s->units[i].id == id) return i;
+    return -1;
+}
+
+static void swap_units(bambu_status_t *s, int a, int b)
+{
+    if (a == b) return;
+    bs_unit_t u = s->units[a]; s->units[a] = s->units[b]; s->units[b] = u;
+    for (int k = 0; k < 4; k++) {
+        bs_tray_t t = s->trays[a * 4 + k];
+        s->trays[a * 4 + k] = s->trays[b * 4 + k];
+        s->trays[b * 4 + k] = t;
+    }
+}
+
+static void clear_unit(bambu_status_t *s, int i)
+{
+    memset(&s->units[i], 0, sizeof(s->units[i]));
+    memset(&s->trays[i * 4], 0, 4 * sizeof(s->trays[0]));
+}
+
+static bool listed(const cJSON *list, int from, int id)
+{
+    for (int i = from; i < cJSON_GetArraySize(list); i++)
+        if (id_of(cJSON_GetArrayItem(list, i), i) == id) return true;
+    return false;
+}
+
+// Units are matched by the printer's id, not their place in the list, and keep
+// their index (slot = index * 4 + tray) from one report to the next. A complete
+// list puts each unit at its place in the list, as the first full report did,
+// and drops the units it leaves out; a partial one changes only the units in it.
+static void merge_units(bambu_status_t *s, const cJSON *list, bool complete)
+{
+    int n = cJSON_GetArraySize(list);
+    if (complete) {
+        for (int u = 0; u < n && u < BS_UNITS; u++) {
+            int id = id_of(cJSON_GetArrayItem(list, u), u);
+            int j = find_unit(s, id, u);
+            if (j < 0) {
+                // New here: take a place whose unit the rest of the list does not need.
+                for (j = u; j < BS_UNITS; j++)
+                    if (!s->units[j].present || !listed(list, u + 1, s->units[j].id)) break;
+                if (j >= BS_UNITS) j = u;
+                swap_units(s, u, j);
+                clear_unit(s, u);
+            } else {
+                swap_units(s, u, j);
+            }
+        }
+        for (int u = n; u < BS_UNITS; u++) clear_unit(s, u);
+    }
+    for (int i = 0; i < n; i++) {
+        const cJSON *unit = cJSON_GetArrayItem(list, i);
+        int id = id_of(unit, i);
+        int u = complete ? i : find_unit(s, id, 0);
+        if (u < 0) for (u = 0; u < BS_UNITS && s->units[u].present; u++) {}
+        if (u >= BS_UNITS) continue;
+        bs_unit_t *un = &s->units[u];
+        if (!un->present) {
+            clear_unit(s, u);
+            un->present = true;
+            un->humidity_level = un->humidity_pct = -1;
+            un->temp = -1000;
+        }
+        un->id = id;
+        NUM(unit, "humidity", un->humidity_level, int);
+        NUM(unit, "humidity_raw", un->humidity_pct, int);
+        NUM(unit, "temp", un->temp, float);
+        str(unit, "info", un->info, sizeof(un->info));
+        const cJSON *trays = cJSON_GetObjectItem(unit, "tray");
+        int k = 0;
+        const cJSON *t;
+        cJSON_ArrayForEach(t, (cJSON_IsArray(trays) ? trays : NULL)) {
+            int tid = id_of(t, k++);
+            if (tid < 0 || tid > 3) continue;
+            merge_tray(&s->trays[u * 4 + tid], t);
+            if (tid + 1 > un->trays) un->trays = tid + 1;
+        }
+    }
+    s->ams_count = s->tray_count = 0;
+    for (int u = 0; u < BS_UNITS; u++) if (s->units[u].present) s->ams_count = u + 1;
+    for (int i = 0; i < BS_TRAYS; i++) if (s->trays[i].present) s->tray_count = i + 1;
+}
+
+static void merge_ext(bambu_status_t *s, const cJSON *t)
+{
+    int i = id_of(t, BS_EXT_ID0) - BS_EXT_ID0;
+    if (i < 0 || i >= BS_EXT) return;
+    merge_tray(&s->ext[i], t);
 }
 
 bool bambu_status_merge(bambu_status_t *s, const char *json, size_t len)
@@ -70,75 +244,140 @@ bool bambu_status_merge(bambu_status_t *s, const char *json, size_t len)
         if (cJSON_IsObject(ctc)) packed(ctc, &s->chamber, &unused);
     }
 
-    const cJSON *ams = cJSON_GetObjectItem(cJSON_GetObjectItem(p, "ams"), "ams");
-    if (cJSON_IsArray(ams)) {
-        s->ams_count = cJSON_GetArraySize(ams);
-        s->tray_count = 0;
-        memset(s->trays, 0, sizeof(s->trays));
-        for (int u = 0; u < s->ams_count && u < 4; u++) {
-            const cJSON *trays = cJSON_GetObjectItem(cJSON_GetArrayItem(ams, u), "tray");
-            int n = cJSON_IsArray(trays) ? cJSON_GetArraySize(trays) : 0;
-            for (int k = 0; k < n && k < 4; k++) {
-                const cJSON *t = cJSON_GetArrayItem(trays, k);
-                bs_tray_t *o = &s->trays[u * 4 + k];
-                const cJSON *type = cJSON_GetObjectItem(t, "tray_type");
-                o->present = cJSON_IsString(type) && type->valuestring[0];
-                o->humidity = -1;
-                if (!o->present) continue;
-                snprintf(o->type, sizeof(o->type), "%s", type->valuestring);
-                const cJSON *c = cJSON_GetObjectItem(t, "tray_color");
-                if (cJSON_IsString(c)) o->color = strtoul(c->valuestring, NULL, 16);
-                NUM(t, "remain", o->remain, int);
-                NUM(t, "humidity", o->humidity, int);
-                NUM(t, "nozzle_temp_min", o->temp_min, float);
-                NUM(t, "nozzle_temp_max", o->temp_max, float);
-                if (u * 4 + k + 1 > s->tray_count) s->tray_count = u * 4 + k + 1;
-            }
-        }
-    }
+    const cJSON *ams_obj = cJSON_GetObjectItem(p, "ams");
+    const cJSON *ams = cJSON_GetObjectItem(ams_obj, "ams");
+    if (cJSON_IsArray(ams)) merge_units(s, ams, complete_list(ams_obj, ams));
+
+    // The external spool: vt_tray (one) on most printers, vir_slot[] on an H2D,
+    // whose two external spools are 254 and 255 (and whose vt_tray repeats 255).
+    const cJSON *vt = cJSON_GetObjectItem(p, "vt_tray");
+    if (cJSON_IsObject(vt)) merge_ext(s, vt);
+    const cJSON *vir = cJSON_GetObjectItem(p, "vir_slot");
+    const cJSON *v;
+    cJSON_ArrayForEach(v, (cJSON_IsArray(vir) ? vir : NULL)) if (cJSON_IsObject(v)) merge_ext(s, v);
+
     s->valid = true;
     cJSON_Delete(doc);
     return true;
 }
 
+// ── The relay JSON, written into one growing PSRAM buffer ─────────────────
+
+typedef struct { char *p; size_t n, cap; bool bad; } jb_t;
+
+static void jb_raw(jb_t *b, const char *fmt, ...)
+{
+    if (b->bad) return;
+    for (;;) {
+        va_list ap;
+        va_start(ap, fmt);
+        int w = vsnprintf(b->p + b->n, b->cap - b->n, fmt, ap);
+        va_end(ap);
+        if (w < 0) { b->bad = true; return; }
+        if ((size_t)w < b->cap - b->n) { b->n += (size_t)w; return; }
+        size_t cap = b->cap * 2 + (size_t)w;
+        char *q = BS_REALLOC(b->p, cap);
+        if (!q) { b->bad = true; return; }
+        b->p = q; b->cap = cap;
+    }
+}
+
+// A JSON string: quotes, backslashes and control characters escaped.
+static void jb_str(jb_t *b, const char *s)
+{
+    jb_raw(b, "\"");
+    for (; *s && !b->bad; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') jb_raw(b, "\\%c", c);
+        else if (c < 0x20) jb_raw(b, "\\u%04x", c);
+        else jb_raw(b, "%c", c);
+    }
+    jb_raw(b, "\"");
+}
+
+static void jb_key_str(jb_t *b, const char *k, const char *v) { jb_raw(b, ",\"%s\":", k); jb_str(b, v); }
+static void jb_key_num(jb_t *b, const char *k, double v) { jb_raw(b, ",\"%s\":%.10g", k, v); }
+
+// One tray object, if the tray holds a spool. Returns whether nothing was written
+// yet (for the commas).
+static bool jb_tray(jb_t *b, const bs_tray_t *t, int slot, bool first)
+{
+    if (!t->present) return first;
+    jb_raw(b, "%s{\"slot\":%d,\"type\":", first ? "" : ",", slot);
+    jb_str(b, t->type);
+    jb_key_num(b, "color", (double)t->color);
+    jb_key_num(b, "remain", t->remain);
+    if (t->humidity >= 0) jb_key_num(b, "humidity", t->humidity);
+    jb_key_num(b, "nozzleTempMin", t->temp_min);
+    jb_key_num(b, "nozzleTempMax", t->temp_max);
+    if (t->uuid[0]) jb_key_str(b, "uuid", t->uuid);
+    if (t->tag_uid[0]) jb_key_str(b, "tagUid", t->tag_uid);
+    if (t->filament_id[0]) jb_key_str(b, "filamentId", t->filament_id);
+    if (t->variant_id[0]) jb_key_str(b, "variantId", t->variant_id);
+    if (t->sub_brand[0]) jb_key_str(b, "subBrand", t->sub_brand);
+    if (t->weight_g > 0) jb_key_num(b, "weightG", t->weight_g);
+    if (t->diameter_mm > 0) jb_key_num(b, "diameterMm", t->diameter_mm);
+    if (t->bed_temp > 0) jb_key_num(b, "bedTemp", t->bed_temp);
+    if (t->dry_temp > 0) jb_key_num(b, "dryingTemp", t->dry_temp);
+    if (t->dry_hours > 0) jb_key_num(b, "dryingHours", t->dry_hours);
+    if (t->ncols > 1) {
+        jb_raw(b, ",\"colors\":[");
+        for (int c = 0; c < t->ncols; c++) jb_raw(b, "%s%.10g", c ? "," : "", (double)t->cols[c]);
+        jb_raw(b, "]");
+    }
+    jb_raw(b, "}");
+    return false;
+}
+
 char *bambu_status_json(const bambu_status_t *s)
 {
-    cJSON *o = cJSON_CreateObject();
-    if (!o) return NULL;
-    cJSON_AddStringToObject(o, "gcodeState", s->gcode_state);
-    cJSON_AddNumberToObject(o, "printPercent", s->percent);
-    cJSON_AddNumberToObject(o, "remainingTime", s->remaining_min);
-    cJSON_AddNumberToObject(o, "currentLayer", s->layer);
-    cJSON_AddNumberToObject(o, "totalLayers", s->total_layers);
-    cJSON_AddStringToObject(o, "subtaskName", s->subtask);
-    cJSON_AddNumberToObject(o, "nozzleTemp", s->nozzle);
-    cJSON_AddNumberToObject(o, "nozzleTarget", s->nozzle_target);
-    cJSON_AddNumberToObject(o, "bedTemp", s->bed);
-    cJSON_AddNumberToObject(o, "bedTarget", s->bed_target);
-    cJSON_AddNumberToObject(o, "chamberTemp", s->chamber);
-    cJSON_AddNumberToObject(o, "partFanSpeed", s->part_fan);
-    cJSON_AddNumberToObject(o, "auxFanSpeed", s->aux_fan);
-    cJSON_AddNumberToObject(o, "chamberFanSpeed", s->chamber_fan);
-    cJSON_AddStringToObject(o, "nozzleType", s->nozzle_type);
-    cJSON_AddNumberToObject(o, "nozzleDiameter", s->nozzle_diameter);
-    cJSON_AddNumberToObject(o, "wifiSignal", s->wifi_dbm);
-    cJSON_AddNumberToObject(o, "printError", (double)s->print_error);
-    cJSON_AddNumberToObject(o, "amsCount", s->ams_count);
-    cJSON *tr = cJSON_AddArrayToObject(o, "trays");
-    for (int i = 0; i < s->tray_count; i++) {
-        const bs_tray_t *t = &s->trays[i];
-        if (!t->present) continue;
-        cJSON *j = cJSON_CreateObject();
-        cJSON_AddNumberToObject(j, "slot", i);
-        cJSON_AddStringToObject(j, "type", t->type);
-        cJSON_AddNumberToObject(j, "color", (double)t->color);
-        cJSON_AddNumberToObject(j, "remain", t->remain);
-        if (t->humidity >= 0) cJSON_AddNumberToObject(j, "humidity", t->humidity);
-        cJSON_AddNumberToObject(j, "nozzleTempMin", t->temp_min);
-        cJSON_AddNumberToObject(j, "nozzleTempMax", t->temp_max);
-        cJSON_AddItemToArray(tr, j);
+    jb_t b = { .p = BS_MALLOC(2048), .cap = 2048 };
+    if (!b.p) return NULL;
+    b.p[0] = 0;
+    jb_raw(&b, "{\"gcodeState\":");
+    jb_str(&b, s->gcode_state);
+    jb_key_num(&b, "printPercent", s->percent);
+    jb_key_num(&b, "remainingTime", s->remaining_min);
+    jb_key_num(&b, "currentLayer", s->layer);
+    jb_key_num(&b, "totalLayers", s->total_layers);
+    jb_key_str(&b, "subtaskName", s->subtask);
+    jb_key_num(&b, "nozzleTemp", s->nozzle);
+    jb_key_num(&b, "nozzleTarget", s->nozzle_target);
+    jb_key_num(&b, "bedTemp", s->bed);
+    jb_key_num(&b, "bedTarget", s->bed_target);
+    jb_key_num(&b, "chamberTemp", s->chamber);
+    jb_key_num(&b, "partFanSpeed", s->part_fan);
+    jb_key_num(&b, "auxFanSpeed", s->aux_fan);
+    jb_key_num(&b, "chamberFanSpeed", s->chamber_fan);
+    jb_key_str(&b, "nozzleType", s->nozzle_type);
+    jb_key_num(&b, "nozzleDiameter", s->nozzle_diameter);
+    jb_key_num(&b, "wifiSignal", s->wifi_dbm);
+    jb_key_num(&b, "printError", (double)s->print_error);
+    jb_key_num(&b, "amsCount", s->ams_count);
+
+    jb_raw(&b, ",\"amsUnits\":[");
+    bool first = true;
+    for (int u = 0; u < s->ams_count && u < BS_UNITS; u++) {
+        const bs_unit_t *un = &s->units[u];
+        if (!un->present) continue;
+        jb_raw(&b, "%s{\"index\":%d,\"id\":%d,\"trays\":%d", first ? "" : ",", u, un->id, un->trays);
+        first = false;
+        if (un->humidity_level >= 0) jb_key_num(&b, "humidityLevel", un->humidity_level);
+        if (un->humidity_pct >= 0) jb_key_num(&b, "humidity", un->humidity_pct);
+        if (un->temp > -999) jb_key_num(&b, "temp", un->temp);
+        if (un->info[0]) jb_key_str(&b, "info", un->info);
+        jb_raw(&b, "}");
     }
-    char *js = cJSON_PrintUnformatted(o);
-    cJSON_Delete(o);
-    return js;
+    jb_raw(&b, "]");
+
+    jb_raw(&b, ",\"trays\":[");
+    first = true;
+    for (int i = 0; i < s->tray_count; i++) first = jb_tray(&b, &s->trays[i], i, first);
+    // The external spools, as trays numbered with the printer's ids (254, 255).
+    jb_raw(&b, "],\"externalTrays\":[");
+    first = true;
+    for (int i = 0; i < BS_EXT; i++) first = jb_tray(&b, &s->ext[i], BS_EXT_ID0 + i, first);
+    jb_raw(&b, "]}");
+    if (b.bad) { free(b.p); return NULL; }
+    return b.p;
 }
