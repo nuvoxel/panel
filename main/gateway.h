@@ -1,6 +1,8 @@
 // NuVoxel Panel — the gateway: other machines on the panel's network, reported to
-// nuvoxel.com. Status only: the panel never controls them. The one exception is
-// printing a label the owner sent to a label printer (a Zebra over its raw port).
+// nuvoxel.com. Status only: the panel never controls them. The exceptions are
+// printing a label the owner sent to a label printer (a Zebra over its raw port), and
+// setting a Bambu AMS slot's filament when the owner asks and the printer allows it
+// (gw_bambu.h, bambu_slot.h).
 //
 // The owner picks the panel under "Connected through" on a machine in the web app;
 // nuvoxel.com then sends a retained fiq/s/<hw>/machine/<id>/config naming its
@@ -26,5 +28,8 @@ void gateway_start(void);
 void gateway_config(const char *id, const cJSON *cfg);
 // machine/<id>/print: print job jobId on that machine.
 void gateway_print(const char *id, const char *job_id);
+// machine/<id>/slot: set a Bambu AMS slot's filament (bambu_slot.h); answered on
+// machine/<id>/slot/result.
+void gateway_slot(const char *id, const cJSON *cmd);
 // For the panel's screens: how many machines it reports for.
 int gateway_count(void);
