@@ -138,6 +138,26 @@ void gateway_print(const char *id, const char *job_id)
     }
 }
 
+void gateway_slot(const char *id, const cJSON *cmd)
+{
+    if (!s_mx || !id) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    gw_machine_t *m = find(id);
+    if (m && m->bambu) {
+        gw_bambu_slot(m->bambu, cmd);
+        xSemaphoreGive(s_mx);
+        return;
+    }
+    xSemaphoreGive(s_mx);
+    // Not a Bambu printer this panel bridges: say so, so nuvoxel.com shows the settings.
+    const cJSON *rid = cJSON_GetObjectItem(cmd, "requestId");
+    if (!cJSON_IsString(rid) || strlen(rid->valuestring) >= 40) return;
+    char ch[64], b[200];
+    snprintf(ch, sizeof(ch), "machine/%s/slot/result", id);
+    snprintf(b, sizeof(b), "{\"requestId\":\"%s\",\"status\":\"unsupported\",\"reason\":\"This panel does not bridge that printer\"}", rid->valuestring);
+    fiq_report_publish(ch, b, 1, false);
+}
+
 // ── Zebra: TCP to its raw port ───────────────────────────────────────────────
 static int zb_connect(const char *ip, int port)
 {
