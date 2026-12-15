@@ -29,6 +29,7 @@
 #include "webapi.h"
 #include "gamepad.h"
 #include "gateway.h"
+#include "spoolman.h"
 #include "lp.h"
 #include "ota.h"
 #include "crash.h"
@@ -134,6 +135,7 @@ void app_main(void)
     lp_start();           // a Bluetooth label printer (shares the gamepad's Bluetooth host)      // Bluetooth pad + its link to Spinnvill (wakes the C6 only once a pad is paired)
 #if !CONFIG_FILLA_PANEL_UI_DEMO
     fiq_report_start(g_machine_adapter.fiq_protocol);   // never report made-up demo data
+    spoolman_start();     // a Spoolman on this network, for nuvoxel.com to sync with
     gateway_start();      // other machines on the network, status only (and Zebra labels)
 #endif
     console_start();

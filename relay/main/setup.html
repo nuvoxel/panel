@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NuVoxel Relay</title>
+<style>
+body{margin:0;font:16px/1.5 system-ui,sans-serif;background:#eef2fb;color:#1c2742}
+main{max-width:26rem;margin:0 auto;padding:2rem 1.25rem}
+h1{font-size:1.5rem;margin:0 0 1.25rem}
+section{background:#fff;border-radius:1rem;padding:1.25rem;box-shadow:0 8px 24px #2a3f7a1f}
+label{display:block;font-size:.875rem;font-weight:600;margin:0 0 1rem}
+select,input,button{box-sizing:border-box;width:100%;font:inherit;padding:.7rem .8rem;border-radius:.65rem;border:1px solid #c9d3ea;background:#fff;color:inherit;margin-top:.3rem}
+button{background:#2563d9;color:#fff;border:0;font-weight:600;margin:0}
+button:disabled{opacity:.6}
+p{margin:0 0 1rem}p:last-child{margin:0}
+.code{font:700 2.25rem/1.2 ui-monospace,monospace;letter-spacing:.15em}
+.bad{color:#b3261e}.dim{color:#5b6785;font-size:.875rem}
+footer{margin-top:1rem}
+[hidden]{display:none}
+</style>
+<main>
+<h1>NuVoxel Relay</h1>
+<section id="form" hidden>
+  <form>
+    <p id="msg" class="bad" hidden></p>
+    <label>Wi-Fi network<select id="ssid"><option value="">Looking for networks…</option></select></label>
+    <label id="other" hidden>Network name<input id="name" maxlength="32" autocapitalize="none" autocorrect="off"></label>
+    <label id="pw">Password<input id="pass" type="password" maxlength="63" autocomplete="off"></label>
+    <button>Connect</button>
+  </form>
+</section>
+<section id="info" hidden><div id="text"></div></section>
+<footer class="dim" id="foot"></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id),wait=ms=>new Promise(r=>setTimeout(r,ms));
+let nets=[],trying=0,editing=false;
+const say=(...p)=>$('text').replaceChildren(...p.map(([t,c])=>{const e=document.createElement('p');e.textContent=t;if(c)e.className=c;return e}));
+const problem={wrong_password:'That password was not accepted.',not_found:'That network was not found. The relay uses 2.4 GHz Wi-Fi.',failed:'The relay could not join that network.'};  // pragma: allowlist secret
+async function scan(){
+  try{nets=await(await fetch('/api/scan')).json()}catch{nets=[]}
+  $('ssid').replaceChildren(...nets.map(n=>new Option(n.ssid,n.ssid)),new Option('Another network…',''));
+  pick();
+}
+function pick(){const n=nets.find(n=>n.ssid===$('ssid').value);$('other').hidden=!!n;$('pw').hidden=!!(n&&n.open)}
+$('ssid').onchange=pick;
+$('form').onsubmit=async e=>{
+  e.preventDefault();
+  const b=document.querySelector('button');b.disabled=true;
+  try{
+    const r=await fetch('/api/wifi',{method:'POST',body:JSON.stringify({ssid:$('ssid').value||$('name').value,password:$('pw').hidden?'':$('pass').value})});
+    if(r.ok){trying=Date.now();editing=false}else{$('msg').textContent=await r.text();$('msg').hidden=false}
+  }catch{trying=Date.now();editing=false}
+  b.disabled=false;
+};
+async function tick(){
+  let s;
+  try{s=await(await fetch('/api/state',{signal:AbortSignal.timeout(4000)})).json()}catch{return}
+  $('foot').textContent=s.name+' · '+s.version;
+  const joining=trying&&Date.now()-trying<25000&&(s.wifi==='joining'||Date.now()-trying<4000);
+  if(s.wifi!=='joined'&&s.setup&&!joining){
+    if(trying){$('msg').textContent=problem[s.wifi]||problem.failed;$('msg').hidden=false;trying=0}
+    if(!editing){editing=true;$('form').hidden=false;$('info').hidden=true;scan()}
+    return;
+  }
+  editing=false;$('form').hidden=true;$('info').hidden=false;
+  if(s.wifi!=='joined')say(['Joining '+s.ssid+'…'],['This takes a few seconds. If your phone leaves the relay’s Wi-Fi, join it again.','dim']);
+  else if(s.paired)say(['Connected to '+s.ssid+' and added to your NuVoxel account.'],['You can close this page.','dim']);
+  else if(s.code)say(['Connected to '+s.ssid+'. Now add the relay on nuvoxel.com with this code:'],[s.code,'code'],['Go to nuvoxel.com/hardware/devices and choose Pair a device.','dim']);
+  else say(['Connected to '+s.ssid+'. Getting a code from nuvoxel.com…']);
+}
+(async()=>{for(;;){await tick();await wait(1500)}})();
+</script>
+</html>
