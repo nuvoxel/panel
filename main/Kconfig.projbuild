@@ -149,6 +149,14 @@ menu "FillaPanel"
             depends on FILLA_PANEL_FIQ_ENABLE
             default "wss://mqtt.nuvoxel.com/mqtt"
 
+        config FILLA_PANEL_FIQ_SKU
+            string "SKU reported to nuvoxel.com"
+            default "nuvoxel-panel"
+
+        config FILLA_PANEL_FIQ_HW_PREFIX
+            string "Hardware id prefix (before the MAC; at most 6 characters)"
+            default "panel"
+
         config FILLA_PANEL_FIQ_API_URL
             string "API base URL (registration)"
             depends on FILLA_PANEL_FIQ_ENABLE
