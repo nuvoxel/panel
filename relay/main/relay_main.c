@@ -1,4 +1,4 @@
-// NuVoxel Relay — the Panel's network side on a plain ESP32-S3: it connects nuvoxel.com
+// NuVoxel Relay — the Panel's network side on a plain ESP32 board: it connects nuvoxel.com
 // to the Spoolman, printers and machines on its network. No screen: it is set up from a
 // phone, over its own Wi-Fi. See relay/README.md.
 #include <stdio.h>
@@ -25,7 +25,13 @@
 
 static const char *TAG = "relay";
 
-#define BOOT_BUTTON   GPIO_NUM_0     // on every S3 board: held 5 s, it forgets the Wi-Fi
+// The BOOT button, which every board has on the same pin for its chip. Held 5 s, it
+// forgets the Wi-Fi.
+#if CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S3
+#define BOOT_BUTTON   GPIO_NUM_0
+#else
+#define BOOT_BUTTON   GPIO_NUM_9
+#endif
 #define FORGET_MS     5000
 
 static void on_ip(void *arg, esp_event_base_t base, int32_t id, void *data)
@@ -65,6 +71,7 @@ void app_main(void)
     relay_wifi_start(host, ap);
     mdns_lite_set_hostname(host);
     relay_web_start();
+    relay_usb_start();
     fiq_report_start(g_machine_adapter.fiq_protocol);
     spoolman_start();
     gateway_start();

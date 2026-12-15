@@ -1,6 +1,6 @@
 # NuVoxel Relay
 
-The [NuVoxel Panel](../README.md)'s network side on a plain ESP32-S3 board, with no
+The [NuVoxel Panel](../README.md)'s network side on a plain ESP32 board, with no
 screen and no machine wired to it. It connects nuvoxel.com to things on your own
 network:
 
@@ -10,7 +10,15 @@ network:
 
 ## What you need
 
-Any ESP32-S3 board with at least 4 MB of flash, and 2.4 GHz Wi-Fi. PSRAM is not needed.
+An ESP32-S3, ESP32, ESP32-C3 or ESP32-C6 board with at least 4 MB of flash, and 2.4 GHz
+Wi-Fi. PSRAM is not needed. It has run on a real ESP32-S3; the others build, but nobody has
+tried them on a board yet.
+
+## Install from the browser
+
+In Chrome or Edge on a computer, go to nuvoxel.com, Settings, ESP32 bridge
+(nuvoxel.com/settings/bridge). Choose the board, install over USB, choose your Wi-Fi, and
+press Pair. It offers the boards that are in the newest signed release.
 
 ## Install the ready-made build
 
@@ -40,21 +48,18 @@ The file's checksum is in `firmware/nuvoxel-relay-s3.bin.sha256`.
 ```sh
 source ~/esp/esp-idf/export.sh        # ESP-IDF 5.5.5
 cd relay
-idf.py build
-idf.py -p PORT flash
+./build-all.sh esp32s3                # or esp32, esp32c3, esp32c6; none builds all four
+esptool.py -p PORT write_flash 0x0 dist/nuvoxel-relay-s3-factory.bin
 ```
 
-To remake the ready-made file after a build:
-
-```sh
-cd build
-esptool.py --chip esp32s3 merge_bin -o ../firmware/nuvoxel-relay-s3.bin @flash_args
-cd ../firmware && shasum -a 256 nuvoxel-relay-s3.bin > nuvoxel-relay-s3.bin.sha256
-```
+For a release, give `nv-release` both files of each chip from `dist/`.
 
 `nv_update` is needed next to this repo, as for the Panel (see ../COMPONENTS.md).
 
 ## Set it up
+
+Over USB, any installer that speaks [Improv](https://www.improv-wifi.com/serial/) can give
+it your Wi-Fi: nuvoxel.com's does. Without one, use a phone:
 
 1. Power the board. On your phone, join the Wi-Fi **NuVoxel-Relay-XXXX**. The setup page
    opens by itself; if it doesn't, go to http://192.168.4.1.

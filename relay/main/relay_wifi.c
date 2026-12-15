@@ -231,6 +231,7 @@ void relay_wifi_scan_json(cJSON *list)
             cJSON *o = cJSON_CreateObject();
             cJSON_AddStringToObject(o, "ssid", (char *)r[i].ssid);
             cJSON_AddBoolToObject(o, "open", r[i].authmode == WIFI_AUTH_OPEN);
+            cJSON_AddNumberToObject(o, "rssi", r[i].rssi);
             cJSON_AddItemToArray(list, o);
         }
     } else esp_wifi_clear_ap_list();

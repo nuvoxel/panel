@@ -16,7 +16,7 @@ ESP-IDF v5.5.5.
 
 ## Without a screen
 
-[NuVoxel Relay](relay/README.md) is the same network side on any ESP32-S3 board: it
+[NuVoxel Relay](relay/README.md) is the same network side on a plain ESP32 board: it
 connects nuvoxel.com to a Spoolman, printers and machines on your network. A ready-made
 build and the steps to install and set it up are [there](relay/README.md).
 
