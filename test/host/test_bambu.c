@@ -227,6 +227,26 @@ int main(int argc, char **argv)
     assert(count(r, "trays") == 5 && slot(r, "trays", 4) && !slot(r, "trays", 8) && !slot(r, "trays", 12));
     assert(!strcmp(sval(slot(r, "trays", 4), "variantId"), "A00-W01"));
     cJSON_Delete(r);
+    // Drying, as the same H2D reported it: the HT's tray reads empty, and the unit
+    // says what it dries, at what and for how long. Nothing once it is done.
+    merge_str(&live, "{\"print\":{\"ams\":{\"ams\":[{\"id\":\"128\",\"dry_time\":418,\"info\":\"51942124\","
+                     "\"dry_setting\":{\"dry_duration\":18,\"dry_filament\":\"TPU-AMS\",\"dry_temperature\":75},"
+                     "\"tray\":[{\"id\":\"0\",\"state\":10}]}]}}}");
+    r = relay(&live);
+    assert(!slot(r, "trays", 4));
+    const cJSON *units = cJSON_GetObjectItem(r, "amsUnits");
+    assert(!cJSON_GetObjectItem(cJSON_GetArrayItem(units, 0), "drying"));
+    const cJSON *dry = cJSON_GetObjectItem(cJSON_GetArrayItem(units, 1), "drying");
+    assert(dry && !strcmp(sval(dry, "filament"), "TPU-AMS"));
+    assert(cJSON_GetObjectItem(dry, "temp")->valueint == 75 && cJSON_GetObjectItem(dry, "hours")->valueint == 18);
+    assert(cJSON_GetObjectItem(dry, "minutesLeft")->valueint == 418);
+    cJSON_Delete(r);
+    merge_str(&live, "{\"print\":{\"ams\":{\"ams\":[{\"id\":\"128\",\"dry_time\":0,"
+                     "\"dry_setting\":{\"dry_duration\":-1,\"dry_filament\":\"\",\"dry_temperature\":-1}}]}}}");
+    r = relay(&live);
+    assert(!cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(r, "amsUnits"), 1), "drying"));
+    cJSON_Delete(r);
+
     // And plugged back in: the full report gives the same relay as at the start.
     replay(&live, "live-h2d-full.json");
     after = bambu_status_json(&live);

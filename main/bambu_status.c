@@ -184,6 +184,11 @@ static void merge_units(bambu_status_t *s, const cJSON *list, bool complete)
         NUM(unit, "humidity_raw", un->humidity_pct, int);
         NUM(unit, "temp", un->temp, float);
         str(unit, "info", un->info, sizeof(un->info));
+        NUM(unit, "dry_time", un->dry_left_min, int);
+        const cJSON *dry = cJSON_GetObjectItem(unit, "dry_setting");
+        NUM(dry, "dry_temperature", un->dry_temp, int);
+        NUM(dry, "dry_duration", un->dry_hours, int);
+        str(dry, "dry_filament", un->dry_filament, sizeof(un->dry_filament));
         const cJSON *trays = cJSON_GetObjectItem(unit, "tray");
         int k = 0;
         const cJSON *t;
@@ -366,6 +371,13 @@ char *bambu_status_json(const bambu_status_t *s)
         if (un->humidity_pct >= 0) jb_key_num(&b, "humidity", un->humidity_pct);
         if (un->temp > -999) jb_key_num(&b, "temp", un->temp);
         if (un->info[0]) jb_key_str(&b, "info", un->info);
+        if (un->dry_left_min > 0) {
+            jb_raw(&b, ",\"drying\":{\"minutesLeft\":%d", un->dry_left_min);
+            if (un->dry_temp > 0) jb_key_num(&b, "temp", un->dry_temp);
+            if (un->dry_hours > 0) jb_key_num(&b, "hours", un->dry_hours);
+            if (un->dry_filament[0]) jb_key_str(&b, "filament", un->dry_filament);
+            jb_raw(&b, "}");
+        }
         jb_raw(&b, "}");
     }
     jb_raw(&b, "]");
