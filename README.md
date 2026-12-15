@@ -14,6 +14,11 @@ ESP-IDF v5.5.5.
 * **hardware/**: the printed enclosure (OpenSCAD source and STLs), with a Z1
   mount and a table stand.
 
+## Without a screen
+
+[NuVoxel Relay](relay/README.md) is the same network side on any ESP32-S3 board: it
+connects nuvoxel.com to a Spoolman, printers and machines on your network.
+
 ## Build
 
 ```sh
