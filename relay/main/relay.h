@@ -14,3 +14,4 @@ void relay_wifi_scan_json(cJSON *list);                     // the networks arou
 const char *relay_wifi_state(void);                         // "setup", "joining", "joined", "wrong_password", "not_found", "failed"
 
 void relay_web_start(void);
+void relay_usb_start(void);                                 // Wi-Fi from the browser installer, over USB
