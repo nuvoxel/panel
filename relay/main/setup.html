@@ -36,7 +36,7 @@ footer{margin-top:1rem}
 const $=id=>document.getElementById(id),wait=ms=>new Promise(r=>setTimeout(r,ms));
 let nets=[],trying=0,editing=false;
 const say=(...p)=>$('text').replaceChildren(...p.map(([t,c])=>{const e=document.createElement('p');e.textContent=t;if(c)e.className=c;return e}));
-const problem={wrong_password:'That password was not accepted.',not_found:'That network was not found. The relay uses 2.4 GHz Wi-Fi.',failed:'The relay could not join that network.'};
+const problem={wrong_password:'That password was not accepted.',not_found:'That network was not found. The relay uses 2.4 GHz Wi-Fi.',failed:'The relay could not join that network.'};  // pragma: allowlist secret
 async function scan(){
   try{nets=await(await fetch('/api/scan')).json()}catch{nets=[]}
   $('ssid').replaceChildren(...nets.map(n=>new Option(n.ssid,n.ssid)),new Option('Another network…',''));
