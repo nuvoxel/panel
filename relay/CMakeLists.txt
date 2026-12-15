@@ -25,5 +25,7 @@ set(EXTRA_COMPONENT_DIRS "${_links}")
 
 # One version for the Panel and the relay: they are released together.
 file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/../version.txt" PROJECT_VER LIMIT_COUNT 1)
+# Configure again when it changes: a kept build folder otherwise keeps the old version.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/../version.txt")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(nuvoxel_relay)
