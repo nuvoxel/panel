@@ -154,55 +154,77 @@ void gw_bambu_stop(gw_bambu_t *b)
     free(b);
 }
 
+// From the gateway task. Never publishes while holding b->mx: the MQTT client holds
+// its own lock while on_event waits for b->mx, and publishing needs that lock.
+static void slot_publish(gw_bambu_t *b, const char *req, const char *status, const char *reason)
+{
+    char ch[64];
+    snprintf(ch, sizeof(ch), "machine/%s/slot/result", b->id);
+    char *js = bambu_slot_result(req, status, reason, 0);
+    if (js) fiq_report_publish(ch, js, 1, false);
+    free(js);
+    ESP_LOGI(TAG, "%s: slot setting %s: %s, %s", b->serial, req, status, reason);
+}
+
 void gw_bambu_slot(gw_bambu_t *b, const cJSON *cmd)
 {
     if (!b) return;
     const cJSON *rid = cJSON_GetObjectItem(cmd, "requestId");
     if (!cJSON_IsString(rid) || !rid->valuestring[0] || strlen(rid->valuestring) >= sizeof(b->slot_req)) return;
+    const char *req = rid->valuestring;
+    if (!b->connected) { slot_publish(b, req, "printer_offline", "The panel cannot reach the printer"); return; }
+    char seq[12], err[64] = "";
+    snprintf(seq, sizeof(seq), "%u", 20000u + (b->slot_count++ % 10000u));
+    char *js = bambu_slot_request(cmd, seq, err, sizeof(err));
+    if (!js) { slot_publish(b, req, "failed", err); return; }
+
+    // Waiting for the answer before sending, so an answer cannot come too early.
     xSemaphoreTake(b->mx, portMAX_DELAY);
-    if (!b->connected) {
-        slot_answer(b, rid->valuestring, "printer_offline", "The panel cannot reach the printer", 0);
-    } else if (b->slot_req[0]) {
-        slot_answer(b, rid->valuestring, "failed", "Another slot setting is waiting for the printer", 0);
-    } else {
-        char seq[12], err[64] = "";
-        snprintf(seq, sizeof(seq), "%u", 20000u + (b->slot_count++ % 10000u));
-        char *js = bambu_slot_request(cmd, seq, err, sizeof(err));
-        if (!js) {
-            slot_answer(b, rid->valuestring, "failed", err, 0);
-        } else {
-            char t[64];
-            snprintf(t, sizeof(t), "device/%s/request", b->serial);
-            if (esp_mqtt_client_publish(b->c, t, js, 0, 0, 0) < 0) {
-                slot_answer(b, rid->valuestring, "printer_offline", "Sending to the printer failed", 0);
-            } else {
-                strlcpy(b->slot_req, rid->valuestring, sizeof(b->slot_req));
-                strlcpy(b->slot_seq, seq, sizeof(b->slot_seq));
-                b->slot_deadline_us = esp_timer_get_time() + SLOT_WAIT_US;
-                ESP_LOGI(TAG, "%s: slot setting %s sent (sequence %s)", b->serial, b->slot_req, seq);
-            }
-            free(js);
-        }
+    bool busy = b->slot_req[0] || b->slot_result_ready;
+    if (!busy) {
+        strlcpy(b->slot_req, req, sizeof(b->slot_req));
+        strlcpy(b->slot_seq, seq, sizeof(b->slot_seq));
+        b->slot_deadline_us = esp_timer_get_time() + SLOT_WAIT_US;
     }
     xSemaphoreGive(b->mx);
+    if (busy) {
+        slot_publish(b, req, "failed", "Another slot setting is waiting for the printer");
+    } else {
+        char t[64];
+        snprintf(t, sizeof(t), "device/%s/request", b->serial);
+        ESP_LOGI(TAG, "%s: sending slot setting %s (sequence %s)", b->serial, req, seq);
+        if (esp_mqtt_client_publish(b->c, t, js, 0, 0, 0) < 0) {
+            xSemaphoreTake(b->mx, portMAX_DELAY);
+            b->slot_req[0] = 0;
+            xSemaphoreGive(b->mx);
+            slot_publish(b, req, "printer_offline", "Sending to the printer failed");
+        }
+    }
+    free(js);
 }
 
 void gw_bambu_tick(gw_bambu_t *b)
 {
     if (!b) return;
     int64_t now = esp_timer_get_time();
-    // A slot setting's answer, or none in time.
+    // A slot setting's answer, or none in time. Copied out, then published unlocked.
+    char res[sizeof(b->slot_result)] = "";
     xSemaphoreTake(b->mx, portMAX_DELAY);
     if (b->slot_req[0] && now > b->slot_deadline_us) {
         slot_answer(b, b->slot_req, "no_reply", "The printer did not answer", 0);
         b->slot_req[0] = 0;
     }
-    if (b->slot_result_ready) {
-        char ch[64];
-        snprintf(ch, sizeof(ch), "machine/%s/slot/result", b->id);
-        if (fiq_report_publish(ch, b->slot_result, 1, false)) b->slot_result_ready = false;
-    }
+    if (b->slot_result_ready) strlcpy(res, b->slot_result, sizeof(res));
     xSemaphoreGive(b->mx);
+    if (res[0]) {
+        char rch[64];
+        snprintf(rch, sizeof(rch), "machine/%s/slot/result", b->id);
+        if (fiq_report_publish(rch, res, 1, false)) {
+            xSemaphoreTake(b->mx, portMAX_DELAY);
+            b->slot_result_ready = false;
+            xSemaphoreGive(b->mx);
+        }
+    }
     if (b->connected && now - b->pushall_us > PUSHALL_US) pushall(b);
     bool due = (b->dirty && now - b->sent_us >= REPORT_MIN_US) || now - b->sent_us >= REPORT_MAX_US;
     if (!due) return;

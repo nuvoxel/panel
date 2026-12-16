@@ -5,6 +5,7 @@
 #include "fiq_report.h"
 #include "zebra_hs.h"
 #include "gw_bambu.h"
+#include "bambu_slot.h"
 #include "ruida_proto.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,7 +19,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
-#include "freertos/semphr.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -58,7 +58,11 @@ typedef struct {
 typedef struct { char id[40]; char job[40]; } gw_job_t;
 
 static EXT_RAM_BSS_ATTR gw_machine_t s_m[GW_MAX];   // 8 KB: in PSRAM
-static SemaphoreHandle_t s_mx;
+// Only the gateway task touches s_m. What nuvoxel.com sends is queued for it: the
+// MQTT client holds its own lock while it delivers a message, and publishing needs
+// that lock, so a handler that waited for this task could stop both for good.
+typedef struct { char id[40]; bool slot; cJSON *o; } gw_cmd_t;
+static QueueHandle_t     s_cmds;
 static QueueHandle_t     s_jobs;
 
 int gateway_count(void)
@@ -74,35 +78,43 @@ static gw_machine_t *find(const char *id)
     return NULL;
 }
 
-void gateway_config(const char *id, const cJSON *cfg)
+static void queue_cmd(const char *id, const cJSON *o, bool slot)
 {
-    if (!s_mx || !id || !id[0] || strlen(id) >= sizeof(s_m[0].id)) return;
+    if (!s_cmds || !id || !id[0] || strlen(id) >= sizeof(s_m[0].id)) return;
+    gw_cmd_t c = { .slot = slot, .o = cJSON_Duplicate(o, true) };
+    strlcpy(c.id, id, sizeof(c.id));
+    if (c.o && xQueueSend(s_cmds, &c, 0) == pdTRUE) return;
+    cJSON_Delete(c.o);
+    ESP_LOGW(TAG, "%s: too many messages waiting, one dropped", id);
+}
+
+void gateway_config(const char *id, const cJSON *cfg) { queue_cmd(id, cfg, false); }
+void gateway_slot(const char *id, const cJSON *cmd)   { queue_cmd(id, cmd, true); }
+
+static void apply_config(const char *id, const cJSON *cfg)
+{
     const cJSON *proto = cJSON_GetObjectItem(cfg, "protocol");
     const cJSON *ip = cJSON_GetObjectItem(cfg, "ip");
     const cJSON *port = cJSON_GetObjectItem(cfg, "port");
-    xSemaphoreTake(s_mx, portMAX_DELAY);
     gw_machine_t *m = find(id);
     bool remove = !cJSON_IsString(proto) || !cJSON_IsString(ip) || !ip->valuestring[0];
     if (remove) {
         if (m) { ESP_LOGI(TAG, "no longer reporting for %s (%s)", m->id, m->proto); gw_bambu_stop(m->bambu); memset(m, 0, sizeof(*m)); }
-        xSemaphoreGive(s_mx);
         return;
     }
     bool bambu = !strcmp(proto->valuestring, "bambu");
     bool ruida = !strcmp(proto->valuestring, "ruida");
     if (strcmp(proto->valuestring, "zebra") && !bambu && !ruida) {
         ESP_LOGW(TAG, "%s: protocol %s is not supported yet", id, proto->valuestring);
-        xSemaphoreGive(s_mx);
         return;
     }
     const cJSON *serial = cJSON_GetObjectItem(cfg, "serialNumber"), *access = cJSON_GetObjectItem(cfg, "accessCode");
     if (bambu && (!cJSON_IsString(serial) || !cJSON_IsString(access) || !serial->valuestring[0] || !access->valuestring[0])) {
         ESP_LOGW(TAG, "%s: a Bambu printer needs its serial number and access code", id);
-        xSemaphoreGive(s_mx);
         return;
     }
     if (!m) for (int i = 0; i < GW_MAX && !m; i++) if (!s_m[i].used) m = &s_m[i];
-    if (!m) { ESP_LOGW(TAG, "%s: already reporting for %d machines", id, GW_MAX); xSemaphoreGive(s_mx); return; }
+    if (!m) { ESP_LOGW(TAG, "%s: already reporting for %d machines", id, GW_MAX); return; }
     bool same = m->used && !strcmp(m->ip, ip->valuestring) && !strcmp(m->proto, proto->valuestring) &&
                 (!bambu || (!strcmp(m->serial, serial->valuestring) && !strcmp(m->access, access->valuestring)));
     if (!same) {
@@ -121,7 +133,6 @@ void gateway_config(const char *id, const cJSON *cfg)
     }
     m->port = cJSON_IsNumber(port) && port->valueint > 0 && port->valueint < 65536 && !ruida ? port->valueint
             : ruida ? 50200 : 9100;
-    xSemaphoreGive(s_mx);
 }
 
 void gateway_print(const char *id, const char *job_id)
@@ -138,24 +149,27 @@ void gateway_print(const char *id, const char *job_id)
     }
 }
 
-void gateway_slot(const char *id, const cJSON *cmd)
+static void apply_slot(const char *id, const cJSON *cmd)
 {
-    if (!s_mx || !id) return;
-    xSemaphoreTake(s_mx, portMAX_DELAY);
     gw_machine_t *m = find(id);
-    if (m && m->bambu) {
-        gw_bambu_slot(m->bambu, cmd);
-        xSemaphoreGive(s_mx);
-        return;
-    }
-    xSemaphoreGive(s_mx);
+    if (m && m->bambu) { gw_bambu_slot(m->bambu, cmd); return; }
     // Not a Bambu printer this panel bridges: say so, so nuvoxel.com shows the settings.
     const cJSON *rid = cJSON_GetObjectItem(cmd, "requestId");
     if (!cJSON_IsString(rid) || strlen(rid->valuestring) >= 40) return;
-    char ch[64], b[200];
+    char ch[64];
     snprintf(ch, sizeof(ch), "machine/%s/slot/result", id);
-    snprintf(b, sizeof(b), "{\"requestId\":\"%s\",\"status\":\"unsupported\",\"reason\":\"This panel does not bridge that printer\"}", rid->valuestring);
-    fiq_report_publish(ch, b, 1, false);
+    char *js = bambu_slot_result(rid->valuestring, "unsupported", "This panel does not bridge that printer", 0);
+    if (js) fiq_report_publish(ch, js, 1, false);
+    free(js);
+}
+
+static void run_cmds(void)
+{
+    gw_cmd_t c;
+    while (xQueueReceive(s_cmds, &c, 0) == pdTRUE) {
+        if (c.slot) apply_slot(c.id, c.o); else apply_config(c.id, c.o);
+        cJSON_Delete(c.o);
+    }
 }
 
 // ── Zebra: TCP to its raw port ───────────────────────────────────────────────
@@ -440,10 +454,8 @@ static const char *zb_send_zpl(const gw_machine_t *m, const uint8_t *zpl, size_t
 
 static void do_print(const gw_job_t *j)
 {
-    xSemaphoreTake(s_mx, portMAX_DELAY);
     gw_machine_t *mp = find(j->id), m;
     if (mp) { mp->printing = true; m = *mp; }
-    xSemaphoreGive(s_mx);
     if (!mp) { print_status(j->job, "failed", "The panel does not report for that printer"); return; }
     ESP_LOGI(TAG, "printing job %s on %s (%s)", j->job, m.name[0] ? m.name : m.ip, m.ip);
     print_status(j->job, "printing", NULL);
@@ -474,9 +486,7 @@ static void do_print(const gw_job_t *j)
     if (why) ESP_LOGW(TAG, "job %s failed: %s (HTTP %d, %u bytes)", j->job, why, st, (unsigned)len);
     print_status(j->job, why ? "failed" : "done", why);
     vTaskDelay(pdMS_TO_TICKS(ZB_SETTLE_MS));
-    xSemaphoreTake(s_mx, portMAX_DELAY);
     if ((mp = find(j->id))) mp->printing = false;
-    xSemaphoreGive(s_mx);
 }
 
 static void task(void *arg)
@@ -484,7 +494,9 @@ static void task(void *arg)
     (void)arg;
     for (;;) {
         gw_job_t j;
-        if (xQueueReceive(s_jobs, &j, pdMS_TO_TICKS(500)) == pdTRUE) do_print(&j);
+        bool job = xQueueReceive(s_jobs, &j, pdMS_TO_TICKS(500)) == pdTRUE;
+        run_cmds();             // first: a job may be for a printer just added
+        if (job) do_print(&j);
         int64_t now = esp_timer_get_time();
         static int64_t heap_log_us;
         if (now - heap_log_us >= 300000000LL) {
@@ -497,28 +509,24 @@ static void task(void *arg)
         }
         if (!fiq_report_registered()) continue;
         for (int i = 0; i < GW_MAX; i++) {
-            xSemaphoreTake(s_mx, portMAX_DELAY);
-            if (s_m[i].used && s_m[i].bambu) { gw_bambu_tick(s_m[i].bambu); xSemaphoreGive(s_mx); continue; }
+            if (s_m[i].used && s_m[i].bambu) { gw_bambu_tick(s_m[i].bambu); continue; }
             bool due = s_m[i].used && now - s_m[i].poll_us >= ZB_POLL_US;
             gw_machine_t m = s_m[i];
-            xSemaphoreGive(s_mx);
             if (!due) continue;
             if (!strcmp(m.proto, "ruida")) rd_poll(&m); else zb_poll(&m);
             // Keep what the poll learned unless the config changed meanwhile.
-            xSemaphoreTake(s_mx, portMAX_DELAY);
             if (s_m[i].used && !strcmp(s_m[i].id, m.id) && !strcmp(s_m[i].ip, m.ip)) {
                 bool printing = s_m[i].printing;
                 s_m[i] = m;
                 s_m[i].printing = printing;
             }
-            xSemaphoreGive(s_mx);
         }
     }
 }
 
 void gateway_start(void)
 {
-    s_mx = xSemaphoreCreateMutex();
+    s_cmds = xQueueCreate(32, sizeof(gw_cmd_t));
     s_jobs = xQueueCreate(8, sizeof(gw_job_t));
     // Stack in PSRAM: this task never writes flash (which needs an internal stack).
     psram_task(task, "gateway", 16384, NULL, 3, NULL);
