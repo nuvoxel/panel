@@ -32,7 +32,7 @@ static const char *TAG = "gateway";
                                      // still fires runs against the last job's settings
 #define ZB_MAX_BITMAP  (256 * 1024)  // a 4 x 8 in label at 300 dpi is ~360 KB: wider is refused
 
-#define RD_SETTINGS 18
+#define RD_SETTINGS 91
 
 typedef struct {
     bool    used;
@@ -55,7 +55,7 @@ typedef struct {
     uint64_t rd_bed_x, rd_bed_y, rd_laser_s, rd_last_job_ms;   // slow reads
     uint64_t rd_on_s, rd_travel_x, rd_travel_y;
     uint32_t rd_set[RD_SETTINGS];  // machine settings, in rd_settings' order
-    uint32_t rd_set_have;          // a bit for each one read
+    bool     rd_set_have[RD_SETTINGS];
     bool    rd_busy;               // a job was running at the last poll
     int64_t rd_job_start_us;
 } gw_machine_t;
@@ -306,15 +306,21 @@ static void report(gw_machine_t *m, const char *json)
 #define RD_CARD     0x057E
 #define RD_FIRMWARE 0x057F
 
-// Machine settings, as LightBurn's Machine Settings window names them, each checked
-// against it on the RDC8445S. Read only: the gateway never writes one.
-static const struct { uint16_t addr; uint16_t div; const char *key; } rd_settings[RD_SETTINGS] = {
-    {0x0005, 1000, "idleSpeed"},       {0x020A, 1000, "idleAccel"},       {0x0203, 1000, "idleDelayMs"},
-    {0x0201, 1000, "startSpeed"},      {0x0209, 1000, "minAccel"},        {0x0202, 1000, "maxAccel"},
-    {0x021A, 1,    "accelFactor"},     {0x021C, 1,    "g0AccelFactor"},   {0x021B, 1,    "speedFactor"},
-    {0x0224, 1000, "engraveStartX"},   {0x0234, 1000, "engraveStartY"},   {0x0225, 1000, "engraveAccelX"},
-    {0x0235, 1000, "engraveAccelY"},   {0x000E, 1000, "lineShiftSpeed"},  {0x000B, 10,   "faculaPercent"},
-    {0x0237, 1,    "engraveFactor"},   {0x021F, 1000, "rotaryPulses"},    {0x0221, 1000, "rotaryDiameter"},
+// Machine settings: the registers behind LightBurn's Machine Settings window, all checked
+// against its saved settings on the RDC8445S. They go up as the controller gives them,
+// keyed by address as in LightBurn's file ("26": 710000); nuvoxel.com names them.
+// Read only: the gateway never writes one.
+static const uint16_t rd_settings[RD_SETTINGS] = {
+    0x0004, 0x0005, 0x000B, 0x000C, 0x000E, 0x0010, 0x0011, 0x0012, 0x0013, 0x0017,
+    0x0018, 0x0019, 0x001A, 0x001B, 0x001C, 0x001D, 0x0020, 0x0021, 0x0023, 0x0024,
+    0x0025, 0x0026, 0x0027, 0x0028, 0x0029, 0x002A, 0x002B, 0x0030, 0x0031, 0x0033,
+    0x0034, 0x0035, 0x0036, 0x0037, 0x0038, 0x0039, 0x003A, 0x003B, 0x0040, 0x0041,
+    0x0043, 0x0044, 0x0045, 0x0046, 0x0047, 0x0048, 0x0049, 0x004A, 0x0050, 0x0051,
+    0x0053, 0x0054, 0x0055, 0x0056, 0x0057, 0x0058, 0x0059, 0x005A, 0x0200, 0x0201,
+    0x0202, 0x0203, 0x0209, 0x020A, 0x020E, 0x0215, 0x0216, 0x021A, 0x021B, 0x021C,
+    0x021F, 0x0221, 0x0224, 0x0225, 0x0226, 0x022D, 0x0231, 0x0232, 0x0233, 0x0234,
+    0x0235, 0x0237, 0x0238, 0x023D, 0x0240, 0x0241, 0x0242, 0x0243, 0x030F, 0x0351,
+    0x0352,
 };
 
 static bool rd_read(int s, uint16_t addr, uint64_t *v, char *str, size_t cap)
@@ -357,9 +363,9 @@ static void rd_poll(gw_machine_t *m)
             rd_read(s, RD_LAST_JOB, &m->rd_last_job_ms, NULL, 0);
             for (int i = 0; i < RD_SETTINGS; i++) {
                 uint64_t v;
-                if (!rd_read(s, rd_settings[i].addr, &v, NULL, 0)) break;   // the link is gone: next time
+                if (!rd_read(s, rd_settings[i], &v, NULL, 0)) break;   // the link is gone: next time
                 if (v == RD_NONE) continue;
-                m->rd_set[i] = (uint32_t)v; m->rd_set_have |= 1u << i;
+                m->rd_set[i] = (uint32_t)v; m->rd_set_have[i] = true;
             }
         }
         ok = rd_read(s, RD_STATUS, &st, NULL, 0) && rd_read(s, RD_WORKTIME, &work, NULL, 0) &&
@@ -391,14 +397,14 @@ static void rd_poll(gw_machine_t *m)
     char prog[48] = "";
     if (job && have_prog && len > 0 && len < (1ull << 31) && done <= len)
         snprintf(prog, sizeof(prog), "\"job\":{\"progress\":%.1f},", 100.0 * (double)done / (double)len);
-    char set[512]; int sn = 0;
-    for (int i = 0; i < RD_SETTINGS; i++)
-        if ((m->rd_set_have & (1u << i)) && sn < (int)sizeof(set))
-            sn += snprintf(set + sn, sizeof(set) - sn, "%s\"%s\":%g", sn ? "," : "", rd_settings[i].key,
-                           m->rd_set[i] / (double)rd_settings[i].div);
-    if (sn >= (int)sizeof(set)) set[0] = 0;   // never half a setting
-    else set[sn] = 0;
-    char js[1280];
+    static EXT_RAM_BSS_ATTR char set[1400], js[2200];   // only this task's: off its stack
+    int sn = 0; set[0] = 0;
+    for (int i = 0; i < RD_SETTINGS; i++) {
+        if (!m->rd_set_have[i]) continue;
+        int k = snprintf(set + sn, sizeof(set) - sn, "%s\"%x\":%lu", sn ? "," : "", rd_settings[i], (unsigned long)m->rd_set[i]);
+        if (k >= (int)sizeof(set) - sn) { set[sn] = 0; break; }   // never half a setting
+        sn += k;
+    }
     snprintf(js, sizeof(js),
              "{\"state\":\"%s\",\"message\":\"%s\",%s\"model\":\"%s\",\"firmware\":\"%s\","
              "\"position\":{\"x\":%.3f,\"y\":%.3f,\"z\":%.3f},\"moving\":%s,"
