@@ -32,6 +32,8 @@ static const char *TAG = "gateway";
                                      // still fires runs against the last job's settings
 #define ZB_MAX_BITMAP  (256 * 1024)  // a 4 x 8 in label at 300 dpi is ~360 KB: wider is refused
 
+#define RD_SETTINGS 18
+
 typedef struct {
     bool    used;
     char    id[40];
@@ -46,11 +48,14 @@ typedef struct {
     char    model[24], firmware[24], name[40];
     int     dpi, width_dots;
     int64_t info_us, poll_us, sent_us;
-    char    last_json[704];
+    uint32_t last_sum;             // of the last status sent: an unchanged one waits
     bool    printing;              // a label of ours is going to it now
     uint64_t rd_work;              // ruida: the work-time counter at the last poll
     bool    rd_have_work;
     uint64_t rd_bed_x, rd_bed_y, rd_laser_s, rd_last_job_ms;   // slow reads
+    uint64_t rd_on_s, rd_travel_x, rd_travel_y;
+    uint32_t rd_set[RD_SETTINGS];  // machine settings, in rd_settings' order
+    uint32_t rd_set_have;          // a bit for each one read
     bool    rd_busy;               // a job was running at the last poll
     int64_t rd_job_start_us;
 } gw_machine_t;
@@ -259,11 +264,13 @@ static void zb_info(gw_machine_t *m)
 static void report(gw_machine_t *m, const char *json)
 {
     int64_t now = esp_timer_get_time();
-    if (!strcmp(json, m->last_json) && now - m->sent_us < GW_REPORT_US) return;
+    uint32_t sum = 2166136261u;   // FNV-1a: keeping the text itself cost over 5 KB
+    for (const char *p = json; *p; p++) sum = (sum ^ (uint8_t)*p) * 16777619u;
+    if (m->sent_us && sum == m->last_sum && now - m->sent_us < GW_REPORT_US) return;
     char ch[64];
     snprintf(ch, sizeof(ch), "machine/%s", m->id);
     if (fiq_report_publish(ch, json, 0, false)) {
-        strlcpy(m->last_json, json, sizeof(m->last_json));
+        m->last_sum = sum;
         m->sent_us = now;
     }
 }
@@ -274,7 +281,8 @@ static void report(gw_machine_t *m, const char *json)
 // over UDP, so a short read now and then leaves it alone.
 
 // Addresses and bits as laser-cutterd (github.com/romkey/laser-cutterd) and
-// meerk40t read them; all but 0620/0621 checked against the RDC8445S.
+// meerk40t read them; all but the paused bit checked against the RDC8445S, a real job
+// and LightBurn's machine info.
 #define RD_STATUS   0x0400   // bits below
 #define RD_ST_JOB     0x00000001u
 #define RD_ST_PAUSED  0x00000002u   // meerk40t calls it "part end"
@@ -282,7 +290,10 @@ static void report(gw_machine_t *m, const char *json)
 #define RD_WORKTIME 0x0402   // total processing time, s
 #define RD_LAST_JOB 0x0408   // the last job's time, ms
 #define RD_LASER_S  0x0411   // total laser-on time, s
-#define RD_JOB_LEN  0x0620   // job length / done: progress (unverified; junk while idle)
+#define RD_ON_TIME  0x0401   // total powered-on time, s
+#define RD_TRAVEL_X 0x0423   // total travel, m
+#define RD_TRAVEL_Y 0x0433
+#define RD_JOB_LEN  0x0620   // job length / done, mm: progress (junk before the first job)
 #define RD_JOB_DONE 0x0621
 #define RD_BED_X    0x0026   // travel, um
 #define RD_BED_Y    0x0036
@@ -291,8 +302,20 @@ static void report(gw_machine_t *m, const char *json)
 #define RD_POS_X    0x0421   // um
 #define RD_POS_Y    0x0431
 #define RD_POS_Z    0x0441
+#define RD_NONE     0xF2390000ull   // the answer for an address it does not have
 #define RD_CARD     0x057E
 #define RD_FIRMWARE 0x057F
+
+// Machine settings, as LightBurn's Machine Settings window names them, each checked
+// against it on the RDC8445S. Read only: the gateway never writes one.
+static const struct { uint16_t addr; uint16_t div; const char *key; } rd_settings[RD_SETTINGS] = {
+    {0x0005, 1000, "idleSpeed"},       {0x020A, 1000, "idleAccel"},       {0x0203, 1000, "idleDelayMs"},
+    {0x0201, 1000, "startSpeed"},      {0x0209, 1000, "minAccel"},        {0x0202, 1000, "maxAccel"},
+    {0x021A, 1,    "accelFactor"},     {0x021C, 1,    "g0AccelFactor"},   {0x021B, 1,    "speedFactor"},
+    {0x0224, 1000, "engraveStartX"},   {0x0234, 1000, "engraveStartY"},   {0x0225, 1000, "engraveAccelX"},
+    {0x0235, 1000, "engraveAccelY"},   {0x000E, 1000, "lineShiftSpeed"},  {0x000B, 10,   "faculaPercent"},
+    {0x0237, 1,    "engraveFactor"},   {0x021F, 1000, "rotaryPulses"},    {0x0221, 1000, "rotaryDiameter"},
+};
 
 static bool rd_read(int s, uint16_t addr, uint64_t *v, char *str, size_t cap)
 {
@@ -328,7 +351,16 @@ static void rd_poll(gw_machine_t *m)
             rd_read(s, RD_BED_X, &m->rd_bed_x, NULL, 0);
             rd_read(s, RD_BED_Y, &m->rd_bed_y, NULL, 0);
             rd_read(s, RD_LASER_S, &m->rd_laser_s, NULL, 0);
+            rd_read(s, RD_ON_TIME, &m->rd_on_s, NULL, 0);
+            rd_read(s, RD_TRAVEL_X, &m->rd_travel_x, NULL, 0);
+            rd_read(s, RD_TRAVEL_Y, &m->rd_travel_y, NULL, 0);
             rd_read(s, RD_LAST_JOB, &m->rd_last_job_ms, NULL, 0);
+            for (int i = 0; i < RD_SETTINGS; i++) {
+                uint64_t v;
+                if (!rd_read(s, rd_settings[i].addr, &v, NULL, 0)) break;   // the link is gone: next time
+                if (v == RD_NONE) continue;
+                m->rd_set[i] = (uint32_t)v; m->rd_set_have |= 1u << i;
+            }
         }
         ok = rd_read(s, RD_STATUS, &st, NULL, 0) && rd_read(s, RD_WORKTIME, &work, NULL, 0) &&
              rd_read(s, RD_JOBS, &jobs, NULL, 0) && rd_read(s, RD_DOCS, &docs, NULL, 0) &&
@@ -359,20 +391,29 @@ static void rd_poll(gw_machine_t *m)
     char prog[48] = "";
     if (job && have_prog && len > 0 && len < (1ull << 31) && done <= len)
         snprintf(prog, sizeof(prog), "\"job\":{\"progress\":%.1f},", 100.0 * (double)done / (double)len);
-    char js[640];
+    char set[512]; int sn = 0;
+    for (int i = 0; i < RD_SETTINGS; i++)
+        if ((m->rd_set_have & (1u << i)) && sn < (int)sizeof(set))
+            sn += snprintf(set + sn, sizeof(set) - sn, "%s\"%s\":%g", sn ? "," : "", rd_settings[i].key,
+                           m->rd_set[i] / (double)rd_settings[i].div);
+    if (sn >= (int)sizeof(set)) set[0] = 0;   // never half a setting
+    else set[sn] = 0;
+    char js[1280];
     snprintf(js, sizeof(js),
              "{\"state\":\"%s\",\"message\":\"%s\",%s\"model\":\"%s\",\"firmware\":\"%s\","
              "\"position\":{\"x\":%.3f,\"y\":%.3f,\"z\":%.3f},\"moving\":%s,"
              "\"bed\":{\"x\":%.0f,\"y\":%.0f},\"jobElapsedS\":%lld,\"lastJobS\":%.1f,"
-             "\"processingHours\":%.1f,\"laserHours\":%.1f,\"statusWord\":%llu,"
-             "\"jobsCompleted\":%llu,\"storedJobs\":%llu}",
+             "\"processingHours\":%.1f,\"laserHours\":%.1f,\"onHours\":%.1f,"
+             "\"travelM\":{\"x\":%llu,\"y\":%llu},\"statusWord\":%llu,"
+             "\"jobsCompleted\":%llu,\"storedJobs\":%llu,\"settings\":{%s}}",
              state, msg, prog, m->model, m->firmware,
              ruida_signed(x) / 1000.0, ruida_signed(y) / 1000.0, ruida_signed(z) / 1000.0,
              (st & RD_ST_MOVING) ? "true" : "false",
              m->rd_bed_x / 1000.0, m->rd_bed_y / 1000.0,
              job ? (long long)((now - m->rd_job_start_us) / 1000000) : 0LL,
-             m->rd_last_job_ms / 1000.0, work / 3600.0, m->rd_laser_s / 3600.0,
-             (unsigned long long)st, (unsigned long long)jobs, (unsigned long long)docs);
+             m->rd_last_job_ms / 1000.0, work / 3600.0, m->rd_laser_s / 3600.0, m->rd_on_s / 3600.0,
+             (unsigned long long)m->rd_travel_x, (unsigned long long)m->rd_travel_y,
+             (unsigned long long)st, (unsigned long long)jobs, (unsigned long long)docs, set);
     report(m, js);
 }
 
