@@ -151,6 +151,9 @@ static cJSON *capabilities(void)
     cJSON_AddStringToObject(p, "hostname", m.hostname);
     cJSON_AddStringToObject(p, "ethernetIp", m.eth_up ? m.my_ip : "");
     cJSON_AddStringToObject(p, "wifiIp", m.wifi_up ? m.wifi_ip : "");
+    // Commands from nuvoxel.com this firmware carries out, beyond labels.
+    cJSON *cmds = cJSON_AddArrayToObject(p, "commands");
+    cJSON_AddItemToArray(cmds, cJSON_CreateString("slot_setting"));
     // What it can reach on this network for nuvoxel.com (spoolman.h).
     cJSON_AddItemToArray(cJSON_AddArrayToObject(caps, "relay"), cJSON_CreateString("spoolman"));
     if (s_protocol[0]) {              // a relay has no machine of its own
@@ -297,6 +300,11 @@ static void on_message(const char *channel, const char *data, int len)
         if (gid[0] && end && !strcmp(end, "/print")) {
             const cJSON *job = cJSON_GetObjectItem(o, "jobId");
             if (cJSON_IsString(job)) gateway_print(gid, job->valuestring);
+            cJSON_Delete(o);
+            return;
+        }
+        if (gid[0] && end && !strcmp(end, "/slot")) {
+            gateway_slot(gid, o);   // a Bambu AMS slot's filament (bambu_slot.h)
             cJSON_Delete(o);
             return;
         }
