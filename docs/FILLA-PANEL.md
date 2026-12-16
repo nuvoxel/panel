@@ -528,7 +528,7 @@ LED 0's physical position on the ring is not confirmed yet (see `halo.c`).
     "adapter": "makera-z1", "attached": true, "name": "Makera_Z1P_000123",
     "model": "Z1 Pro", "wifiIp": "192.168.2.22", "link": "usb",
     "pair": "ok", "pairedName": "Makera_Z1P_000123",
-    "firmware": "1.1.4.0.1.13", "serial": null, "linkState": "up",
+    "firmware": "1.1.4.0.1.13", "serial": null, "usbSerial": null, "linkState": "up",
     "linkDetail": "USB 303a:4002", "fresh": true, "state": "idle",
     "stateWord": "Idle", "jobActive": false
   },

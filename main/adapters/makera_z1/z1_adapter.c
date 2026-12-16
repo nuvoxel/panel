@@ -161,6 +161,15 @@ static void on_info_line(const char *line)
         z1_bridge_identity_reply();
         return;
     }
+    // "sn = Z1P000000K000000": the machine's serial number (Makera Studio reads it
+    // when it connects). Learned whenever it passes, whoever asked.
+    if (!strncmp(line, "sn = ", 5)) {
+        char sn[32];
+        strlcpy(sn, line + 5, sizeof(sn));
+        for (char *e = sn + strlen(sn); e > sn && (e[-1] == ' ' || e[-1] == '\r'); ) *--e = 0;
+        panel_id_set_sn(sn);
+        return;
+    }
     if (!strncmp(line, "ALARM", 5) || !strncmp(line, "Alarm", 5) ||
         !strncmp(line, "ERROR", 5) || !strncmp(line, "error", 5) || !strncmp(line, "HALTED", 6)) {
         panel_model_t *m = panel_model_lock();

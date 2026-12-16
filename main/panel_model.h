@@ -108,7 +108,8 @@ typedef struct {
     // ── identity: which machine this panel belongs to (panel_id.c) ──────────
     // machine_name above is the name to show; these are the rest of the picture.
     char        mach_model[24];     // "Z1 Pro"
-    char        mach_serial[40];    // USB serial-number string, if the link has one
+    char        mach_serial[40];    // USB serial-number string, if the link has one (a Z1's is a placeholder)
+    char        mach_sn[32];        // the machine's own serial number, "" until it says
     char        mach_wifi_ip[16];   // the machine's own Wi-Fi address, if known
     pm_pair_t   pair;
     char        paired_name[32];    // the machine this panel was paired with (NVS)

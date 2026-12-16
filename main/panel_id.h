@@ -23,6 +23,7 @@ void panel_id_init(void);            // load NVS; call after panel_model_init()
 void panel_id_attached(bool attached, const char *serial);
 void panel_id_set_model(const char *model);
 void panel_id_set_firmware(const char *fw);
+void panel_id_set_sn(const char *sn);       // the machine's own serial number ("Z1P000000K000000")
 
 // A machine announced itself on the LAN (e.g. Makera's UDP :3333 beacon).
 // Returns true if this beacon is believed to be the ATTACHED machine (its name and
