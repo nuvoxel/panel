@@ -27,4 +27,8 @@ cc -std=c11 -Wall -Wextra -I"$main" -I"$cjson" "$here/test_bambu.c" "$main/bambu
 cc -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE -I"$main" -I"$cjson" "$here/test_bambu_slot.c" "$main/bambu_slot.c" "$cjson/cJSON.c" -lm -o "$out/s"
 "$out/s"
 cc -std=c11 -Wall -Wextra -I"$main" "$here/test_ruida.c" "$main/ruida_proto.c" -o "$out/r"
+cc -std=c11 -Wall -Wextra -I"$main" "$here/test_spoolman.c" "$main/spoolman_rules.c" -o "$out/sm"
+cc -std=c11 -Wall -Wextra -I"$main" "$here/test_improv.c" "$main/improv.c" -o "$out/im"
+"$out/im"
+"$out/sm"
 "$out/r"

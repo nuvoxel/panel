@@ -1,0 +1,4 @@
+CONFIG_FILLA_PANEL_IMAGE_ID="nuvoxel-relay-c3"
+# Its SKU is its image id, so nuvoxel.com can tell when there is a newer one.
+CONFIG_FILLA_PANEL_FIQ_SKU="nuvoxel-relay-c3"
+CONFIG_ESP_CONSOLE_SECONDARY_USB_SERIAL_JTAG=y

@@ -43,6 +43,11 @@ typedef struct {
     int   humidity_pct;      // humidity_raw, -1 unknown
     float temp;              // -1000 unknown
     char  info[12];          // the unit's info word, as sent
+    // Drying (dry_time, dry_setting). An AMS HT reports its tray empty meanwhile,
+    // the spool still in it, so this is all that says which filament it holds.
+    int   dry_left_min;      // 0 not drying
+    int   dry_temp, dry_hours;   // what it was set to; 0 or less unknown
+    char  dry_filament[24];  // "TPU-AMS", "PA6-CF"
 } bs_unit_t;
 
 typedef struct {
