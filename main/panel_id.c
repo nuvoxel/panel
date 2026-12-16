@@ -25,7 +25,7 @@ static const char *TAG = "pair";
 #endif
 
 typedef struct {
-    char name[32], model[24], fw[24], wifi_ip[16], serial[40];
+    char name[32], model[24], fw[24], wifi_ip[16], serial[40], sn[32];   // serial: USB; sn: the machine's own
 } ident_t;
 
 static SemaphoreHandle_t s_mx;
@@ -56,6 +56,7 @@ static void load(void)
     n = sizeof(s_paired.fw);      nvs_get_str(h, "fw", s_paired.fw, &n);
     n = sizeof(s_paired.wifi_ip); nvs_get_str(h, "wifi_ip", s_paired.wifi_ip, &n);
     n = sizeof(s_paired.serial);  nvs_get_str(h, "serial", s_paired.serial, &n);
+    n = sizeof(s_paired.sn);      nvs_get_str(h, "sn", s_paired.sn, &n);
     nvs_close(h);
 }
 
@@ -71,6 +72,7 @@ static void store(void)
         nvs_set_str(h, "fw", s_paired.fw);
         nvs_set_str(h, "wifi_ip", s_paired.wifi_ip);
         nvs_set_str(h, "serial", s_paired.serial);
+        nvs_set_str(h, "sn", s_paired.sn);
     }
     nvs_commit(h);
     nvs_close(h);
@@ -112,7 +114,8 @@ static void reconcile_locked(void)
     bool dirty = false;
     if (s_attached) {
         bool comparable = false, match = false;
-        if (s_cur.serial[0] && s_paired.serial[0]) { comparable = true; match = !strcmp(s_cur.serial, s_paired.serial); }
+        if (s_cur.sn[0] && s_paired.sn[0]) { comparable = true; match = !strcmp(s_cur.sn, s_paired.sn); }
+        else if (s_cur.serial[0] && s_paired.serial[0]) { comparable = true; match = !strcmp(s_cur.serial, s_paired.serial); }
         else if (s_cur.name[0] && s_paired.name[0]) { comparable = true; match = !strcasecmp(s_cur.name, s_paired.name); }
         if (empty(&s_paired) && !empty(&s_cur)) {
             s_paired = s_cur;
@@ -131,6 +134,7 @@ static void reconcile_locked(void)
             ident_t before = s_paired;
             if (s_cur.name[0])    strlcpy(s_paired.name, s_cur.name, sizeof(s_paired.name));
             if (s_cur.serial[0])  strlcpy(s_paired.serial, s_cur.serial, sizeof(s_paired.serial));
+            if (s_cur.sn[0])      strlcpy(s_paired.sn, s_cur.sn, sizeof(s_paired.sn));
             if (s_cur.model[0])   strlcpy(s_paired.model, s_cur.model, sizeof(s_paired.model));
             if (s_cur.fw[0])      strlcpy(s_paired.fw, s_cur.fw, sizeof(s_paired.fw));
             if (s_cur.wifi_ip[0]) strlcpy(s_paired.wifi_ip, s_cur.wifi_ip, sizeof(s_paired.wifi_ip));
@@ -162,6 +166,9 @@ static void reconcile_locked(void)
     strlcpy(m->machine_name, name, sizeof(m->machine_name));
     strlcpy(m->mach_model, s_attached && s_cur.model[0] ? s_cur.model : show->model, sizeof(m->mach_model));
     strlcpy(m->mach_serial, s_attached ? s_cur.serial : show->serial, sizeof(m->mach_serial));
+    // The machine's own serial: the paired one's until the attached machine says
+    // (a Z1 answers only when asked, and the answer is the same for the same machine).
+    strlcpy(m->mach_sn, s_attached && s_cur.sn[0] ? s_cur.sn : st == PM_PAIR_MISMATCH ? "" : s_paired.sn, sizeof(m->mach_sn));
     strlcpy(m->mach_wifi_ip, (s_attached && s_cur.wifi_ip[0]) ? s_cur.wifi_ip : (st == PM_PAIR_MISMATCH ? "" : s_paired.wifi_ip),
             sizeof(m->mach_wifi_ip));
     if (s_attached && s_cur.fw[0]) strlcpy(m->firmware, s_cur.fw, sizeof(m->firmware));
@@ -204,6 +211,13 @@ void panel_id_set_model(const char *model)
 {
     if (!model || !strcmp(model, s_cur.model)) return;
     LOCKED(strlcpy(s_cur.model, model, sizeof(s_cur.model)));
+}
+
+void panel_id_set_sn(const char *sn)
+{
+    if (!sn || !sn[0] || !strcmp(sn, s_cur.sn)) return;
+    ESP_LOGI(TAG, "machine serial number %s", sn);
+    LOCKED(strlcpy(s_cur.sn, sn, sizeof(s_cur.sn)));
 }
 
 void panel_id_set_firmware(const char *fw)
