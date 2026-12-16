@@ -2638,7 +2638,7 @@ static void refresh_machine(const panel_model_t *m)
     snprintf(b, sizeof(b), "%s\n%s%s%s%s%s\nMachine Wi-Fi %s\nPairing: %s%s%s",
              m->machine_name[0] ? m->machine_name : "No machine attached",
              m->mach_model[0] ? m->mach_model : "", m->firmware[0] ? "  \xC2\xB7  fw " : "", m->firmware,
-             m->mach_serial[0] ? "  \xC2\xB7  USB serial " : "", m->mach_serial,
+             m->mach_sn[0] ? "  \xC2\xB7  serial " : "", m->mach_sn,
              m->mach_wifi_ip[0] ? m->mach_wifi_ip : "unknown",
              pair[m->pair], m->paired_name[0] ? " with " : "", m->paired_name);
     set_text(s_m_info, b);

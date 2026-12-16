@@ -338,7 +338,8 @@ char *webapi_info_json(void)
     cJSON_AddStringToObject(mc, "pairedName", m.paired_name);
     // extensions
     add_str_or_null(mc, "firmware", m.firmware);
-    add_str_or_null(mc, "serial", m.mach_serial);
+    add_str_or_null(mc, "serial", m.mach_sn);
+    add_str_or_null(mc, "usbSerial", m.mach_serial);
     cJSON_AddStringToObject(mc, "linkState", link_word(m.link));
     cJSON_AddStringToObject(mc, "linkDetail", m.link_desc);
     bool fresh = m.have_status && m.status_age_ms <= 5000;
