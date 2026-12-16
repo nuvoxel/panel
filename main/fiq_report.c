@@ -159,7 +159,7 @@ static cJSON *capabilities(void)
     cJSON_AddStringToObject(mc, "name", m.machine_name);
     cJSON_AddStringToObject(mc, "model", m.mach_model);
     cJSON_AddStringToObject(mc, "firmware", m.firmware);
-    cJSON_AddStringToObject(mc, "serial", m.mach_serial);
+    cJSON_AddStringToObject(mc, "serial", m.mach_sn);   // the machine's own, not the USB placeholder
     cJSON_AddStringToObject(mc, "wifiIp", m.mach_wifi_ip);
     cJSON_AddBoolToObject(mc, "pairMismatch", m.pair == PM_PAIR_MISMATCH);
     }

@@ -114,8 +114,8 @@ static int cmd_pair(int argc, char **argv)
     panel_model_t m;
     panel_model_snapshot(&m);
     static const char *const st[] = {"none", "ok", "new", "MISMATCH"};
-    printf("machine %s (%s, fw %s, serial \"%s\", Wi-Fi %s); paired with %s; pairing %s; hostname %s\n",
-           m.machine_name, m.mach_model, m.firmware, m.mach_serial, m.mach_wifi_ip[0] ? m.mach_wifi_ip : "unknown",
+    printf("machine %s (%s, fw %s, serial \"%s\", USB serial \"%s\", Wi-Fi %s); paired with %s; pairing %s; hostname %s\n",
+           m.machine_name, m.mach_model, m.firmware, m.mach_sn, m.mach_serial, m.mach_wifi_ip[0] ? m.mach_wifi_ip : "unknown",
            m.paired_name[0] ? m.paired_name : "(none)", st[m.pair], m.hostname);
     return 0;
 }
