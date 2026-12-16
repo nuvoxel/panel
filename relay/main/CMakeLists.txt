@@ -2,7 +2,7 @@
 set(P "../../main")
 idf_component_register(
     SRCS "relay_main.c" "relay_wifi.c" "relay_web.c" "relay_usb.c" "relay_absent.c"
-         "${P}/improv.c" "${P}/fiq_report.c" "${P}/gateway.c" "${P}/gw_bambu.c" "${P}/bambu_status.c" "${P}/ruida_proto.c"
+         "${P}/improv.c" "${P}/fiq_report.c" "${P}/gateway.c" "${P}/gw_bambu.c" "${P}/bambu_status.c" "${P}/bambu_slot.c" "${P}/ruida_proto.c"
          "${P}/zebra_hs.c" "${P}/spoolman.c" "${P}/spoolman_rules.c"
          "${P}/panel_model.c" "${P}/gcode_scan.c" "${P}/netcfg.c" "${P}/mdns_lite.c" "${P}/ota.c" "${P}/update.c"
     INCLUDE_DIRS "." "${P}"
