@@ -1,4 +1,4 @@
-// NuVoxel Panel — a Zebra printer's ~HS host status reply (see zebra_hs.h).
+// NuVoxel Panel — a Zebra printer's ~HS host status reply, and ZPL or not (see zebra_hs.h).
 #include "zebra_hs.h"
 #include <stdlib.h>
 #include <string.h>
@@ -36,4 +36,15 @@ bool zebra_hs_parse(const char *r, zebra_hs_t *o)
     o->buffer_full = f[5]; o->temp_under = f[9]; o->temp_over = f[10];
     o->head_open = g[2]; o->ribbon_out = g[3]; o->print_mode = g[5]; o->labels_remaining = g[8];
     return true;
+}
+
+static bool ws(unsigned char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+bool zebra_is_zpl(const void *buf, size_t len)
+{
+    const unsigned char *b = buf;
+    size_t i = 0, n = len;
+    while (i < n && ws(b[i])) i++;
+    while (n > i && ws(b[n - 1])) n--;
+    return n - i >= 6 && !memcmp(b + i, "^XA", 3) && !memcmp(b + n - 3, "^XZ", 3);
 }

@@ -25,6 +25,7 @@
 #include "esp_http_client.h"
 #include "mqtt_client.h"
 #include "gateway.h"
+#include "spoolman.h"
 #include "lp.h"
 #include "gamepad.h"
 #include "nvs.h"
@@ -153,6 +154,9 @@ static cJSON *capabilities(void)
     // Commands from nuvoxel.com this firmware carries out, beyond labels.
     cJSON *cmds = cJSON_AddArrayToObject(p, "commands");
     cJSON_AddItemToArray(cmds, cJSON_CreateString("slot_setting"));
+    // What it can reach on this network for nuvoxel.com (spoolman.h).
+    cJSON_AddItemToArray(cJSON_AddArrayToObject(caps, "relay"), cJSON_CreateString("spoolman"));
+    if (s_protocol[0]) {              // a relay has no machine of its own
     cJSON *mc = cJSON_AddObjectToObject(caps, "machine");
     cJSON_AddStringToObject(mc, "protocol", s_protocol);
     cJSON_AddStringToObject(mc, "name", m.machine_name);
@@ -161,6 +165,7 @@ static cJSON *capabilities(void)
     cJSON_AddStringToObject(mc, "serial", m.mach_serial);
     cJSON_AddStringToObject(mc, "wifiIp", m.mach_wifi_ip);
     cJSON_AddBoolToObject(mc, "pairMismatch", m.pair == PM_PAIR_MISMATCH);
+    }
     // The Bluetooth gamepad (gamepad.h). Battery in steps of 5 %, so a draining
     // pad does not resend the capabilities every minute.
     gamepad_info_t g;
@@ -201,7 +206,7 @@ static bool do_register(void)
 {
     cJSON *b = cJSON_CreateObject();
     cJSON_AddStringToObject(b, "hardwareId", s_hw);
-    cJSON_AddStringToObject(b, "sku", "nuvoxel-panel");
+    cJSON_AddStringToObject(b, "sku", CONFIG_FILLA_PANEL_FIQ_SKU);
     cJSON_AddStringToObject(b, "firmwareVersion", esp_app_get_description()->version);
     cJSON_AddStringToObject(b, "firmwareChannel", "stable");
     cJSON_AddStringToObject(b, "deviceSecret", s_secret);
@@ -263,6 +268,11 @@ static void on_message(const char *channel, const char *data, int len)
         cJSON *o = cJSON_ParseWithLength(data, len);
         const cJSON *job = cJSON_GetObjectItem(o, "jobId");
         if (cJSON_IsString(job)) lp_print_job(job->valuestring);
+        cJSON_Delete(o);
+        return;
+    }
+    if (!strcmp(channel, "spoolman/request")) {
+        spoolman_request(o);
         cJSON_Delete(o);
         return;
     }
@@ -485,7 +495,7 @@ static void cloud_task(void *arg)
             last_tel = now;
             char t[384];
             snprintf(t, sizeof(t),
-                     "{\"version\":\"%s\",\"sku\":\"nuvoxel-panel\",\"uptime\":%lld,\"freeHeap\":%u,"
+                     "{\"version\":\"%s\",\"sku\":\"" CONFIG_FILLA_PANEL_FIQ_SKU "\",\"uptime\":%lld,\"freeHeap\":%u,"
                      "\"ipAddress\":\"%s\",\"adapter\":\"%s\",\"hostname\":\"%s\",\"machineName\":\"%s\","
                      "\"machineModel\":\"%s\",\"machineWifiIp\":\"%s\"}",
                      esp_app_get_description()->version, now / 1000000,
@@ -512,7 +522,7 @@ void fiq_report_start(const char *fiq_protocol)
     s_protocol = fiq_protocol;
     uint8_t mac[6];
     esp_efuse_mac_get_default(mac);
-    snprintf(s_hw, sizeof(s_hw), "panel-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    snprintf(s_hw, sizeof(s_hw), CONFIG_FILLA_PANEL_FIQ_HW_PREFIX "-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     nvs_load();
     if (strlen(s_secret) != 64) {        // first boot: make the device secret (kept in NVS, never shown)
         uint8_t r[32];

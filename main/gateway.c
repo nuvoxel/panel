@@ -428,6 +428,16 @@ static const char *zb_send_label(const gw_machine_t *m, const uint8_t *bmp, size
     return ok ? NULL : "The connection to the printer broke";
 }
 
+// A ZPL label from nuvoxel.com, sent as it is.
+static const char *zb_send_zpl(const gw_machine_t *m, const uint8_t *zpl, size_t len)
+{
+    int s = zb_connect(m->ip, m->port);
+    if (s < 0) return "The printer did not answer";
+    bool ok = send_all(s, zpl, len);
+    close(s);
+    return ok ? NULL : "The connection to the printer broke";
+}
+
 static void do_print(const gw_job_t *j)
 {
     xSemaphoreTake(s_mx, portMAX_DELAY);
@@ -440,16 +450,26 @@ static void do_print(const gw_job_t *j)
 
     if (!m.width_dots || !m.dpi) zb_info(&m);
     int width = m.width_dots > 0 ? m.width_dots : 832, dpi = m.dpi > 0 ? m.dpi : 203;
+    // Native ZPL first: the printer sets the text in its own font and draws the QR
+    // code itself. A server that has no ZPL (it answers with the bitmap), or no
+    // answer at all, gets the bitmap path: the render wrapped as one ^GFA graphic.
     char path[160];
-    snprintf(path, sizeof(path), "/api/v1/label/render?jobId=%s&width=%d&dpi=%d&format=raw", j->job, width, dpi);
+    snprintf(path, sizeof(path), "/api/v1/label/render?jobId=%s&width=%d&dpi=%d&format=zpl", j->job, width, dpi);
     uint8_t *bmp = heap_caps_malloc(ZB_MAX_BITMAP, MALLOC_CAP_SPIRAM);
     size_t len = 0;
     const char *why = NULL;
     int st = bmp ? fiq_report_http_get(path, bmp, ZB_MAX_BITMAP, &len) : 0;
     if (!bmp) why = "The panel is out of memory";
-    else if (st != 200) why = st ? "The label could not be rendered" : "nuvoxel.com did not answer";
-    else if (len >= ZB_MAX_BITMAP) why = "The label is too large for the panel";
-    else why = zb_send_label(&m, bmp, len, width);
+    else if (st == 200 && len < ZB_MAX_BITMAP && zebra_is_zpl(bmp, len)) why = zb_send_zpl(&m, bmp, len);
+    else {
+        ESP_LOGI(TAG, "job %s: no ZPL (HTTP %d, %u bytes); sending the bitmap", j->job, st, (unsigned)len);
+        snprintf(path, sizeof(path), "/api/v1/label/render?jobId=%s&width=%d&dpi=%d&format=raw", j->job, width, dpi);
+        len = 0;
+        st = fiq_report_http_get(path, bmp, ZB_MAX_BITMAP, &len);
+        if (st != 200) why = st ? "The label could not be rendered" : "nuvoxel.com did not answer";
+        else if (len >= ZB_MAX_BITMAP) why = "The label is too large for the panel";
+        else why = zb_send_label(&m, bmp, len, width);
+    }
     free(bmp);
     if (why) ESP_LOGW(TAG, "job %s failed: %s (HTTP %d, %u bytes)", j->job, why, st, (unsigned)len);
     print_status(j->job, why ? "failed" : "done", why);
