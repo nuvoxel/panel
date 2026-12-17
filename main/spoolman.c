@@ -14,6 +14,7 @@
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "spoolman";
@@ -134,6 +135,15 @@ static const char *run(const sm_job_t *j, char *buf, size_t cap)
     return NULL;
 }
 
+static volatile uint32_t s_last_s;        // when, in seconds since the start (0 = never)
+static volatile bool s_last_ok;
+
+int spoolman_last(bool *ok)
+{
+    *ok = s_last_ok;
+    return s_last_s ? (int)((uint32_t)(esp_timer_get_time() / 1000000) - s_last_s) : -1;
+}
+
 static void task(void *arg)
 {
     (void)arg;
@@ -144,6 +154,8 @@ static void task(void *arg)
         char *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
         if (!buf) buf = malloc(cap = ANSWER_SMALL);
         const char *err = buf ? run(j, buf, cap) : "no_memory";
+        s_last_ok = !err;
+        s_last_s = (uint32_t)(esp_timer_get_time() / 1000000);
         if (err) { ESP_LOGW(TAG, "%s %s: %s", j->method, j->path, err); fail(j->id, err); }
         free(buf);
         cJSON_free(j->body);

@@ -24,12 +24,19 @@ install over USB, and choose your Wi-Fi. Or set the Wi-Fi from a phone: scan the
 the screen. The screen then shows the code that adds it to your account.
 
 Then open a machine on nuvoxel.com and choose this Panel under "Connected through". A
-machine goes through one device at a time.
+machine goes through one device at a time. With none linked, the screen shows what the Panel
+does as a bridge: its Wi-Fi, nuvoxel.com, Spoolman and label printer.
 
 ## On the device
 
-Touch the Wi-Fi sign for its address and version, the light level, turning the screen
-around, and changing the Wi-Fi. Holding BOOT for five seconds also forgets the Wi-Fi.
+Touch the Wi-Fi sign for that page at any time, and from it:
+
+- **Bluetooth**: add a Phomemo label printer (M110, M120, M220, Q244), as on the 4.3 inch
+  Panel. Labels printed to this Panel on nuvoxel.com come out there.
+- **Settings**: the light level, turning the screen around, and changing the Wi-Fi.
+- **Diagnostics**: signal, memory, last restart, version; check for an update; restart.
+
+Holding BOOT for five seconds also forgets the Wi-Fi.
 It installs signed NuVoxel releases by itself, and goes back to the previous version if
 a new one does not come up.
 

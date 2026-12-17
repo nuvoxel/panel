@@ -13,6 +13,7 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_vendor.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
 #include "freertos/FreeRTOS.h"
@@ -115,7 +116,9 @@ lv_display_t *bsp_cyd_start(void)
     touch_start();
 
     lvgl_port_cfg_t lc = ESP_LVGL_PORT_INIT_CONFIG();
-    lc.task_stack = 10240;
+    // Drawing a new glyph from the TrueType fonts goes deep. In PSRAM: see psram_task.h.
+    lc.task_stack = 16384;
+    lc.task_stack_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     ESP_ERROR_CHECK(lvgl_port_init(&lc));
     // Small draw buffers in internal DMA memory: sending from PSRAM stalled the keypad's
     // screen for good when the network was busy. Turned to landscape by LVGL, since the

@@ -16,6 +16,10 @@
 #include "sdkconfig.h"
 #if CONFIG_FILLA_PANEL_MACHINES_SCREEN
 #include "screenshot.h"
+#include "esp_heap_caps.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "lp.h"
 #endif
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -80,6 +84,20 @@ static esp_err_t h_state(httpd_req_t *r)
     cJSON_AddBoolToObject(o, "paired", fiq_report_registered());
     cJSON_AddStringToObject(o, "code", m.fiq_code);
     cJSON_AddStringToObject(o, "version", esp_app_get_description()->version);
+#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
+    // Diagnostics, as on its screen.
+    lp_info_t lp;
+    lp_info(&lp);
+    cJSON *d = cJSON_AddObjectToObject(o, "diagnostics");
+    cJSON_AddNumberToObject(d, "uptimeS", (double)(esp_timer_get_time() / 1000000));
+    cJSON_AddNumberToObject(d, "lastReset", esp_reset_reason());
+    cJSON_AddBoolToObject(d, "connected", fiq_report_connected());
+    cJSON_AddNumberToObject(d, "freeInternal", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(d, "lowestInternal", heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(d, "freeDma", heap_caps_get_free_size(MALLOC_CAP_DMA));
+    cJSON_AddBoolToObject(d, "bluetoothUp", lp.supported);
+    cJSON_AddStringToObject(d, "labelPrinter", lp.paired ? lp.connected ? "connected" : "not connected" : "none");
+#endif
     return send_json(r, o);
 }
 
@@ -118,6 +136,10 @@ void relay_web_start(void)
     c.server_port = 80;
     c.lru_purge_enable = true;
     c.max_open_sockets = 5;
+#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
+    c.stack_size = 12288;              // /api/screen draws the screen on this task
+    c.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+#endif
     httpd_handle_t h;
     if (httpd_start(&h, &c) != ESP_OK) { ESP_LOGE("web", "did not start"); return; }
     const httpd_uri_t u[] = {

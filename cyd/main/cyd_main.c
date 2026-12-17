@@ -14,7 +14,9 @@
 #include "nvs_flash.h"
 #include "bsp_cyd.h"
 #include "fiq_report.h"
+#include "gamepad.h"
 #include "gateway.h"
+#include "lp.h"
 #include "machine_adapter.h"
 #include "mdns_lite.h"
 #include "netcfg.h"
@@ -84,6 +86,8 @@ void app_main(void)
     fiq_report_start(g_machine_adapter.fiq_protocol);
     spoolman_start();
     gateway_start();
+    lp_start();
+    gp_ble_start();
 #endif
     ESP_LOGI(TAG, "NuVoxel Panel up: http://%s.local", host);
 

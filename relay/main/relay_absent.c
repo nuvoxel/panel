@@ -1,5 +1,6 @@
 // NuVoxel Relay — what the shared Panel sources ask for and this board does not have:
 // a screen's light ring, Ethernet, Bluetooth, PSRAM task stacks and a wired machine.
+#include "sdkconfig.h"
 #include "relay.h"
 #include "halo.h"
 #include "eth.h"
@@ -17,6 +18,7 @@ void halo_sweep(halo_rgb_t c, uint32_t ms) { (void)c; (void)ms; }
 
 esp_netif_t *eth_netif(void) { return NULL; }
 
+#if !CONFIG_BT_NIMBLE_ENABLED      // a Panel with Bluetooth has the real ones (lp.c)
 void lp_info(lp_info_t *out) { memset(out, 0, sizeof(*out)); }
 void lp_print_job(const char *job_id)
 {
@@ -24,16 +26,19 @@ void lp_print_job(const char *job_id)
     snprintf(b, sizeof(b), "{\"jobId\":\"%.60s\",\"status\":\"failed\",\"errorMessage\":\"This " RELAY_PRODUCT " has no label printer of its own\"}", job_id);
     fiq_report_publish("print/status", b, 1, false);
 }
+#endif
 void gamepad_info(gamepad_info_t *out) { memset(out, 0, sizeof(*out)); }
 bool gamepad_local(void) { return false; }
 
 void memstat_mark(const char *stage) { (void)stage; }
 
+#if !CONFIG_SPIRAM                  // with PSRAM, the real one (psram_task.c)
 BaseType_t psram_task_create(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
                              UBaseType_t prio, TaskHandle_t *out, BaseType_t core)
 {
     return xTaskCreatePinnedToCore(fn, name, stack, arg, prio, out, core);
 }
+#endif
 
 const machine_adapter_t g_machine_adapter = {
     .id = "relay", .display_name = "Relay", .fiq_protocol = "", .consumable = PM_CONSUMABLE_FILAMENT,

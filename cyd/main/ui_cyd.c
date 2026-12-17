@@ -2,21 +2,31 @@
 //
 // What it shows follows from where the device is: joining Wi-Fi, adding it to an account,
 // then the machines nuvoxel.com links to it (machine_view.h): a list, and one machine at a
-// time when touched or when there is only one. It shows; nothing here moves a machine.
+// time when touched or when there is only one. With no machine linked, its home is what it
+// does as a bridge; the Wi-Fi sign opens that page at any time, and from it Bluetooth,
+// Settings and Diagnostics. It shows; nothing here moves a machine.
 //
 // Colors, type and idiom are the 4.3 inch Panel's (main/ui.c). Everything runs on the LVGL
 // task: a timer looks for changes four times a second.
 #include "ui_cyd.h"
 #include "bsp_cyd.h"
 #include "fiq_report.h"
+#include "lp.h"
 #include "machine_view.h"
 #include "panel_model.h"
 #include "prefs.h"
+#include "ota.h"
 #include "relay.h"
+#include "spoolman.h"
+#include "update.h"
 #include "fonts/mmk_roboto.h"
 #include "fonts/mmk_lucide.h"
 #include "esp_app_desc.h"
+#include "esp_core_dump.h"
+#include "esp_heap_caps.h"
+#include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
 #include "lvgl.h"
 #include <stdio.h>
 #include <string.h>
@@ -41,13 +51,17 @@
 static const lv_font_t *F14, *F16, *F20, *F28, *F52, *I18;
 static lv_obj_t *s_root, *s_bar_title, *s_bar_back, *s_bar_wifi;
 static lv_obj_t *s_note, *s_note_head, *s_note_text, *s_note_big, *s_note_qr;
+static lv_obj_t *s_home, *s_h_dot, *s_h_head, *s_h_val[4], *s_h_hint;
+static lv_obj_t *s_bt, *s_b_text, *s_b_msg, *s_b_add, *s_b_test, *s_b_forget;
+static lv_obj_t *s_diag, *s_d_text, *s_d_restart;
 static lv_obj_t *s_list, *s_one, *s_info, *s_sys, *s_sys_text, *s_sys_bar;
 static struct { lv_obj_t *card, *dot, *name, *state, *pct, *bar; } s_row[MV_MAX];
 static lv_obj_t *s_o_dot, *s_o_state, *s_o_pct, *s_o_left, *s_o_bar, *s_o_job, *s_o_msg, *s_o_temp[2], *s_o_tcap[2];
 static lv_obj_t *s_i_text, *s_i_bright, *s_i_forget;
 static char s_ssid[33], s_open[40], s_qr[128];
-static bool s_info_open;
-static int64_t s_forget_us;
+typedef enum { PG_NONE = 0, PG_HOME, PG_BT, PG_SET, PG_DIAG } page_t;
+static page_t s_page;                 // opened by touch, over whatever the device is doing
+static int64_t s_forget_us, s_restart_us, s_msg_us;
 static mv_machine_t s_m[MV_MAX];
 
 // ── Pieces ───────────────────────────────────────────────────────────────────
@@ -149,8 +163,14 @@ static void left_text(const mv_status_t *s, char *b, size_t n)
 // ── Touches ──────────────────────────────────────────────────────────────────
 static void refresh(bool force);
 static void on_row(lv_event_t *e)  { strlcpy(s_open, s_m[(int)(intptr_t)lv_event_get_user_data(e)].id, sizeof(s_open)); refresh(true); }
-static void on_back(lv_event_t *e) { (void)e; if (s_info_open) s_info_open = false; else s_open[0] = 0; s_forget_us = 0; refresh(true); }
-static void on_info(lv_event_t *e) { (void)e; s_info_open = true; s_forget_us = 0; refresh(true); }
+static void go(page_t p) { s_page = p; s_forget_us = s_restart_us = s_msg_us = 0; refresh(true); }
+static void on_back(lv_event_t *e)
+{
+    (void)e;
+    if (s_page == PG_NONE) s_open[0] = 0;
+    go(s_page > PG_HOME ? PG_HOME : PG_NONE);
+}
+static void on_page(lv_event_t *e) { go((page_t)(intptr_t)lv_event_get_user_data(e)); }
 static void on_bright(lv_event_t *e)
 {
     prefs_t p;
@@ -179,6 +199,29 @@ static void on_forget(lv_event_t *e)
     refresh(true);
 }
 
+static void on_bt(lv_event_t *e)
+{
+    char m[120];
+    switch ((int)(intptr_t)lv_event_get_user_data(e)) {
+    case 0: lp_pair(m, sizeof(m)); break;
+    case 1: lp_test(m, sizeof(m)); break;
+    default: lp_forget(m, sizeof(m)); break;
+    }
+    text(s_b_msg, m);
+    s_msg_us = esp_timer_get_time();
+    refresh(true);
+}
+static void on_check(lv_event_t *e) { (void)e; update_check_now(); s_msg_us = esp_timer_get_time(); refresh(true); }
+static void on_restart(lv_event_t *e)
+{
+    (void)e;
+    int64_t now = esp_timer_get_time();
+    ota_err_t err;
+    if (s_restart_us && now - s_restart_us < 5000000) ota_restart("Restarting (from the screen)", true, &err);
+    s_restart_us = now;
+    refresh(true);
+}
+
 // ── Building ─────────────────────────────────────────────────────────────────
 static void build(void)
 {
@@ -192,7 +235,7 @@ static void build(void)
     // The bar: back, what this is, and the Wi-Fi sign, which opens the device's own page.
     s_bar_back = button(s_root, 6, 4, 56, BAR - 6, "Back", on_back, NULL);
     s_bar_title = line(s_root, F16, C_SUBTLE, PAD, 8, 220);
-    lv_obj_t *w = button(s_root, W - 46, 4, 40, BAR - 6, G_WIFI, on_info, NULL);
+    lv_obj_t *w = button(s_root, W - 46, 4, 40, BAR - 6, G_WIFI, on_page, (void *)PG_HOME);
     s_bar_wifi = lv_obj_get_child(w, 0);
     lv_obj_set_style_text_font(s_bar_wifi, I18, 0);
 
@@ -248,7 +291,37 @@ static void build(void)
         s_o_temp[i] = line(c, F20, C_TEXT, 10, 22, 130);
     }
 
-    // The device itself.
+    // What the device does as a bridge, and the way to its other pages.
+    s_home = box(s_root, 0, BAR, W, H - BAR);
+    s_h_dot = box(s_home, PAD, 11, 12, 12);
+    lv_obj_set_style_radius(s_h_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(s_h_dot, LV_OPA_COVER, 0);
+    s_h_head = line(s_home, F20, C_TEXT, PAD + 20, 4, W - 2 * PAD - 20);
+    lv_obj_t *hc = card(s_home, PAD, 34, W - 2 * PAD, 84);
+    static const char *const cap[4] = { "Wi-Fi", "Machines", "Spoolman", "Label printer" };
+    for (int i = 0; i < 4; i++) {
+        lv_label_set_text(line(hc, F14, C_MUTED, 10, 4 + i * 19, 90), cap[i]);
+        s_h_val[i] = line(hc, F14, C_TEXT, 102, 4 + i * 19, W - 2 * PAD - 112);
+    }
+    s_h_hint = lbl(s_home, F14, C_SUBTLE, PAD, 121, W - 2 * PAD);
+    static const char *const pg[3] = { "Bluetooth", "Settings", "Diagnostics" };
+    for (int i = 0; i < 3; i++) button(s_home, PAD + i * 102, 160, 96, 40, pg[i], on_page, (void *)(intptr_t)(PG_BT + i));
+
+    // Bluetooth: a label printer.
+    s_bt = box(s_root, 0, BAR, W, H - BAR);
+    s_b_text = lbl(s_bt, F16, C_TEXT, PAD, 4, W - 2 * PAD);
+    s_b_msg = lbl(s_bt, F14, C_ACCENT, PAD, 104, W - 2 * PAD);
+    s_b_add = button(s_bt, PAD, 160, W - 2 * PAD, 40, "Add a label printer", on_bt, (void *)0);
+    s_b_test = button(s_bt, PAD, 160, 146, 40, "Print a test", on_bt, (void *)1);
+    s_b_forget = button(s_bt, PAD + 154, 160, 146, 40, "Remove", on_bt, (void *)2);
+
+    // Diagnostics.
+    s_diag = box(s_root, 0, BAR, W, H - BAR);
+    s_d_text = lbl(s_diag, F14, C_SUBTLE, PAD, 2, W - 2 * PAD);
+    button(s_diag, PAD, 164, 146, 38, "Check for update", on_check, NULL);
+    s_d_restart = lv_obj_get_child(button(s_diag, PAD + 154, 164, 146, 38, "Restart", on_restart, NULL), 0);
+
+    // Settings.
     s_info = box(s_root, 0, BAR, W, H - BAR);
     s_i_text = lbl(s_info, F14, C_SUBTLE, PAD, 4, W - 2 * PAD);
     button(s_info, PAD, 108, 44, 40, "-", on_bright, (void *)(intptr_t)-15);
@@ -338,6 +411,97 @@ static void show_one(const mv_machine_t *m)
     }
 }
 
+static const char *reset_text(void)
+{
+    switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:  return "power on";
+    case ESP_RST_SW:       return "asked for";
+    case ESP_RST_PANIC:    return "crash";
+    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return "it stopped responding";
+    case ESP_RST_BROWNOUT: return "low voltage";
+    default:               return "reset";
+    }
+}
+
+static const char *signal_text(int rssi) { return rssi > -60 ? "strong signal" : rssi > -72 ? "good signal" : "weak signal"; }
+
+static void show_home(const panel_model_t *m, int machines)
+{
+    bool joined = m->wifi_up, reg = fiq_report_registered(), on = fiq_report_connected();
+    text(s_h_head, !joined ? "No Wi-Fi: trying again" : !reg ? "Not added to an account yet"
+                 : on ? "Bridging to nuvoxel.com" : "Connecting to nuvoxel.com\xE2\x80\xA6");
+    lv_obj_set_style_bg_color(s_h_dot, lv_color_hex(joined && reg && on ? C_GREEN : C_WARN), 0);
+    char b[128];
+    wifi_ap_record_t ap;
+    if (joined && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) snprintf(b, sizeof(b), "%s, %s", m->wifi_ssid, signal_text(ap.rssi));
+    else snprintf(b, sizeof(b), "%s", m->wifi_ssid[0] ? m->wifi_ssid : "not set");
+    text(s_h_val[0], b);
+    int off = 0;
+    for (int i = 0; i < machines; i++) off += s_m[i].st.state == MV_OFFLINE;
+    if (!machines) strcpy(b, "none linked");
+    else if (off) snprintf(b, sizeof(b), "%d linked, %d offline", machines, off);
+    else snprintf(b, sizeof(b), "%d linked", machines);
+    text(s_h_val[1], b);
+    bool ok;
+    int ago = spoolman_last(&ok);
+    if (ago < 0) strcpy(b, "ready, not used since start");
+    else if (!ok) strcpy(b, "last request got no answer");
+    else if (ago < 60) strcpy(b, "in use");
+    else if (ago < 3600) snprintf(b, sizeof(b), "last used %d min ago", ago / 60);
+    else snprintf(b, sizeof(b), "last used %d h ago", ago / 3600);
+    text(s_h_val[2], b);
+    lp_info_t p;
+    lp_info(&p);
+    snprintf(b, sizeof(b), "%s%s", p.paired ? p.name : "none", !p.paired ? "" : p.printing ? ", printing" : p.connected ? ", connected" : ", not connected");
+    text(s_h_val[3], b);
+    text(s_h_hint, machines ? "" : "To link a machine, open it on nuvoxel.com and choose this Panel under \"Connected through\".");
+}
+
+static void show_bt(void)
+{
+    lp_info_t p;
+    lp_info(&p);
+    char b[256];
+    if (p.searching) strcpy(b, "Looking for a label printer\xE2\x80\xA6\nTurn it on and keep it close.");
+    else if (!p.paired) strcpy(b, "No Bluetooth device yet.\nAdd a Phomemo label printer (M110, M120, M220, Q244) and print to it from nuvoxel.com.");
+    else {
+        char bat[24] = "";
+        if (p.connected && p.battery >= 0) snprintf(bat, sizeof(bat), ", battery %d%%", p.battery);
+        snprintf(b, sizeof(b), "%s\n%s%s%s%s", p.name, p.printing ? "Printing" : p.connected ? "Connected" : p.detail, bat,
+                 p.connected && !p.paper ? "\nOut of labels" : "", p.connected && !p.cover ? "\nCover open" : "");
+    }
+    text(s_b_text, b);
+    if (!s_msg_us) text(s_b_msg, !p.paired && !p.searching && !strncmp(p.detail, "No label", 8) ? p.detail : "");
+    vis(s_b_add, !p.paired && !p.searching);
+    vis(s_b_test, p.paired && !p.searching);
+    vis(s_b_forget, p.paired && !p.searching);
+}
+
+static void show_diag(const panel_model_t *m)
+{
+    char b[480], up[24], wifi[48] = "not connected", upd[96];
+    long s = (long)(esp_timer_get_time() / 1000000);
+    if (s >= 86400) snprintf(up, sizeof(up), "%ld d %ld h", s / 86400, s / 3600 % 24);
+    else snprintf(up, sizeof(up), "%ld h %02ld min", s / 3600, s / 60 % 60);
+    wifi_ap_record_t ap;
+    if (m->wifi_up && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) snprintf(wifi, sizeof(wifi), "%d dBm, channel %d", ap.rssi, ap.primary);
+    update_info_t u;
+    update_info(&u);
+    if (s_msg_us) strcpy(upd, "checking\xE2\x80\xA6");
+    else if (!u.checked) strcpy(upd, "not checked yet");
+    else if (!u.ok) snprintf(upd, sizeof(upd), "%.90s", u.error);
+    else snprintf(upd, sizeof(upd), "newest release is %.40s", u.rel.version);
+    static int crash = -1;
+    if (crash < 0) crash = esp_core_dump_image_check() == ESP_OK;
+    snprintf(b, sizeof(b), "nuvoxel.com: %s\nWi-Fi: %s\nAddress: %s\nRunning for: %s\nLast start: %s%s\nMemory: %u KB free, lowest %u KB, screen %u KB\nFirmware: %s\nUpdates: %s\nID: %s",
+             fiq_report_connected() ? "connected" : "not connected", wifi, m->wifi_up ? m->wifi_ip : "none", up, reset_text(),
+             crash ? " (a crash is stored)" : "", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024), (unsigned)(uxTaskGetStackHighWaterMark(NULL) / 1024),
+             esp_app_get_description()->version, upd, fiq_report_hardware_id());
+    text(s_d_text, b);
+    text(s_d_restart, s_restart_us ? "Touch again" : "Restart");
+}
+
 static void refresh(bool force)
 {
     static uint32_t seen_m, seen_v;
@@ -348,6 +512,11 @@ static void refresh(bool force)
     const char *wifi = relay_wifi_state();
     bool reg = fiq_report_registered();
     if (s_forget_us && esp_timer_get_time() - s_forget_us > 5000000) { s_forget_us = 0; force = true; }
+    if (s_restart_us && esp_timer_get_time() - s_restart_us > 5000000) { s_restart_us = 0; force = true; }
+    if (s_msg_us && esp_timer_get_time() - s_msg_us > 6000000) { s_msg_us = 0; force = true; }
+    // These pages show things that change by themselves: look once a second.
+    static int beat;
+    if (++beat >= 4) { beat = 0; if (!lv_obj_has_flag(s_home, LV_OBJ_FLAG_HIDDEN) || s_page || !lv_obj_has_flag(s_note, LV_OBJ_FLAG_HIDDEN)) force = true; }
     if (!force && seen_m == m.version && seen_v == mv_version() && seen_wifi == wifi && seen_reg == reg) return;
     seen_m = m.version; seen_v = mv_version(); seen_wifi = wifi; seen_reg = reg;
 
@@ -365,22 +534,31 @@ static void refresh(bool force)
     }
 
     color(s_bar_wifi, joined ? C_GREEN : C_WARN);
-    bool back = s_info_open || (n > 1 && one >= 0);
+    bool idle = !n && joined && reg;              // working, with nothing linked: the home page
+    if (idle && s_page == PG_HOME) s_page = PG_NONE;
+    page_t page = s_page ? s_page : idle ? PG_HOME : PG_NONE;
+    bool back = s_page || (n > 1 && one >= 0);
     vis(s_bar_back, back);
     lv_obj_set_x(s_bar_title, back ? 72 : PAD);
     lv_obj_set_width(s_bar_title, back ? 196 : 256);
 
     // With machines to show, they stay up while the Wi-Fi comes back.
-    bool setup = !n && (relay_wifi_setup_open() || !joined), pair = !n && joined && !reg;
-    vis(s_info, s_info_open);
-    vis(s_note, !s_info_open && !n);
-    vis(s_list, !s_info_open && n && one < 0);
-    vis(s_one, !s_info_open && one >= 0);
+    // The setup network stays open a while after joining, for the phone's page; the screen moves on at once.
+    vis(s_home, page == PG_HOME);
+    vis(s_bt, page == PG_BT);
+    vis(s_info, page == PG_SET);
+    vis(s_diag, page == PG_DIAG);
+    vis(s_note, !page && !n);
+    vis(s_list, !page && n && one < 0);
+    vis(s_one, !page && one >= 0);
     char b[320], q[128];
-    if (s_info_open) {
+    if (page == PG_HOME) { text(s_bar_title, s_page ? "This Panel" : "NuVoxel Panel"); show_home(&m, n); return; }
+    if (page == PG_BT) { text(s_bar_title, "Bluetooth"); show_bt(); return; }
+    if (page == PG_DIAG) { text(s_bar_title, "Diagnostics"); show_diag(&m); return; }
+    if (page == PG_SET) {
         prefs_t p;
         prefs_get(&p);
-        text(s_bar_title, "This Panel");
+        text(s_bar_title, "Settings");
         snprintf(b, sizeof(b), "Wi-Fi: %s\nAddress: %s\nName: %s\nnuvoxel.com: %s\nFirmware: %s",
                  m.wifi_ssid[0] ? m.wifi_ssid : "not set", m.wifi_up ? m.wifi_ip : "none", m.hostname,
                  reg ? "added to your account" : "not added yet", esp_app_get_description()->version);
@@ -400,12 +578,16 @@ static void refresh(bool force)
         for (int i = 0; i < MV_MAX; i++) { vis(s_row[i].card, i < n); if (i < n) show_row(i); }
         return;
     }
-    if (pair) {
+    if (joined) {
         if (m.fiq_code[0]) {
             snprintf(q, sizeof(q), "https://nuvoxel.com/hardware/devices?pair=%s", m.fiq_code);
-            note("Add it to your account", "Scan this, or go to nuvoxel.com/hardware/devices, choose Pair a device, and type:", m.fiq_code, q);
-        } else note("Connected", "Getting a code from nuvoxel.com\xE2\x80\xA6", NULL, NULL);
-    } else if (setup) {
+            snprintf(b, sizeof(b), "Joined %s. Now add this Panel to your account: scan this, or go to nuvoxel.com/hardware/devices and type:", m.wifi_ssid);
+            note("Wi-Fi is set up", b, m.fiq_code, q);
+        } else {
+            snprintf(b, sizeof(b), "Joined %s.\nGetting a code from nuvoxel.com\xE2\x80\xA6", m.wifi_ssid);
+            note("Wi-Fi is set up", b, NULL, NULL);
+        }
+    } else {
         if (relay_wifi_setup_open()) {
             const char *why = !strcmp(wifi, "wrong_password") ? "That password was not accepted. "
                             : !strcmp(wifi, "not_found") ? "That network was not found. " : "";
@@ -416,8 +598,6 @@ static void refresh(bool force)
             snprintf(b, sizeof(b), "Joining %s\xE2\x80\xA6", m.wifi_ssid[0] ? m.wifi_ssid : "Wi-Fi");
             note("Starting", b, NULL, NULL);
         }
-    } else {
-        note("No machines yet", "On nuvoxel.com, open a printer or laser and choose this Panel under \"Connected through\". It shows up here within a few seconds.", NULL, NULL);
     }
 }
 
@@ -438,10 +618,10 @@ void ui_cyd_start(const char *setup_ssid)
 }
 
 #if CONFIG_NUVOXEL_CYD_DEMO
-void ui_cyd_demo_open(const char *id, bool info)
+void ui_cyd_demo_open(const char *id, int page)
 {
     strlcpy(s_open, id, sizeof(s_open));
-    s_info_open = info;
+    s_page = (page_t)page;
     refresh(true);
 }
 #endif

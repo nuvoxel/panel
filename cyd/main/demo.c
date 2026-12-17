@@ -14,7 +14,7 @@
 #include "mbedtls/base64.h"
 #include "panel_model.h"
 
-void ui_cyd_demo_open(const char *id, bool info);
+void ui_cyd_demo_open(const char *id, int page);
 
 // Through the driver: the plain console drops what the computer has not read yet.
 static void say(const char *s)
@@ -68,20 +68,24 @@ void demo_run(void)
     shot("list");
     static const char *const id[] = {"a", "b", "c", "d", "e"};
     for (int i = 0; i < 5; i++) {
-        lvgl_port_lock(0); ui_cyd_demo_open(id[i], false); lvgl_port_unlock();
+        lvgl_port_lock(0); ui_cyd_demo_open(id[i], 0); lvgl_port_unlock();
         char n[8]; snprintf(n, sizeof(n), "one-%s", id[i]);
         shot(n);
     }
-    lvgl_port_lock(0); ui_cyd_demo_open("", true); lvgl_port_unlock();
-    shot("info");
+    static const char *const pg[] = {"home", "bluetooth", "settings", "diagnostics"};
+    for (int i = 0; i < 4; i++) {
+        lvgl_port_lock(0); ui_cyd_demo_open("", i + 1); lvgl_port_unlock();
+        shot(pg[i]);
+    }
     panel_model_t *m = panel_model_lock();
     m->sys = PM_SYS_UPDATING; m->sys_pct = 40;
     panel_model_unlock();
     shot("update");
     m = panel_model_lock(); m->sys = PM_SYS_NORMAL; panel_model_unlock();
-    lvgl_port_lock(0); ui_cyd_demo_open("", false); lvgl_port_unlock();
-    char b[80];
-    snprintf(b, sizeof(b), "DEMO DONE heap internal %u, lowest %u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+    lvgl_port_lock(0); ui_cyd_demo_open("", 0); lvgl_port_unlock();
+    char b[120];
+    snprintf(b, sizeof(b), "DEMO DONE screen stack left %u, heap internal %u, lowest %u\n",
+             (unsigned)uxTaskGetStackHighWaterMark(xTaskGetHandle("taskLVGL")), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
     say(b);
 }
