@@ -26,6 +26,19 @@ int main(void)
     char fw[32];
     assert(ruida_find_str(r3, sizeof r3, 0x057F, fw, sizeof fw) && !strcmp(fw, "RDLC-V50.01.07"));
     assert(!ruida_find_str(r3, sizeof r3 - 1, 0x057F, fw, sizeof fw));
+    // Stored job 1's name: the request, and a reply laid out as the RDC8445S sends it.
+    assert(ruida_name_req(1, req));
+    for (int i = 0; i < 4; i++) req[i] = ruida_unswizzle(req[i]);
+    assert(req[0] == 0xE8 && req[1] == 0x01 && req[2] == 0x00 && req[3] == 0x01);
+    assert(ruida_name_req(200, req) && ruida_unswizzle(req[2]) == 1 && ruida_unswizzle(req[3]) == 72);
+    assert(!ruida_name_req(0, req) && !ruida_name_req(-1, req) && !ruida_name_req(0x4000, req));
+    const uint8_t r4[] = {0xCC, 0xE8, 0x01, 0x00, 0x01, 'S','A','M','P','L','E','_','J','O','B', 0};
+    char nm[40];
+    assert(ruida_find_name(r4, sizeof r4, 1, nm, sizeof nm) && !strcmp(nm, "SAMPLE_JOB"));
+    assert(!ruida_find_name(r4, sizeof r4, 2, nm, sizeof nm));
+    assert(!ruida_find_name(r4, sizeof r4 - 1, 1, nm, sizeof nm));   // cut short
+    const uint8_t r5[] = {0xE8, 0x01, 0x00, 0x01, 'a', '"', '\\', 'b', 0};
+    assert(ruida_find_name(r5, sizeof r5, 1, nm, sizeof nm) && !strcmp(nm, "a__b"));
     assert(ruida_signed(5) == 5 && ruida_signed((1ull << 35) - 1) == -1);
     puts("ruida all ok");
     return 0;
