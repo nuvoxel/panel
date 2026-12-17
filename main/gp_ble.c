@@ -543,10 +543,44 @@ static void gp_tick(void)
 }
 
 // ── bring-up ─────────────────────────────────────────────────────────────────
+// Our own address for pairing. LE Secure Connections hashes both addresses into
+// the DHKey check, so the host must use exactly the address the controller sends.
+// The factory C6 slave's reported public address cannot be trusted for that (an
+// Xbox pad answered "DHKey check failed" every time), so the panel uses its own
+// static random address, made once and kept in NVS so bonds survive a restart.
+static void own_static_addr(void)
+{
+    uint8_t a[6];
+    size_t n = sizeof(a);
+    nvs_handle_t h;
+    bool have = false;
+    if (nvs_open("fp_gp", NVS_READONLY, &h) == ESP_OK) {
+        have = nvs_get_blob(h, "own", a, &n) == ESP_OK && n == sizeof(a);
+        nvs_close(h);
+    }
+    if (!have) {
+        ble_addr_t r;
+        if (ble_hs_id_gen_rnd(0, &r) != 0) return;     // static random: top two bits set
+        memcpy(a, r.val, sizeof(a));
+        if (nvs_open("fp_gp", NVS_READWRITE, &h) == ESP_OK) { nvs_set_blob(h, "own", a, sizeof(a)); nvs_commit(h); nvs_close(h); }
+    }
+    if (ble_hs_id_set_rnd(a) == 0) {
+        b.own_addr_type = BLE_OWN_ADDR_RANDOM;
+        ESP_LOGI(TAG, "own address %02x:%02x:%02x:%02x:%02x:%02x (static random)", a[5], a[4], a[3], a[2], a[1], a[0]);
+    }
+}
+
 static void on_sync(void)
 {
-    ble_hs_util_ensure_addr(0);
-    ble_hs_id_infer_auto(0, &b.own_addr_type);
+    uint8_t pub[6];
+    if (ble_hs_id_copy_addr(BLE_ADDR_PUBLIC, pub, NULL) == 0)
+        ESP_LOGI(TAG, "controller public address %02x:%02x:%02x:%02x:%02x:%02x", pub[5], pub[4], pub[3], pub[2], pub[1], pub[0]);
+    b.own_addr_type = BLE_OWN_ADDR_PUBLIC;
+    own_static_addr();
+    if (b.own_addr_type != BLE_OWN_ADDR_RANDOM) {
+        ble_hs_util_ensure_addr(0);
+        ble_hs_id_infer_auto(0, &b.own_addr_type);
+    }
     b.synced = true;
     lp_on_sync(b.own_addr_type);
     ESP_LOGI(TAG, "Bluetooth host synced with its controller");
