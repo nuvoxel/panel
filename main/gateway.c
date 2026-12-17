@@ -27,6 +27,7 @@ static const char *TAG = "gateway";
 
 #define ZB_POLL_US     5000000LL     // status every 5 s
 #define ZB_INFO_US     300000000LL   // model, firmware, width and dpi every 5 min
+#define RD_IDLE_US     30000000LL    // a laser with no job running: every 30 s (see rd_poll)
 #define GW_REPORT_US   30000000LL    // unchanged status is re-sent every 30 s
 #define ZB_SETTLE_MS   1500          // between labels: a stream that lands while the head
                                      // still fires runs against the last job's settings
@@ -51,6 +52,7 @@ typedef struct {
     uint32_t last_sum;             // of the last status sent: an unchanged one waits
     bool    printing;              // a label of ours is going to it now
     uint64_t rd_work;              // ruida: the work-time counter at the last poll
+    uint64_t rd_jobs;              // jobs finished, at the last poll
     bool    rd_have_work;
     uint64_t rd_bed_x, rd_bed_y, rd_laser_s, rd_last_job_ms;   // slow reads
     uint64_t rd_on_s, rd_travel_x, rd_travel_y;
@@ -58,6 +60,8 @@ typedef struct {
     bool     rd_set_have[RD_SETTINGS];
     bool    rd_busy;               // a job was running at the last poll
     int64_t rd_job_start_us;
+    char    rd_job[40];            // the running job's name; empty: not a stored file
+    int     rd_name_tries;         // left to ask for it
 } gw_machine_t;
 
 typedef struct { char id[40]; char job[40]; } gw_job_t;
@@ -277,8 +281,11 @@ static void report(gw_machine_t *m, const char *json)
 
 // ── Ruida laser controller ─────────────────────────────────────────────────
 // Memory reads only, over a TCP connection opened for each poll and closed at
-// once: the controller serves one TCP client at a time, and LightBurn sends jobs
-// over UDP, so a short read now and then leaves it alone.
+// once: the controller serves one TCP client at a time. Reads are not free: on the
+// RDC8445S, LightBurn's Send (over UDP) failed while it was polled every 5 s and
+// worked once that stopped, and frequent reads got in the way of its keypad. Files
+// are sent and keys pressed mostly between jobs, so an idle laser is read only every
+// RD_IDLE_US. That makes a clash rare, not impossible.
 
 // Addresses and bits as laser-cutterd (github.com/romkey/laser-cutterd) and
 // meerk40t read them; all but the paused bit checked against the RDC8445S, a real job
@@ -299,6 +306,7 @@ static void report(gw_machine_t *m, const char *json)
 #define RD_BED_Y    0x0036
 #define RD_JOBS     0x0403   // jobs finished
 #define RD_DOCS     0x0405   // jobs stored on the controller
+#define RD_DOC      0x0605   // the current file's number in that list; 0: none
 #define RD_POS_X    0x0421   // um
 #define RD_POS_Y    0x0431
 #define RD_POS_Z    0x0441
@@ -340,6 +348,29 @@ static bool rd_read(int s, uint16_t addr, uint64_t *v, char *str, size_t cap)
     return false;
 }
 
+// The running job's name, when it is one of the files stored on the controller. The
+// answer can go missing while the head moves; the caller asks again at the next poll.
+static bool rd_job_name(int s, uint64_t docs, char *out, size_t cap)
+{
+    uint64_t n;
+    out[0] = 0;
+    if (!rd_read(s, RD_DOC, &n, NULL, 0)) return false;
+    uint8_t req[4];
+    if (n == 0 || n > docs || !ruida_name_req((int)n, req)) return true;   // sent straight from LightBurn
+    if (!send_all(s, req, sizeof(req))) return false;
+    uint8_t buf[96]; size_t len = 0;
+    int64_t end = esp_timer_get_time() + 600000;
+    while (len < sizeof(buf) && esp_timer_get_time() < end) {
+        int k = recv(s, buf + len, sizeof(buf) - len, 0);
+        if (k <= 0) { if (errno == EAGAIN || errno == EWOULDBLOCK) continue; return false; }
+        for (int i = 0; i < k; i++) buf[len + i] = ruida_unswizzle(buf[len + i]);
+        len += (size_t)k;
+        if (ruida_find_name(buf, len, (int)n, out, cap)) return true;
+        out[0] = 0;   // part of a name is no name
+    }
+    return false;
+}
+
 static void rd_poll(gw_machine_t *m)
 {
     int64_t now = esp_timer_get_time();
@@ -373,9 +404,14 @@ static void rd_poll(gw_machine_t *m)
              rd_read(s, RD_POS_X, &x, NULL, 0) && rd_read(s, RD_POS_Y, &y, NULL, 0) && rd_read(s, RD_POS_Z, &z, NULL, 0);
         if (ok && (st & RD_ST_JOB)) {
             have_prog = rd_read(s, RD_JOB_LEN, &len, NULL, 0) && rd_read(s, RD_JOB_DONE, &done, NULL, 0);
+            if (!m->rd_busy) { m->rd_job[0] = 0; m->rd_name_tries = 5; }
+            if (m->rd_name_tries > 0) {
+                if (rd_job_name(s, docs, m->rd_job, sizeof(m->rd_job))) m->rd_name_tries = 0;
+                else m->rd_name_tries--;
+            }
         }
-        // A job just ended: its time, from the controller.
-        if (ok && m->rd_busy && !(st & RD_ST_JOB)) rd_read(s, RD_LAST_JOB, &m->rd_last_job_ms, NULL, 0);
+        // A job ended since the last poll, seen running or not: its time, from the controller.
+        if (ok && m->rd_have_work && jobs != m->rd_jobs) rd_read(s, RD_LAST_JOB, &m->rd_last_job_ms, NULL, 0);
         close(s);
     }
     if (!ok) {
@@ -386,17 +422,21 @@ static void rd_poll(gw_machine_t *m)
     m->fails = 0;
     m->have = true;
     // State from the status bits; the processing-time counter moving is the
-    // fallback, should a firmware not set the job bit.
-    bool counted = m->rd_have_work && work != m->rd_work;
-    m->rd_work = work; m->rd_have_work = true;
+    // fallback, should a firmware not set the job bit. It also moves when a job ends,
+    // and then the job count does too: that one is over, not running.
+    bool counted = m->rd_have_work && work != m->rd_work && jobs == m->rd_jobs;
+    m->rd_work = work; m->rd_jobs = jobs; m->rd_have_work = true;
     bool job = (st & RD_ST_JOB) || counted, paused = job && (st & RD_ST_PAUSED);
     if (job && !m->rd_busy) m->rd_job_start_us = now;
     m->rd_busy = job;
     const char *state = !job ? "idle" : paused ? "pause" : "run";
     const char *msg = !job ? ((st & RD_ST_MOVING) ? "Moving" : "Idle") : paused ? "Paused" : "Running a job";
-    char prog[48] = "";
+    char prog[112] = "", pct[32] = "", name[56] = "";
     if (job && have_prog && len > 0 && len < (1ull << 31) && done <= len)
-        snprintf(prog, sizeof(prog), "\"job\":{\"progress\":%.1f},", 100.0 * (double)done / (double)len);
+        snprintf(pct, sizeof(pct), "\"progress\":%.1f", 100.0 * (double)done / (double)len);
+    if (job && m->rd_job[0]) snprintf(name, sizeof(name), "\"name\":\"%s\"", m->rd_job);
+    if (pct[0] || name[0]) snprintf(prog, sizeof(prog), "\"job\":{%s%s%s},", name, pct[0] && name[0] ? "," : "", pct);
+    if (!job) m->sent_us = 0;   // polled this seldom, every idle status goes up
     static EXT_RAM_BSS_ATTR char set[1400], js[2200];   // only this task's: off its stack
     int sn = 0; set[0] = 0;
     for (int i = 0; i < RD_SETTINGS; i++) {
@@ -557,7 +597,8 @@ static void task(void *arg)
         if (!fiq_report_registered()) continue;
         for (int i = 0; i < GW_MAX; i++) {
             if (s_m[i].used && s_m[i].bambu) { gw_bambu_tick(s_m[i].bambu); continue; }
-            bool due = s_m[i].used && now - s_m[i].poll_us >= ZB_POLL_US;
+            bool quiet = !strcmp(s_m[i].proto, "ruida") && s_m[i].have && !s_m[i].rd_busy;
+            bool due = s_m[i].used && now - s_m[i].poll_us >= (quiet ? RD_IDLE_US : ZB_POLL_US);
             gw_machine_t m = s_m[i];
             if (!due) continue;
             if (!strcmp(m.proto, "ruida")) rd_poll(&m); else zb_poll(&m);
