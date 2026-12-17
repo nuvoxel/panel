@@ -1,0 +1,6 @@
+# The relay on an Elecrow CrowPanel 2.13 inch (ESP32-S3), whose e-ink screen shows a shelf
+# label. An image of its own, so that the plain S3 relay never drives a pin, and an
+# automatic update keeps the label. Used with sdkconfig.defaults (build-all.sh).
+CONFIG_NUVOXEL_RELAY_EINK213=y
+CONFIG_FILLA_PANEL_IMAGE_ID="nuvoxel-relay-s3-eink213"
+CONFIG_FILLA_PANEL_FIQ_SKU="nuvoxel-relay-s3-eink213"
