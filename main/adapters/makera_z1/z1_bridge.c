@@ -369,6 +369,22 @@ bool z1_bridge_feed_hold(void)
 #endif
 }
 
+void z1_bridge_machine_changed(void)
+{
+    link_machine_changed();
+    for (int i = 0; i < 40 && link_is_up(); i++) vTaskDelay(pdMS_TO_TICKS(25));
+    panel_model_t *m = panel_model_lock();
+    m->link = PM_LINK_CONNECTING;
+    snprintf(m->link_desc, sizeof(m->link_desc), "Looking for it");
+    m->have_status = false;
+    m->_status_us = 0;
+    m->job_active = m->job_known = m->transfer_active = false;
+    m->job_path[0] = m->firmware[0] = m->alarm_text[0] = 0;
+    m->percent = m->alarm_code = m->changes_total = m->changes_done = 0;
+    m->current = m->to_load = m->next = -1;
+    panel_model_unlock();
+}
+
 void z1_bridge_start(void)
 {
     s_south_mx = xSemaphoreCreateMutex();

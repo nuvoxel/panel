@@ -12,8 +12,10 @@ the same layout LVGL's own scripts/LVGLImage.py writes. Needs rsvg-convert and
 Pillow; nothing is downloaded.
 
     tools/gen-logo.py            # from the filla-panel directory
+    tools/gen-logo.py --small    # cyd/main/nuvoxel_logo_280.c, made from main/nuvoxel_logo.c
 """
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -28,7 +30,29 @@ WIDTH = 520            # px on the 800-wide screen
 NAVY, LIGHT = "#163172", "#ffffff"
 
 
+def small(width: int = 280) -> int:
+    text = open(OUT, encoding="utf-8").read()
+    w, h = (int(re.search(rf"\.{k} = (\d+)", text).group(1)) for k in "wh")
+    d = bytearray(int(x, 16) for x in re.findall(r"0x([0-9a-f]{2})\b", text[text.index("s_px[]"):text.index("};")]))
+    d[0::4], d[2::4] = d[2::4], d[0::4]
+    nh = round(h * width / w)
+    im = Image.frombytes("RGBA", (w, h), bytes(d)).convert("RGBa").resize((width, nh), Image.LANCZOS).convert("RGBA")
+    o = bytearray(im.tobytes())
+    o[0::4], o[2::4] = o[2::4], o[0::4]
+    body = "\n".join("    " + ", ".join(f"0x{v:02x}" for v in o[i:i + 24]) + "," for i in range(0, len(o), 24))
+    tail = text[text.index("};") + 2:]
+    for k, v in (("w", width), ("h", nh), ("stride", width * 4)):
+        tail = re.sub(rf"\.{k} = \d+", f".{k} = {v}", tail)
+    with open(os.path.join(PANEL, "cyd", "main", "nuvoxel_logo_280.c"), "w", encoding="utf-8") as f:
+        f.write("// GENERATED from main/nuvoxel_logo.c by tools/gen-logo.py --small: do not edit.\n"
+                f"// The same logo at {width}x{nh} ARGB8888, for the 320-wide screen.\n"
+                '#include "nuvoxel_logo.h"\n\nstatic const uint8_t s_px[] = {\n' + body + "\n};" + tail)
+    return 0
+
+
 def main() -> int:
+    if "--small" in sys.argv[1:]:
+        return small()
     svg = open(os.path.normpath(SVG), encoding="utf-8").read()
     if NAVY not in svg:
         sys.exit(f"{SVG}: expected the navy {NAVY} to recolor; the logo has changed")

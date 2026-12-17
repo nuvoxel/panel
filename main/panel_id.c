@@ -2,6 +2,7 @@
 #include "panel_id.h"
 #include "panel_model.h"
 #include "netcfg.h"
+#include "machine_choice.h"
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -100,7 +101,8 @@ static void compute_hostname(char *buf, size_t n)
     if (ov[0]) { strlcpy(buf, ov, n); return; }
     char s[24] = "";
     const char *name = s_state == PM_PAIR_MISMATCH ? "" : s_cur.name[0] ? s_cur.name : s_paired.name;
-    if (name[0]) slug(name, s, sizeof(s));
+    // Only the Panel on its USB port is named for a machine: several can be for one on the network.
+    if (name[0] && mc_is(MC_USB)) slug(name, s, sizeof(s));
     if (s[0]) { snprintf(buf, n, "nuvoxel-panel-%s", s); return; }
     uint8_t mac[6];
     esp_efuse_mac_get_default(mac);
@@ -296,6 +298,19 @@ void panel_id_forget(void)
         store();
         s_state = PM_PAIR_NONE;
         ESP_LOGW(TAG, "pairing forgotten");
+    });
+}
+
+void panel_id_choose(const char *name, const char *wifi_ip)
+{
+    LOCKED({
+        memset(&s_paired, 0, sizeof(s_paired));
+        memset(&s_cur, 0, sizeof(s_cur));
+        s_attached = false;                  // its link closes now; the next one attaches anew
+        s_state = PM_PAIR_NONE;
+        if (name) strlcpy(s_paired.name, name, sizeof(s_paired.name));
+        if (name && wifi_ip) strlcpy(s_paired.wifi_ip, wifi_ip, sizeof(s_paired.wifi_ip));
+        store();
     });
 }
 

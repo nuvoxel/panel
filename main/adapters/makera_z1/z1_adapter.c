@@ -464,6 +464,7 @@ const machine_adapter_t g_machine_adapter = {
     .diag_read = z1_diag_read,
 #endif
     .reconnect = z1_reconnect,
+    .machine_changed = z1_bridge_machine_changed,
     .transfer_active = z1_bridge_busy,
     .prepare_restart = z1_bridge_prepare_restart,
 };

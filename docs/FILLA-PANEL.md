@@ -182,7 +182,8 @@ that can live in PSRAM does:
 
 Readable from 1–2 m across a shop: nothing smaller than 18 px, readouts 32–48 px,
 headlines 56–96 px, the bit to load 200 px. Roboto's figures are tabular, so numbers
-do not jitter as they count. The look is the Media Keypad's (§10): its indigo-to-blue
+do not jitter as they count. The small Panel (`cyd/`, 320x240) runs these same screens:
+`X()`, `Y()` and `L()` in `ui.c` give each its size there. The look is the Media Keypad's (§10): its indigo-to-blue
 ground, glass cards, palette and fonts, laid out for landscape.
 
 The screen is chosen from `panel_model` alone — no machine commands — by an `lv_timer`
@@ -590,6 +591,8 @@ under `panel`, `bridge`, `fillaiq`, `network.httpPort`, `wifi.passwordSet`/`avai
 | `DELETE /gamepad/spinnvill` | — | 200 | says bye, stops sending and forgets it |
 | `GET /wifi` (ext.) | — | 200, the `network.wifi` object | |
 | `POST /machine/pair` (ext.) | `{"action": "accept"\|"forget"}` or `{"name": "…", "wifiIp": "…"}` | 200 | `no_machine` (409) when accepting with nothing identified |
+| `GET /machines` (ext., no token) | — | 200 `{chosen: {kind, id, name}, machines: [{kind, id, name, ip?}]}` | what this Panel is for and what it can be for; `kind` is `none`, `usb`, `network` or `linked` |
+| `PUT /machines` (ext.) | `{"kind", "id"}` of one in the list, or `{"kind": "none"}` | 200 `{message}`; 409 while the current machine runs a program, a file is being sent, or an app is connected | §11 |
 | `POST /hostname` (ext.) | `{"hostname": "shop-z1"}` or `{"hostname": null}` | 200 `{message, hostname}` | 1–32 of `a-z0-9-`; null derives it again |
 | `PUT /job` (ext.) | `{"title": "…", "tools": [{"number", "name", "kind", "diameter", …}]}` | 200 | any machine state; see below |
 | `DELETE /job` (ext.) | — | 200 | forgets the job's tools and title |

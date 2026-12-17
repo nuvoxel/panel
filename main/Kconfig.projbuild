@@ -17,6 +17,13 @@ menu "FillaPanel"
         help
             How much recent log text the panel keeps in PSRAM to serve over HTTP.
 
+    config FILLA_PANEL_WIFI_SETUP
+        bool "Set up the Wi-Fi from a phone (relay/main/relay_wifi.c)"
+        default n
+        help
+            For a Panel with Wi-Fi and no Ethernet (cyd/): it opens a network of its own to
+            be set up, as a relay does, and shows how on its screen.
+
     config FILLA_PANEL_MACHINES_SCREEN
         bool "Show the machines this device reports for (machine_view.c)"
         default n
@@ -25,6 +32,13 @@ menu "FillaPanel"
             every machine the gateway reports for, for its screen.
 
     menu "Screen"
+        config FILLA_PANEL_SCREEN_320
+            bool "The small screen's layout (320x240)"
+            default n
+            help
+                The same screens laid out for a 2.8 inch 320x240 display (cyd/) rather than
+                the 4.3 inch Panel's 800x480. See X(), Y() and L() in ui.c.
+
         choice FILLA_PANEL_ORIENT
             prompt "Screen orientation"
             default FILLA_PANEL_ORIENT_LANDSCAPE
@@ -192,35 +206,19 @@ menu "FillaPanel"
     menu "Makera Z1 adapter"
         depends on FILLA_PANEL_ADAPTER_MAKERA_Z1
 
-        choice FILLA_PANEL_Z1_LINK
-            prompt "Link to the Z1 (southbound)"
-            default FILLA_PANEL_Z1_LINK_USB
+        config FILLA_PANEL_Z1_LINK_USB
+            bool "Reach a Z1 on USB (ws43 native USB-C #1 -> Z1 USB port)"
+            default y
             help
-                How the bridge reaches the Z1. Either way, hosts see the same thing:
-                a Z1 on TCP :2222 (Makera framed protocol), announced on UDP :3333.
+                For a board with a USB host port for the machine. Which machine is used is
+                chosen on the screen (Settings > Machine).
 
-            config FILLA_PANEL_Z1_LINK_USB
-                bool "USB host (ws43 native USB-C #1 -> Z1 USB port)"
-                help
-                    Wired. The Z1 does not need Wi-Fi. Pending bench verification
-                    (see docs/FILLA-PANEL-MAKERA-Z1.md, bench test plan).
-
-            config FILLA_PANEL_Z1_LINK_TCP
-                bool "TCP to the Z1's own Wi-Fi address (LAN relay, bitcue-style)"
-                help
-                    The Z1 stays on Wi-Fi; the bridge relays from its wired port.
-                    Byte-for-byte the protocol every Makera app already speaks.
-        endchoice
-
-        config FILLA_PANEL_Z1_HOST
-            string "Z1 IPv4 address (TCP link only; empty = learn from UDP :3333)"
-            depends on FILLA_PANEL_Z1_LINK_TCP
-            default ""
-
-        config FILLA_PANEL_Z1_PORT
-            int "Z1 TCP port (TCP link only)"
-            depends on FILLA_PANEL_Z1_LINK_TCP
-            default 2222
+        config FILLA_PANEL_Z1_LINK_TCP
+            bool "Reach a Z1 on its own Wi-Fi address (LAN relay, bitcue-style)"
+            default y
+            help
+                The Z1 stays on Wi-Fi and the Panel relays it. Byte-for-byte the protocol
+                every Makera app already speaks. Connects only to a Z1 chosen on the screen.
 
         config FILLA_PANEL_Z1_GREET_APP
             bool "Tell the app it connected through the panel"

@@ -22,6 +22,7 @@
 #include "fiq_report.h"
 #include "ui_demo.h"
 #include "panel_id.h"
+#include "machine_choice.h"
 #include "panel_wifi.h"
 #include "netcfg.h"
 #include "prefs.h"
@@ -87,6 +88,7 @@ void app_main(void)
     panel_model_init(g_machine_adapter.id, g_machine_adapter.consumable);
     netcfg_init();
     prefs_init();
+    mc_init();                        // which machine this Panel is for
     mdns_lite_start();
     panel_id_on_hostname(apply_hostname);
     panel_id_init();                  // last paired machine -> name + hostname before DHCP

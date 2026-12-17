@@ -14,6 +14,7 @@
 // relay opens its own ("NuVoxel-Relay-ECDC", no password) for setup, and keeps trying.
 void relay_wifi_start(const char *hostname, const char *ap_ssid);
 bool relay_wifi_setup_open(void);
+const char *relay_wifi_setup_name(void);                    // that network's name
 bool relay_wifi_join(const char *ssid, const char *pass);   // save and try it now
 void relay_wifi_forget(void);                               // clear it and restart
 void relay_wifi_scan_json(cJSON *list);                     // the networks around, strongest first
