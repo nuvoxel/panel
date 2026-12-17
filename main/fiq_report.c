@@ -24,6 +24,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "mqtt_client.h"
+#include "machine_view.h"
 #include "gateway.h"
 #include "spoolman.h"
 #include "lp.h"
@@ -49,6 +50,8 @@ static volatile bool s_caps_resend;       // a new MQTT connection: send capabil
 
 bool fiq_report_enabled(void) { return true; }
 bool fiq_report_registered(void) { return s_paired; }
+bool fiq_report_connected(void) { return s_connected; }
+const char *fiq_report_hardware_id(void) { return s_hw; }
 
 // ── NVS ──────────────────────────────────────────────────────────────────────
 static void nvs_load(void)
@@ -253,6 +256,9 @@ void fiq_report_caps_changed(void) { s_caps_resend = true; }
 
 bool fiq_report_publish(const char *channel, const char *json, int qos, bool retain)
 {
+#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
+    mv_report(channel, json);         // the screen shows it with nuvoxel.com away too
+#endif
     if (!s_client || !s_connected) return false;
     pub(channel, json, qos, retain);
     return true;
@@ -553,6 +559,8 @@ void fiq_report_start(const char *fiq_protocol) { (void)fiq_protocol; }
 void fiq_report_stop(void) {}
 bool fiq_report_enabled(void) { return false; }
 bool fiq_report_registered(void) { return false; }
+bool fiq_report_connected(void) { return false; }
+const char *fiq_report_hardware_id(void) { return ""; }
 void fiq_report_caps_changed(void) {}
 bool fiq_report_publish(const char *channel, const char *json, int qos, bool retain)
 { (void)channel; (void)json; (void)qos; (void)retain; return false; }

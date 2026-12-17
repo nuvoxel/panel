@@ -14,6 +14,11 @@ ESP-IDF v5.5.5.
 * **hardware/**: the printed enclosure (OpenSCAD source and STLs), with a Z1
   mount and a table stand.
 
+## On a small screen
+
+[NuVoxel Panel for the ESP32-S3 CYD](cyd/README.md) shows the printers, laser and label
+printers on your network on a 2.8 inch touch screen, with no machine plugged into it.
+
 ## Without a screen
 
 [NuVoxel Relay](relay/README.md) is the same network side on a plain ESP32 board: it

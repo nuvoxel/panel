@@ -28,6 +28,8 @@ void fiq_report_start(const char *fiq_protocol);
 void fiq_report_stop(void);          // publish offline, close MQTT (before a restart)
 bool fiq_report_enabled(void);
 bool fiq_report_registered(void);
+bool fiq_report_connected(void);     // talking to nuvoxel.com now
+const char *fiq_report_hardware_id(void);
 #include <stddef.h>
 #include <stdint.h>
 // For the gateway (gateway.c): publish on fiq/d/<hw>/<channel> (false when not

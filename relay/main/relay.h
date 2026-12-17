@@ -4,6 +4,12 @@
 #include <stddef.h>
 #include "cJSON.h"
 
+// What the setup page and the installer call the device: a Panel without a machine of its
+// own (cyd/) uses this setup too.
+#ifndef RELAY_PRODUCT
+#define RELAY_PRODUCT "Relay"
+#endif
+
 // relay_wifi.c. With no network saved, or one it has not reached for two minutes, the
 // relay opens its own ("NuVoxel-Relay-ECDC", no password) for setup, and keeps trying.
 void relay_wifi_start(const char *hostname, const char *ap_ssid);

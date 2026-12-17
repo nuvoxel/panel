@@ -31,7 +31,9 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "nvs.h"
+#if CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE
 #include "esp_hosted.h"
+#endif
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
@@ -547,7 +549,7 @@ static void on_sync(void)
     ble_hs_id_infer_auto(0, &b.own_addr_type);
     b.synced = true;
     lp_on_sync(b.own_addr_type);
-    ESP_LOGI(TAG, "Bluetooth host synced with the C6's controller");
+    ESP_LOGI(TAG, "Bluetooth host synced with its controller");
     gamepad_tp_checked();
     gamepad_tp_supported(true, b.bonded ? "Waiting for the gamepad" : "No gamepad paired");
 }
@@ -571,6 +573,8 @@ static void host_task(void *arg)
 static bool bring_up(void)
 {
     gamepad_tp_detail("Starting Bluetooth");
+    char why[120] = "";
+#if CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE
     // The C6 link: already up if the panel's Wi-Fi brought it up; idempotent otherwise.
     panel_c6_lock();
     esp_hosted_connect_to_slave();
@@ -582,7 +586,6 @@ static bool bring_up(void)
     esp_hosted_coprocessor_fwver_t v = {0};
     bool have_ver = esp_hosted_get_coprocessor_fwversion(&v) == ESP_OK;
     bool ok = true;
-    char why[120] = "";
     if (!have_ver) {
         // Either the C6 is not answering at all, or its slave predates the version RPC.
         ESP_LOGW(TAG, "the C6 did not report its esp_hosted version");
@@ -606,6 +609,7 @@ static bool bring_up(void)
     }
     panel_c6_unlock();
     if (!ok) { gamepad_tp_supported(false, why); return false; }
+#endif  // else the chip's own controller, which nimble_port_init() starts
 
     if (nimble_port_init() != ESP_OK) { gamepad_tp_supported(false, "the Bluetooth host could not start"); return false; }
     ble_hs_cfg.reset_cb = on_reset;
@@ -623,9 +627,13 @@ static bool bring_up(void)
 
     for (int i = 0; i < 80 && !b.synced; i++) vTaskDelay(pdMS_TO_TICKS(100));
     if (!b.synced) {
+#if CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE
         if (have_ver) snprintf(why, sizeof(why), "the C6 (esp_hosted %lu.%lu.%lu) does not answer Bluetooth HCI: see FILLA-PANEL.md 15",
                                (unsigned long)v.major1, (unsigned long)v.minor1, (unsigned long)v.patch1);
         else snprintf(why, sizeof(why), "the C6 does not answer Bluetooth HCI: its esp_hosted firmware needs Bluetooth (FILLA-PANEL.md 15)");
+#else
+        snprintf(why, sizeof(why), "the Bluetooth controller does not answer");
+#endif
         ESP_LOGE(TAG, "%s", why);
         gamepad_tp_supported(false, why);
         // The host keeps trying; on_sync marks it supported if the controller ever answers.

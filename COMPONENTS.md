@@ -1,5 +1,8 @@
 # Third-party components (offline build)
 
+The ESP32-S3 CYD Panel (`cyd/`) uses `lvgl`, `esp_lvgl_port` and `esp_lcd_touch` from the
+same cache, and ESP-IDF's own ST7789 driver for its screen.
+
 The build does **not** use the IDF Component Manager (it is switched off in
 `CMakeLists.txt`) and does not download anything. It links these components from
 an existing `managed_components/` cache, by default
