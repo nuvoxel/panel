@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NuVoxel Relay</title>
+<title>NuVoxel setup</title>
 <style>
 body{margin:0;font:16px/1.5 system-ui,sans-serif;background:#eef2fb;color:#1c2742}
 main{max-width:26rem;margin:0 auto;padding:2rem 1.25rem}
@@ -19,7 +19,7 @@ footer{margin-top:1rem}
 [hidden]{display:none}
 </style>
 <main>
-<h1>NuVoxel Relay</h1>
+<h1 id="title">NuVoxel</h1>
 <section id="form" hidden>
   <form>
     <p id="msg" class="bad" hidden></p>
@@ -36,7 +36,7 @@ footer{margin-top:1rem}
 const $=id=>document.getElementById(id),wait=ms=>new Promise(r=>setTimeout(r,ms));
 let nets=[],trying=0,editing=false;
 const say=(...p)=>$('text').replaceChildren(...p.map(([t,c])=>{const e=document.createElement('p');e.textContent=t;if(c)e.className=c;return e}));
-const problem={wrong_password:'That password was not accepted.',not_found:'That network was not found. The relay uses 2.4 GHz Wi-Fi.',failed:'The relay could not join that network.'};  // pragma: allowlist secret
+const problem={wrong_password:'That password was not accepted.',not_found:'That network was not found. Only 2.4 GHz Wi-Fi works.',failed:'Could not join that network.'};  // pragma: allowlist secret
 async function scan(){
   try{nets=await(await fetch('/api/scan')).json()}catch{nets=[]}
   $('ssid').replaceChildren(...nets.map(n=>new Option(n.ssid,n.ssid)),new Option('Another network…',''));
@@ -56,7 +56,7 @@ $('form').onsubmit=async e=>{
 async function tick(){
   let s;
   try{s=await(await fetch('/api/state',{signal:AbortSignal.timeout(4000)})).json()}catch{return}
-  $('foot').textContent=s.name+' · '+s.version;
+  $('title').textContent=s.product;$('foot').textContent=s.name+' · '+s.version;
   const joining=trying&&Date.now()-trying<25000&&(s.wifi==='joining'||Date.now()-trying<4000);
   if(s.wifi!=='joined'&&s.setup&&!joining){
     if(trying){$('msg').textContent=problem[s.wifi]||problem.failed;$('msg').hidden=false;trying=0}
@@ -64,9 +64,9 @@ async function tick(){
     return;
   }
   editing=false;$('form').hidden=true;$('info').hidden=false;
-  if(s.wifi!=='joined')say(['Joining '+s.ssid+'…'],['This takes a few seconds. If your phone leaves the relay’s Wi-Fi, join it again.','dim']);
+  if(s.wifi!=='joined')say(['Joining '+s.ssid+'…'],['This takes a few seconds. If your phone leaves the NuVoxel Wi-Fi, join it again.','dim']);
   else if(s.paired)say(['Connected to '+s.ssid+' and added to your NuVoxel account.'],['You can close this page.','dim']);
-  else if(s.code)say(['Connected to '+s.ssid+'. Now add the relay on nuvoxel.com with this code:'],[s.code,'code'],['Go to nuvoxel.com/hardware/devices and choose Pair a device.','dim']);
+  else if(s.code)say(['Connected to '+s.ssid+'. Now add it on nuvoxel.com with this code:'],[s.code,'code'],['Go to nuvoxel.com/hardware/devices and choose Pair a device.','dim']);
   else say(['Connected to '+s.ssid+'. Getting a code from nuvoxel.com…']);
 }
 (async()=>{for(;;){await tick();await wait(1500)}})();

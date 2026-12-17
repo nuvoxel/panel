@@ -37,3 +37,5 @@ cc -std=c11 -Wall -Wextra -I"$main" -I"$cjson" "$here/test_prusa.c" "$main/prusa
 "$out/pl"
 cc -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE -I"$main" -I"$cjson" "$here/test_sdcp.c" "$main/sdcp_proto.c" "$cjson/cJSON.c" -lm -o "$out/sd"
 "$out/sd"
+cc -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE -I"$main" -I"$cjson" "$here/test_machine_view.c" "$main/machine_view.c" "$cjson/cJSON.c" -lm -o "$out/mv"
+"$out/mv"

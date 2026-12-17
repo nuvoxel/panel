@@ -1,5 +1,6 @@
 // NuVoxel Relay — what the shared Panel sources ask for and this board does not have:
 // a screen's light ring, Ethernet, Bluetooth, PSRAM task stacks and a wired machine.
+#include "relay.h"
 #include "halo.h"
 #include "eth.h"
 #include "lp.h"
@@ -20,7 +21,7 @@ void lp_info(lp_info_t *out) { memset(out, 0, sizeof(*out)); }
 void lp_print_job(const char *job_id)
 {
     char b[160];
-    snprintf(b, sizeof(b), "{\"jobId\":\"%.60s\",\"status\":\"failed\",\"errorMessage\":\"A relay has no label printer of its own\"}", job_id);
+    snprintf(b, sizeof(b), "{\"jobId\":\"%.60s\",\"status\":\"failed\",\"errorMessage\":\"This " RELAY_PRODUCT " has no label printer of its own\"}", job_id);
     fiq_report_publish("print/status", b, 1, false);
 }
 void gamepad_info(gamepad_info_t *out) { memset(out, 0, sizeof(*out)); }

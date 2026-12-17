@@ -17,6 +17,13 @@ menu "FillaPanel"
         help
             How much recent log text the panel keeps in PSRAM to serve over HTTP.
 
+    config FILLA_PANEL_MACHINES_SCREEN
+        bool "Show the machines this device reports for (machine_view.c)"
+        default n
+        help
+            For a Panel with no machine wired to it (cyd/): keeps the last status of
+            every machine the gateway reports for, for its screen.
+
     menu "Screen"
         choice FILLA_PANEL_ORIENT
             prompt "Screen orientation"
