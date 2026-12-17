@@ -13,6 +13,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_app_desc.h"
+#include "sdkconfig.h"
+#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
+#include "screenshot.h"
+#endif
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "lwip/sockets.h"
@@ -42,7 +46,7 @@ static esp_err_t send_json(httpd_req_t *r, cJSON *o)
 
 static esp_err_t refuse(httpd_req_t *r)
 {
-    return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Only from the relay's own Wi-Fi");
+    return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Only from this device's own Wi-Fi");
 }
 
 static esp_err_t h_page(httpd_req_t *r)
@@ -67,6 +71,7 @@ static esp_err_t h_state(httpd_req_t *r)
     panel_model_t m;
     panel_model_snapshot(&m);
     cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "product", "NuVoxel " RELAY_PRODUCT);
     cJSON_AddBoolToObject(o, "setup", from_setup(r));
     cJSON_AddStringToObject(o, "wifi", relay_wifi_state());
     cJSON_AddStringToObject(o, "ssid", m.wifi_ssid);
@@ -122,6 +127,10 @@ void relay_web_start(void)
         { .uri = "/api/wifi", .method = HTTP_POST, .handler = h_wifi },
     };
     for (size_t i = 0; i < sizeof(u) / sizeof(*u); i++) httpd_register_uri_handler(h, &u[i]);
+#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
+    const httpd_uri_t shot = { .uri = "/api/screen", .method = HTTP_GET, .handler = screenshot_send };
+    httpd_register_uri_handler(h, &shot);
+#endif
     httpd_register_err_handler(h, HTTPD_404_NOT_FOUND, h_missing);
     ota_note_http_up();
 }

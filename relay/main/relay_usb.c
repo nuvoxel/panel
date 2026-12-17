@@ -161,7 +161,7 @@ static void answer(const improv_cmd_t *c)
         panel_model_t *m = panel_model_lock();
         strlcpy(name, m->hostname, sizeof(name));
         panel_model_unlock();
-        send_result(IMPROV_INFO, (const char *[]){ "NuVoxel Relay", esp_app_get_description()->version, CHIP, name }, 4);
+        send_result(IMPROV_INFO, (const char *[]){ "NuVoxel " RELAY_PRODUCT, esp_app_get_description()->version, CHIP, name }, 4);
         break;
     }
     case IMPROV_SCAN: scan(); break;

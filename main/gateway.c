@@ -19,6 +19,8 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include "sdkconfig.h"
+#include "machine_view.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -141,6 +143,9 @@ static void apply_config(const char *id, const cJSON *cfg)
     gw_machine_t *m = find(id);
     bool remove = !cJSON_IsString(proto) || !cJSON_IsString(ip) || !ip->valuestring[0];
     if (remove) {
+#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
+        mv_remove(id);
+#endif
         if (m) { ESP_LOGI(TAG, "no longer reporting for %s (%s)", m->id, m->proto); forget(m); }
         return;
     }
@@ -196,6 +201,9 @@ static void apply_config(const char *id, const cJSON *cfg)
         if (sdcp) m->sdcp = gw_sdcp_start(m->id, m->ip, want_port);
     }
     m->port = want_port;
+#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
+    mv_set(id, m->proto, str_or(cJSON_GetObjectItem(cfg, "name"), ""));
+#endif
 }
 
 void gateway_print(const char *id, const char *job_id)
