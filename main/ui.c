@@ -1755,7 +1755,9 @@ static void build_splash(void)
     lv_obj_t *name = lbl(s_sp, T_HEAD, C_TEXT, "NuVoxel Panel");
     lv_obj_align(name, LV_ALIGN_TOP_MID, 0, Y(238));
     char b[64];
-    snprintf(b, sizeof(b), "Firmware %s  \xC2\xB7  %s", esp_app_get_description()->version, s_adapter->display_name);
+    if (mc_is(MC_USB) || mc_is(MC_NET))
+        snprintf(b, sizeof(b), "Firmware %s  \xC2\xB7  %s", esp_app_get_description()->version, s_adapter->display_name);
+    else snprintf(b, sizeof(b), "Firmware %s", esp_app_get_description()->version);
     lv_obj_t *ver = lbl(s_sp, T_BODY, C_MUTED, b);
     lv_obj_align(ver, LV_ALIGN_TOP_MID, 0, Y(318));
 
