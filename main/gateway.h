@@ -13,6 +13,12 @@
 //   bambu   its local MQTT (TLS 8883), status only: see gw_bambu.h.
 //   zebra   ~HS host status + getvar over TCP 9100 every 5 s; prints: the job's
 //           render as a 1-bit bitmap (GET /api/v1/label/render), sent as ZPL ^GFA.
+//   prusalink  a Prusa's local HTTP API on port 80, read every 5 s: the status, the
+//           job's name and the firmware (prusa_status.h). Signs in with the PrusaLink
+//           password from the printer's screen. Private addresses only.
+//   sdcp    an Elegoo Saturn 4 / Mars 5 resin printer or first Centauri Carbon: one
+//           WebSocket on port 3030 the printer pushes its status down (gw_sdcp.h).
+//           Private addresses only.
 //
 // Each machine's status goes up on fiq/d/<hw>/machine/<id>; print jobs report on
 // print/status.
