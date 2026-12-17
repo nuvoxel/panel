@@ -236,8 +236,13 @@ disconnect.
 
 ### 4.5 Discovery
 
-The bridge listens on UDP `:3333` to learn the Z1's name and Wi-Fi address (and, in TCP
-mode, where to connect), ignoring other bridges (`*_panel`) and its own addresses. Only the
+The bridge listens on UDP `:3333` to learn the Z1's name and Wi-Fi address, ignoring its own
+addresses. What it hears is the list to choose from in Settings > Machine
+(`main/machine_choice.c`); it connects over TCP only to the one chosen, where that name was
+last announced. A `*_panel` name is a machine on another Panel: chosen, this Panel takes that
+Panel's one app connection, and does not announce a bridge of its own.
+
+Otherwise another Panel's announcement says nothing about this one's machine. Only the
 machine it is attached or paired to counts (`panel_id_beacon()`): the beacon whose name
 matches the attached machine's, or the paired machine's while the attached one is unnamed,
 or the only machine heard in the last 60 s.
@@ -527,7 +532,8 @@ macOS version, app versions. Every step starts with the machine idle.
   app sees a disconnect at once, job continues; (d) reboot the bridge — same.
 - **B11. Feed hold (only if enabled).** Air-cut, long-press HOLD → state Hold; short-press
   the Z1 button → resumes. Verify the app's view. (Q7.)
-- **B12. TCP relay mode.** Rebuild with `FILLA_PANEL_Z1_LINK_TCP`, Z1 on Wi-Fi: repeat B9 quickly.
+- **B12. TCP relay mode.** Z1 on Wi-Fi, choose it in Settings > Machine (by the name it
+  announces): repeat B9 quickly. Then the same through another Panel (`<name>_panel`).
 
 ## 12. Enclosure
 

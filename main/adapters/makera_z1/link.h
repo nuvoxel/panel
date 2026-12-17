@@ -1,6 +1,6 @@
-// FillaPanel Makera Z1 adapter — the southbound byte stream to the Z1. Exactly one implementation is
-// compiled in (Kconfig FILLA_PANEL_Z1_LINK_*): link_usb.c or link_tcp.c. The bridge never
-// knows which; both carry the identical Makera framed protocol.
+// FillaPanel Makera Z1 adapter — the southbound byte stream to the Z1. USB (link_usb.c)
+// and TCP (link_tcp.c) carry the identical Makera framed protocol; link.c uses the one the
+// chosen machine is on (machine_choice.h), and the other stays closed.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
@@ -11,6 +11,15 @@
 typedef void (*link_rx_cb_t)(const uint8_t *data, size_t n);
 // Link came up / went down.
 typedef void (*link_state_cb_t)(bool up);
+
+typedef struct {
+    void (*start)(link_rx_cb_t rx, link_state_cb_t state);
+    bool (*is_up)(void);
+    void (*reconnect)(void);
+    int  (*write)(const uint8_t *data, size_t n, TickType_t timeout);
+    const char *(*serial)(void);
+} link_ops_t;
+extern const link_ops_t link_usb, link_tcp;   // those compiled in (Kconfig FILLA_PANEL_Z1_LINK_*)
 
 void link_start(link_rx_cb_t rx, link_state_cb_t state);
 bool link_is_up(void);
@@ -26,5 +35,9 @@ int  link_write(const uint8_t *data, size_t n, TickType_t timeout);
 // or "" when the link has none (TCP). Valid while link_is_up().
 const char *link_serial(void);
 
-// TCP link only: the Z1's address learned from its UDP :3333 announcement.
+// TCP link only: where the chosen Z1 is, from its UDP :3333 announcement. A connection to
+// anywhere else is dropped.
 void link_tcp_set_target(const char *ip, uint16_t port);
+
+// Another machine was chosen: close whichever link is open; the right one opens.
+void link_machine_changed(void);

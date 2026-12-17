@@ -9,7 +9,9 @@
 #include "sdkconfig.h"
 #include "esp_attr.h"
 #include "esp_private/panic_internal.h"
+#if CONFIG_IDF_TARGET_ARCH_RISCV
 #include "riscv/rvruntime-frames.h"
+#endif
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -29,6 +31,7 @@ static __NOINIT_ATTR panic_rec_t s_rec;
 static panic_rec_t s_last;
 static bool s_have_last;
 
+#if CONFIG_IDF_TARGET_ARCH_RISCV          // the S3 (cyd/) has a coredump partition instead
 void __real_esp_panic_handler(panic_info_t *info);
 void __wrap_esp_panic_handler(panic_info_t *info)
 {
@@ -51,6 +54,7 @@ void __wrap_esp_panic_handler(panic_info_t *info)
     s_rec.magic = PANIC_MAGIC;
     __real_esp_panic_handler(info);
 }
+#endif
 
 static const char *TAG = "crash";
 static crash_info_t s;

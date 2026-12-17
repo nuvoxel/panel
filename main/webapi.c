@@ -9,6 +9,7 @@
 #include "webapi.h"
 #include "panel_model.h"
 #include "panel_id.h"
+#include "machine_choice.h"
 #include "netcfg.h"
 #include "gamepad.h"
 #include "lp.h"
@@ -329,11 +330,7 @@ char *webapi_info_json(void)
     cJSON_AddStringToObject(mc, "name", named ? m.machine_name : "");
     cJSON_AddStringToObject(mc, "model", m.mach_model);
     add_ip(mc, "wifiIp", m.mach_wifi_ip);
-#if CONFIG_FILLA_PANEL_Z1_LINK_TCP
-    cJSON_AddStringToObject(mc, "link", "tcp");
-#else
-    cJSON_AddStringToObject(mc, "link", "usb");
-#endif
+    cJSON_AddStringToObject(mc, "link", mc_is(MC_NET) ? "tcp" : mc_is(MC_USB) ? "usb" : "none");
     cJSON_AddStringToObject(mc, "pair", pair_word(m.pair));
     cJSON_AddStringToObject(mc, "pairedName", m.paired_name);
     // extensions
@@ -599,6 +596,49 @@ static esp_err_t h_wifi_post(httpd_req_t *req)
 }
 
 // Extension: {"action":"accept"|"forget"} or {"name": ..., "wifiIp": ...} for the attached machine.
+// GET /api/v1/machines: the machines this Panel can be for, and the chosen one.
+// PUT {"kind": "usb"|"network"|"linked"|"none", "id": ...}: choose one of them.
+static const char *const k_kind[] = { "none", "usb", "network", "linked" };
+static esp_err_t h_machines_get(httpd_req_t *req)
+{
+    mc_machine_t cur, *l = calloc(MC_LIST_MAX, sizeof(*l));
+    if (!l) return httpd_resp_send_500(req);
+    mc_get(&cur);
+    int n = mc_list(l, MC_LIST_MAX);
+    cJSON *o = cJSON_CreateObject(), *c = cJSON_AddObjectToObject(o, "chosen"), *a = cJSON_AddArrayToObject(o, "machines");
+    cJSON_AddStringToObject(c, "kind", k_kind[cur.kind]);
+    cJSON_AddStringToObject(c, "id", cur.id);
+    cJSON_AddStringToObject(c, "name", cur.name);
+    for (int i = 0; i < n; i++) {
+        cJSON *m = cJSON_CreateObject();
+        cJSON_AddStringToObject(m, "kind", k_kind[l[i].kind]);
+        cJSON_AddStringToObject(m, "id", l[i].id);
+        cJSON_AddStringToObject(m, "name", l[i].name);
+        if (l[i].ip[0]) cJSON_AddStringToObject(m, "ip", l[i].ip);
+        cJSON_AddItemToArray(a, m);
+    }
+    free(l);
+    return send_json(req, "200 OK", o);
+}
+
+static esp_err_t h_machines_put(httpd_req_t *req)
+{
+    if (!authorized(req)) return ESP_OK;
+    cJSON *in = read_json(req);
+    const char *kind = cJSON_GetStringValue(cJSON_GetObjectItem(in, "kind")), *id = cJSON_GetStringValue(cJSON_GetObjectItem(in, "id"));
+    mc_machine_t pick = {0}, *l = calloc(MC_LIST_MAX, sizeof(*l));
+    bool found = kind && !strcmp(kind, "none");
+    int n = l ? mc_list(l, MC_LIST_MAX) : 0;
+    for (int i = 0; i < n && kind && !found; i++)
+        if (!strcmp(k_kind[l[i].kind], kind) && (l[i].kind == MC_USB || (id && !strcmp(l[i].id, id)))) { pick = l[i]; found = true; }
+    free(l);
+    cJSON_Delete(in);
+    if (!found) return send_invalid(req, "Send the kind and id of one of the machines in GET /api/v1/machines.");
+    char msg[120];
+    if (!mc_set(&pick, msg, sizeof(msg))) return send_err(req, "409 Conflict", "busy", "machine_busy", msg);
+    return send_ok(req, "200 OK", msg, NULL);
+}
+
 static esp_err_t h_machine_pair(httpd_req_t *req)
 {
     if (!authorized(req)) return ESP_OK;
@@ -964,10 +1004,17 @@ static cJSON *halo_json(void)
     cJSON_AddStringToObject(o, "color", ca);
     cJSON_AddStringToObject(o, "color2", cb);
     cJSON_AddNumberToObject(o, "brightness", br);
+#if CONFIG_FILLA_PANEL_SCREEN_320
+    cJSON_AddNumberToObject(o, "leds", 0);
+#else
     cJSON_AddNumberToObject(o, "leds", HALO_COUNT);
+#endif
     return o;
 }
 
+#if CONFIG_FILLA_PANEL_WIFI_SETUP
+void webapi_more(httpd_handle_t h);
+#endif
 void webapi_start(const machine_adapter_t *adapter)
 {
     s_adapter = adapter;
@@ -975,7 +1022,13 @@ void webapi_start(const machine_adapter_t *adapter)
     cfg.server_port = CONFIG_FILLA_PANEL_HTTP_PORT;
     cfg.ctrl_port = 32769;
     cfg.max_uri_handlers = 40;
+#if CONFIG_FILLA_PANEL_SCREEN_320
+    cfg.max_uri_handlers = 48;
+    cfg.stack_size = 12288;              // /api/v1/screen draws the screen on this task
+    cfg.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+#else
     cfg.stack_size = 8192;
+#endif
     cfg.lru_purge_enable = true;
     cfg.max_open_sockets = 4;
     cfg.recv_wait_timeout = 10;
@@ -1007,6 +1060,8 @@ void webapi_start(const machine_adapter_t *adapter)
         { .uri = "/api/v1/gamepad",           .method = HTTP_DELETE,  .handler = h_gp_forget },
         { .uri = "/api/v1/gamepad/spinnvill", .method = HTTP_PUT,     .handler = h_gp_target_put },
         { .uri = "/api/v1/gamepad/spinnvill", .method = HTTP_DELETE,  .handler = h_gp_target_delete },
+        { .uri = "/api/v1/machines",          .method = HTTP_GET,     .handler = h_machines_get },
+        { .uri = "/api/v1/machines",          .method = HTTP_PUT,     .handler = h_machines_put },
         { .uri = "/api/v1/machine/pair",      .method = HTTP_POST,    .handler = h_machine_pair },
         { .uri = "/api/v1/hostname",          .method = HTTP_POST,    .handler = h_hostname },
         { .uri = "/api/v1/job",               .method = HTTP_PUT,     .handler = h_job_put },
@@ -1020,6 +1075,9 @@ void webapi_start(const machine_adapter_t *adapter)
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) httpd_register_uri_handler(h, &uris[i]);
     httpd_register_err_handler(h, HTTPD_404_NOT_FOUND, h_not_found);
     httpd_register_err_handler(h, HTTPD_405_METHOD_NOT_ALLOWED, h_bad_method);
+#if CONFIG_FILLA_PANEL_WIFI_SETUP
+    webapi_more(h);                      // the setup page (relay_web.c)
+#endif
     ESP_LOGI(TAG, "HTTP API on :%d (admin token %s)", cfg.server_port,
              netcfg_token_configured() ? "set: changes need it" : "not set: open, like the Z1");
     ota_note_http_up();

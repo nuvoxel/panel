@@ -38,6 +38,9 @@ void panel_id_set_manual(const char *name, const char *wifi_ip);
 
 bool panel_id_accept(void);          // pair with the machine attached now (clears a mismatch)
 void panel_id_forget(void);          // drop the stored pairing
+// Another machine was chosen (machine_choice.c): pair with it by name (NULL: with whatever
+// is attached next) and forget what was learned of the one attached until now.
+void panel_id_choose(const char *name, const char *wifi_ip);
 
 // "fillapanel-z1p-000123" (or the hostname override from netcfg, or
 // "fillapanel-<mac>" before any machine is known). Always valid.

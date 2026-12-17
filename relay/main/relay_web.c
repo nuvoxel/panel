@@ -130,18 +130,20 @@ static esp_err_t h_wifi(httpd_req_t *r)
     return httpd_resp_sendstr(r, "{}");
 }
 
+#if CONFIG_FILLA_PANEL_WIFI_SETUP
+// On a Panel these go on its own HTTP server (webapi.c).
+void webapi_more(httpd_handle_t h)
+{
+#else
 void relay_web_start(void)
 {
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.server_port = 80;
     c.lru_purge_enable = true;
     c.max_open_sockets = 5;
-#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
-    c.stack_size = 12288;              // /api/screen draws the screen on this task
-    c.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
-#endif
     httpd_handle_t h;
     if (httpd_start(&h, &c) != ESP_OK) { ESP_LOGE("web", "did not start"); return; }
+#endif
     const httpd_uri_t u[] = {
         { .uri = "/", .method = HTTP_GET, .handler = h_page },
         { .uri = "/api/state", .method = HTTP_GET, .handler = h_state },
@@ -154,5 +156,7 @@ void relay_web_start(void)
     httpd_register_uri_handler(h, &shot);
 #endif
     httpd_register_err_handler(h, HTTPD_404_NOT_FOUND, h_missing);
+#if !CONFIG_FILLA_PANEL_WIFI_SETUP
     ota_note_http_up();
+#endif
 }

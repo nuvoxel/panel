@@ -17,6 +17,8 @@
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "lwip/sockets.h"
+#include "ota.h"
+#include "sdkconfig.h"
 
 static const char *TAG = "wifi";
 
@@ -55,6 +57,7 @@ bool panel_wifi_rssi(int *dbm)
     return true;
 }
 bool relay_wifi_setup_open(void) { return s_ap; }
+const char *relay_wifi_setup_name(void) { return (const char *)s_ap_cfg.ap.ssid; }
 
 const char *relay_wifi_state(void)
 {
@@ -245,3 +248,30 @@ void relay_wifi_scan_json(cJSON *list)
     } else esp_wifi_clear_ap_list();
     free(r);
 }
+
+#if CONFIG_FILLA_PANEL_WIFI_SETUP
+// A Panel set up this way (cyd/): the rest of panel_wifi.h, for its Settings and HTTP API.
+bool panel_wifi_available(void) { return true; }
+void panel_wifi_set_hostname(const char *host) { if (s_sta) esp_netif_set_hostname(s_sta, host); }
+void panel_c6_lock(void) {}
+void panel_c6_unlock(void) {}
+
+bool panel_wifi_change(const char *ssid, const char *pass, char code[32], char *msg, size_t n)
+{
+    char why[96], cur[33], kept[65] = "";
+    const char *g = ota_gate(why, sizeof(why));
+    if (g) { strlcpy(code, g, 32); snprintf(msg, n, "not changing the Wi-Fi now: %s", why); return false; }
+    code[0] = msg[0] = 0;
+    if (!ssid || !ssid[0]) {                              // forget it: setup opens again
+        if (netcfg_wifi_save(NULL, NULL) != ESP_OK) { strlcpy(code, "save_failed", 32); snprintf(msg, n, "could not save that"); return false; }
+        esp_wifi_disconnect();
+        return true;
+    }
+    netcfg_wifi_ssid(cur, sizeof(cur));
+    if (pass && !pass[0] && !strcmp(cur, ssid)) { netcfg_wifi_password(kept, sizeof(kept)); pass = kept; }
+    bool ok = relay_wifi_join(ssid, pass ? pass : "");
+    memset(kept, 0, sizeof(kept));
+    if (!ok) { strlcpy(code, "bad_request", 32); snprintf(msg, n, "a network name has 1 to 32 characters and a password none or 8 to 63"); }
+    return ok;
+}
+#endif
