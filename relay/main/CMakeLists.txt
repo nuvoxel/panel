@@ -9,4 +9,4 @@ idf_component_register(
     INCLUDE_DIRS "." "${P}"
     EMBED_TXTFILES "${P}/certs/bambu_ca.pem" "setup.html"
     REQUIRES nvs_flash esp_netif esp_event lwip esp_timer esp_wifi esp_driver_gpio esp_driver_uart esp_driver_usb_serial_jtag mqtt json mbedtls nv_update
-             esp_app_format app_update esp_http_server esp_http_client)
+             esp_app_format app_update esp_http_server esp_http_client spi_flash)
