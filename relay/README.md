@@ -11,8 +11,9 @@ network:
 ## What you need
 
 An ESP32-S3, ESP32, ESP32-C3 or ESP32-C6 board with at least 4 MB of flash, and 2.4 GHz
-Wi-Fi. PSRAM is not needed. It has run on a real ESP32-S3; the others build, but nobody has
-tried them on a board yet.
+Wi-Fi. PSRAM is not needed. It has run on real ESP32, ESP32-S3 and ESP32-C6 boards, and on
+the ESP32-S3 version of the Cheap Yellow Display (CYD). The ESP32-C3 version builds, but
+nobody has tried it on a board yet.
 
 ## Install from the browser
 
@@ -85,5 +86,4 @@ spool. It cannot delete anything, and it refuses every other address and request
 ## Updates
 
 It looks for signed NuVoxel releases once a day, and goes back to the previous version if
-a new one does not come up. No release includes the relay yet: until one does, update by
-installing the file above again, then set it up again.
+a new one does not come up.
