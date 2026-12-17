@@ -39,8 +39,16 @@ void prusa_version(const char *body, size_t len, char *name, size_t ncap, char *
     cJSON_Delete(o);
 }
 
+bool prusa_info_serial(const char *body, size_t len, char *out, size_t cap)
+{
+    cJSON *o = cJSON_ParseWithLength(body, len);
+    copy(out, cap, cJSON_GetObjectItem(o, "serial"));
+    cJSON_Delete(o);
+    return cap && out[0];
+}
+
 bool prusa_status_json(const char *body, size_t len, const char *job_name, const char *name,
-                       const char *firmware, char *out, size_t cap)
+                       const char *firmware, const char *serial, char *out, size_t cap)
 {
     cJSON *o = cJSON_ParseWithLength(body, len);
     const cJSON *printer = cJSON_GetObjectItem(o, "printer");
@@ -58,6 +66,7 @@ bool prusa_status_json(const char *body, size_t len, const char *job_name, const
     }
     if (name && name[0]) cJSON_AddStringToObject(r, "name", name);
     if (firmware && firmware[0]) cJSON_AddStringToObject(r, "firmware", firmware);
+    if (serial && serial[0]) cJSON_AddStringToObject(r, "serial", serial);
     bool ok = cap <= 0x7fffffff && cJSON_PrintPreallocated(r, out, (int)cap, false);
     cJSON_Delete(r);
     cJSON_Delete(o);
