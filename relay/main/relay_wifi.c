@@ -46,6 +46,14 @@ static bool configured(void)
 }
 
 esp_netif_t *panel_wifi_netif(void) { return s_up ? s_sta : NULL; }
+
+bool panel_wifi_rssi(int *dbm)
+{
+    wifi_ap_record_t ap;
+    if (!s_up || esp_wifi_sta_get_ap_info(&ap) != ESP_OK) return false;
+    *dbm = ap.rssi;
+    return true;
+}
 bool relay_wifi_setup_open(void) { return s_ap; }
 
 const char *relay_wifi_state(void)

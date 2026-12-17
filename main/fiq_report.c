@@ -21,6 +21,11 @@
 #include "esp_heap_caps.h"
 #include "esp_app_desc.h"
 #include "esp_random.h"
+#include "esp_system.h"
+#include "esp_chip_info.h"
+#include "esp_flash.h"
+#include "esp_ota_ops.h"
+#include "panel_wifi.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "mqtt_client.h"
@@ -424,6 +429,79 @@ static char *status_json(const panel_model_t *m)
     return s;
 }
 
+// ── Telemetry ────────────────────────────────────────────────────────────────
+static const char *reset_word(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON:  return "Powered on";
+    case ESP_RST_SW:       return "Restarted by the firmware";
+    case ESP_RST_PANIC:    return "Crashed";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:      return "Stopped responding (watchdog)";
+    case ESP_RST_BROWNOUT: return "Power dipped (brownout)";
+    case ESP_RST_DEEPSLEEP: return "Woke from sleep";
+    case ESP_RST_EXT:      return "Reset button";
+    case ESP_RST_USB:      return "Reset over USB";
+    default:               return "Unknown";
+    }
+}
+
+// Every 30 s: what changes (uptime, memory, signal) and, since it is small and the
+// server keeps only the last one, what the device is (chip, flash, how it started).
+static char *telemetry_json(const panel_model_t *m, int64_t now_us)
+{
+    cJSON *o = cJSON_CreateObject();
+    if (!o) return NULL;
+    const esp_app_desc_t *app = esp_app_get_description();
+    cJSON_AddStringToObject(o, "version", app->version);
+    cJSON_AddStringToObject(o, "sku", CONFIG_FILLA_PANEL_FIQ_SKU);
+    cJSON_AddNumberToObject(o, "uptime", (double)(now_us / 1000000));
+    cJSON_AddNumberToObject(o, "freeHeap", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(o, "minFreeHeap", heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    cJSON_AddStringToObject(o, "resetReason", reset_word(esp_reset_reason()));
+
+    bool wired = m->eth_up && m->my_ip[0];
+    cJSON_AddStringToObject(o, "ipAddress", wired ? m->my_ip : m->wifi_ip);
+    cJSON_AddStringToObject(o, "network", wired ? "ethernet" : "wifi");
+    cJSON_AddStringToObject(o, "ethernetIp", wired ? m->my_ip : "");
+    cJSON_AddStringToObject(o, "wifiIp", m->wifi_up ? m->wifi_ip : "");
+    cJSON_AddStringToObject(o, "wifiSsid", m->wifi_up ? m->wifi_ssid : "");
+    int rssi;
+    if (m->wifi_up && panel_wifi_rssi(&rssi) && rssi >= -127 && rssi <= 0) cJSON_AddNumberToObject(o, "wifiRssi", rssi);
+    cJSON_AddStringToObject(o, "hostname", m->hostname);
+    uint8_t mac[6];
+    if (esp_efuse_mac_get_default(mac) == ESP_OK) {
+        char ms[18];
+        snprintf(ms, sizeof(ms), "%02X:%02X:%02X:%02X:%02X:%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+        cJSON_AddStringToObject(o, "mac", ms);
+    }
+
+    esp_chip_info_t chip;
+    esp_chip_info(&chip);
+    cJSON_AddStringToObject(o, "chip", CONFIG_IDF_TARGET);
+    cJSON_AddNumberToObject(o, "chipRevision", chip.revision);   // 301 = v3.1
+    cJSON_AddNumberToObject(o, "chipCores", chip.cores);
+    uint32_t flash = 0;
+    if (esp_flash_get_size(NULL, &flash) == ESP_OK) cJSON_AddNumberToObject(o, "flashSize", flash);
+    size_t psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+    if (psram) cJSON_AddNumberToObject(o, "psramSize", psram);
+    cJSON_AddStringToObject(o, "idfVersion", app->idf_ver);
+    char built[40];
+    snprintf(built, sizeof(built), "%s %s", app->date, app->time);
+    cJSON_AddStringToObject(o, "buildDate", built);
+    const esp_partition_t *part = esp_ota_get_running_partition();
+    if (part) cJSON_AddStringToObject(o, "partition", part->label);
+
+    cJSON_AddStringToObject(o, "adapter", m->adapter);
+    cJSON_AddStringToObject(o, "machineName", m->machine_name);
+    cJSON_AddStringToObject(o, "machineModel", m->mach_model);
+    cJSON_AddStringToObject(o, "machineWifiIp", m->mach_wifi_ip);
+    char *js = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    return js;
+}
+
 static void start_mqtt(void)
 {
     static char lwt_topic[48];
@@ -493,15 +571,8 @@ static void cloud_task(void *arg)
         }
         if (now - last_tel > 30LL * 1000000) {
             last_tel = now;
-            char t[384];
-            snprintf(t, sizeof(t),
-                     "{\"version\":\"%s\",\"sku\":\"" CONFIG_FILLA_PANEL_FIQ_SKU "\",\"uptime\":%lld,\"freeHeap\":%u,"
-                     "\"ipAddress\":\"%s\",\"adapter\":\"%s\",\"hostname\":\"%s\",\"machineName\":\"%s\","
-                     "\"machineModel\":\"%s\",\"machineWifiIp\":\"%s\"}",
-                     esp_app_get_description()->version, now / 1000000,
-                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), m.eth_up ? m.my_ip : m.wifi_ip,
-                     m.adapter, m.hostname, m.machine_name, m.mach_model, m.mach_wifi_ip);
-            pub("telemetry", t, 0, false);
+            char *t = telemetry_json(&m, now);
+            if (t) { pub("telemetry", t, 0, false); cJSON_free(t); }
         }
         const char *mid = s_machine_id[0] ? s_machine_id : CONFIG_FILLA_PANEL_FIQ_MACHINE_ID;
         bool changed = m.version != seen;
