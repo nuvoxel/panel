@@ -96,6 +96,7 @@ void demo_run(void)
 {
     usb_serial_jtag_driver_config_t u = { .rx_buffer_size = 256, .tx_buffer_size = 4096 };
     usb_serial_jtag_driver_install(&u);
+    shot("splash");
     vTaskDelay(pdMS_TO_TICKS(6000));
     shot("start");
     page(15, "setup-wifi");
@@ -137,6 +138,8 @@ void demo_run(void)
     state(PM_ALARM, "Alarm"); shot("alarm");
     panel_model_t *m = panel_model_lock(); m->job_active = false; m->link = PM_LINK_DOWN; m->sys = PM_SYS_UPDATING; m->sys_pct = 40; panel_model_unlock();
     shot("update");
+    m = panel_model_lock(); m->sys = PM_SYS_RESTARTING; strcpy(m->sys_msg, "Restarting as asked"); panel_model_unlock();
+    shot("restarting");
     m = panel_model_lock(); m->sys = PM_SYS_NORMAL; panel_model_unlock();
     demo_choose(&before, r, sizeof(r));                  // leave the board's own choice as it was
     char b[120];

@@ -7,7 +7,7 @@ idf_component_register(
     SRCS "cyd_main.c" "bsp_cyd.c" "demo.c"
          "${R}/relay_wifi.c" "${R}/relay_web.c" "${R}/relay_usb.c" "${R}/relay_absent.c"
          "${P}/psram_task.c" "${P}/lp.c" "${P}/gp_ble.c" "${P}/gp_hid.c" "${P}/gamepad.c" "${P}/rgp.c"
-         "${P}/ui.c" "${P}/nuvoxel_logo.c" "${P}/fp_icons.c" "${P}/webapi.c" "${P}/panel_id.c" "${P}/machine_choice.c" "${P}/crash.c" "${P}/logbuf.c" "${P}/memstat.c"
+         "${P}/ui.c" "nuvoxel_logo_280.c" "${P}/fp_icons.c" "${P}/webapi.c" "${P}/panel_id.c" "${P}/machine_choice.c" "${P}/crash.c" "${P}/logbuf.c" "${P}/memstat.c"
          "${Z}/z1_adapter.c" "${Z}/z1_frame.c" "${Z}/z1_status.c" "${Z}/z1_bridge.c" "${Z}/z1_discovery.c" "${Z}/z1_policy.c" "${Z}/z1_diag.c" "${Z}/z1_camera.c" "${Z}/link.c" "${Z}/link_tcp.c"
          "${P}/machine_view.c" "${P}/screenshot.c" "${P}/prefs.c" "${P}/fonts/mmk_roboto.c" "${P}/fonts/mmk_lucide.c"
          "${P}/improv.c" "${P}/fiq_report.c" "${P}/gateway.c" "${P}/gw_bambu.c" "${P}/bambu_status.c" "${P}/bambu_slot.c" "${P}/ruida_proto.c"
