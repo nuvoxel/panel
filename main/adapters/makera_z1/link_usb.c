@@ -26,6 +26,7 @@
 #if CONFIG_FILLA_PANEL_Z1_LINK_USB
 
 #include "link.h"
+#include "machine_choice.h"
 #include <string.h>
 #include <stdio.h>
 #include "freertos/FreeRTOS.h"
@@ -56,7 +57,7 @@ static volatile bool     s_up;
 static volatile uint8_t  s_new_addr, s_gone;
 static char              s_serial[40];
 
-const char *link_serial(void) { return s_serial; }
+static const char *usb_serial(void) { return s_serial; }
 
 // USB string descriptor (UTF-16LE) -> printable ASCII; non-ASCII becomes '?'.
 static void usb_str(const usb_str_desc_t *d, char *out, size_t n)
@@ -72,8 +73,7 @@ static void usb_str(const usb_str_desc_t *d, char *out, size_t n)
     out[o] = 0;
 }
 
-bool link_is_up(void) { return s_up; }
-void link_tcp_set_target(const char *ip, uint16_t port) { (void)ip; (void)port; }
+static bool usb_is_up(void) { return s_up; }
 
 static void in_cb(usb_transfer_t *t)
 {
@@ -88,7 +88,7 @@ static void in_cb(usb_transfer_t *t)
 
 static void out_cb(usb_transfer_t *t) { (void)t; xSemaphoreGive(s_out_done); }
 
-int link_write(const uint8_t *data, size_t n, TickType_t timeout)
+static int usb_write(const uint8_t *data, size_t n, TickType_t timeout)
 {
     size_t off = 0;
     while (off < n) {
@@ -204,8 +204,9 @@ static void close_device(void)
 }
 
 static volatile uint8_t s_reopen;
+static bool s_try;             // a device is there that has not been opened yet
 
-void link_reconnect(void) { s_reopen = 1; }
+static void usb_reconnect(void) { s_reopen = 1; }
 
 static void client_event_cb(const usb_host_client_event_msg_t *msg, void *arg)
 {
@@ -235,22 +236,24 @@ static void client_task(void *arg)
     ESP_ERROR_CHECK(usb_host_client_register(&cc, &s_client));
     for (;;) {
         usb_host_client_handle_events(s_client, pdMS_TO_TICKS(100));
-        if (s_new_addr) { uint8_t a = s_new_addr; s_new_addr = 0; open_device(a); }
-        if (s_gone)     { s_gone = 0; close_device(); }
+        // Only the chosen machine is opened; a Z1 plugged in meanwhile is remembered.
+        if (s_new_addr) { s_dev_addr = s_new_addr; s_new_addr = 0; if (!s_dev) s_try = true; }
+        if (s_try && mc_is(MC_USB) && !link_is_up()) { s_try = false; open_device(s_dev_addr); }
+        if (s_gone)     { s_gone = 0; s_dev_addr = 0; s_try = false; close_device(); }
         if (s_reopen) {
             s_reopen = 0;
             if (s_dev) {
-                uint8_t a = s_dev_addr;
                 ESP_LOGW(TAG, "reconnect requested");
                 close_device();
                 vTaskDelay(pdMS_TO_TICKS(300));
-                open_device(a);
             }
+            s_try = s_dev_addr != 0;
+            if (mc_is(MC_USB) && !s_try) panel_model_set_link(PM_LINK_CONNECTING, "USB: waiting for Z1");
         }
     }
 }
 
-void link_start(link_rx_cb_t rx, link_state_cb_t state)
+static void usb_start(link_rx_cb_t rx, link_state_cb_t state)
 {
     s_rx = rx; s_state = state;
     s_out_done = xSemaphoreCreateBinary();
@@ -262,10 +265,12 @@ void link_start(link_rx_cb_t rx, link_state_cb_t state)
         .peripheral_map = BIT0,
     };
     ESP_ERROR_CHECK(usb_host_install(&hc));
-    panel_model_set_link(PM_LINK_CONNECTING, "USB: waiting for Z1");
+    if (mc_is(MC_USB)) panel_model_set_link(PM_LINK_CONNECTING, "USB: waiting for Z1");
     psram_task(lib_task, "usb_lib", 4096, NULL, 6, NULL);
     psram_task(client_task, "usb_z1", 6144, NULL, 5, NULL);
     ESP_LOGI(TAG, "USB host up; plug the Z1 into the ws43's native USB-C (#1)");
 }
+
+const link_ops_t link_usb = { usb_start, usb_is_up, usb_reconnect, usb_write, usb_serial };
 
 #endif // CONFIG_FILLA_PANEL_Z1_LINK_USB

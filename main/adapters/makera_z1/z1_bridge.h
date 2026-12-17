@@ -22,6 +22,8 @@ const char *z1_bridge_jog(char axis, float mm, float speed_scale);
 const char *z1_bridge_unlock(void);
 const char *z1_bridge_reset(void);
 void z1_bridge_prepare_restart(void);
+// Another machine was chosen: close the link, and forget the old machine's status and job.
+void z1_bridge_machine_changed(void);
 
 // Machine diagnostics: poll "diagnose" while open; send one of its commands
 // (z1_policy.h; NULL = sent, else why not); why an output cannot go on now.
