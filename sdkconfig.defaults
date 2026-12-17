@@ -66,6 +66,9 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 
 # HTTP API (main/webapi.c): an image upload is one long request.
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+# A Prusa's PrusaLink asks for HTTP Digest (main/gateway.c). Its password crosses the
+# owner's own network either way: PrusaLink has no TLS.
+CONFIG_ESP_HTTP_CLIENT_ENABLE_DIGEST_AUTH=y
 
 # ── Panel Wi-Fi via the onboard ESP32-C6 over esp_hosted 2.12.x ──────────────
 # From mmkeypad sdkconfig.defaults.ws43: the shipped C6 runs an esp_hosted 2.x

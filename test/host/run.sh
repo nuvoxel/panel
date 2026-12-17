@@ -3,7 +3,8 @@
 # build, no hardware: the Makera Z1 frame codec and status parser, the generic G-code
 # tool scanner, the Z1 screen-control policy and diagnose parser, the gamepad's HID report-map parser and the remote gamepad protocol, and the
 # Bambu report merger, replaying real printer reports from data/bambu, and the
-# Bambu slot setting (nuvoxel.com's command to the printer's, and its answers).
+# Bambu slot setting (nuvoxel.com's command to the printer's, and its answers), a Prusa's
+# PrusaLink answers, and Elegoo's SDCP messages with the WebSocket framing under them.
 #   ./test/host/run.sh
 # The protocol check uses cJSON's source from ESP-IDF (IDF_PATH, else ~/esp/esp-idf).
 # Spinnvill interop (optional): ./test/host/rgp-spinnvill.sh <spinnvill checkout>
@@ -32,3 +33,7 @@ cc -std=c11 -Wall -Wextra -I"$main" "$here/test_improv.c" "$main/improv.c" -o "$
 "$out/im"
 "$out/sm"
 "$out/r"
+cc -std=c11 -Wall -Wextra -I"$main" -I"$cjson" "$here/test_prusa.c" "$main/prusa_status.c" "$cjson/cJSON.c" -lm -o "$out/pl"
+"$out/pl"
+cc -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE -I"$main" -I"$cjson" "$here/test_sdcp.c" "$main/sdcp_proto.c" "$cjson/cJSON.c" -lm -o "$out/sd"
+"$out/sd"

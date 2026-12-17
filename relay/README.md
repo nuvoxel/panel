@@ -5,8 +5,8 @@ screen and no machine wired to it. It connects nuvoxel.com to things on your own
 network:
 
 - **Spoolman**: keeps your spools there and on nuvoxel.com in step.
-- **Printers and machines**: the same ones a Panel reports for (Bambu, Ruida, Zebra).
-  Choose the relay under "Connected through" on the machine.
+- **Printers and machines**: the same ones a Panel reports for (Bambu, Prusa, Elegoo
+  resin printers, Ruida, Zebra). Choose the relay under "Connected through" on the machine.
 
 ## What you need
 

@@ -5,8 +5,11 @@
 #include "fiq_report.h"
 #include "zebra_hs.h"
 #include "gw_bambu.h"
+#include "gw_sdcp.h"
 #include "bambu_slot.h"
 #include "ruida_proto.h"
+#include "prusa_status.h"
+#include "spoolman_rules.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +25,7 @@
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_http_client.h"
 
 static const char *TAG = "gateway";
 
@@ -31,6 +35,8 @@ static const char *TAG = "gateway";
 #define ZB_SETTLE_MS   1500          // between labels: a stream that lands while the head
                                      // still fires runs against the last job's settings
 #define ZB_MAX_BITMAP  (256 * 1024)  // a 4 x 8 in label at 300 dpi is ~360 KB: wider is refused
+#define PL_BODY_MAX    4096          // a PrusaLink answer; a status is under 1 KB
+#define PL_REFUSED_US  30000000LL    // after a refused password, before the next try
 
 typedef struct {
     bool    used;
@@ -38,8 +44,11 @@ typedef struct {
     char    proto[12];
     char    ip[16];
     int     port;
-    char    serial[32], access[24];   // bambu
+    char    serial[32];            // bambu
+    char    access[40];            // bambu: the access code; prusalink: the password
+    char    user[24];              // prusalink
     gw_bambu_t *bambu;
+    gw_sdcp_t  *sdcp;
     // what the device said
     int     fails;                 // consecutive failed polls: offline after 2
     bool    have;
@@ -53,6 +62,9 @@ typedef struct {
     uint64_t rd_bed_x, rd_bed_y, rd_laser_s, rd_last_job_ms;   // slow reads
     bool    rd_busy;               // a job was running at the last poll
     int64_t rd_job_start_us;
+    long    pl_job;                // prusalink: the job its name was read for, -1 none
+    char    pl_job_name[64];
+    int     pl_http;               // the last HTTP status, 0 no answer
 } gw_machine_t;
 
 typedef struct { char id[40]; char job[40]; } gw_job_t;
@@ -91,6 +103,27 @@ static void queue_cmd(const char *id, const cJSON *o, bool slot)
 void gateway_config(const char *id, const cJSON *cfg) { queue_cmd(id, cfg, false); }
 void gateway_slot(const char *id, const cJSON *cmd)   { queue_cmd(id, cmd, true); }
 
+// Stop reporting for a machine: close what it holds open and free its slot.
+static void forget(gw_machine_t *m)
+{
+    gw_bambu_stop(m->bambu);
+    gw_sdcp_stop(m->sdcp);
+    memset(m, 0, sizeof(*m));
+}
+
+// 10/8, 172.16/12 or 192.168/16. The two protocols the panel speaks HTTP and
+// WebSocket to are held to the owner's own network, as Spoolman is.
+static bool private_addr(const char *ip)
+{
+    struct in_addr a;
+    return inet_pton(AF_INET, ip, &a) == 1 && sm_private_ip(ntohl(a.s_addr));
+}
+
+static const char *str_or(const cJSON *v, const char *def)
+{
+    return cJSON_IsString(v) && v->valuestring[0] ? v->valuestring : def;
+}
+
 static void apply_config(const char *id, const cJSON *cfg)
 {
     const cJSON *proto = cJSON_GetObjectItem(cfg, "protocol");
@@ -99,13 +132,26 @@ static void apply_config(const char *id, const cJSON *cfg)
     gw_machine_t *m = find(id);
     bool remove = !cJSON_IsString(proto) || !cJSON_IsString(ip) || !ip->valuestring[0];
     if (remove) {
-        if (m) { ESP_LOGI(TAG, "no longer reporting for %s (%s)", m->id, m->proto); gw_bambu_stop(m->bambu); memset(m, 0, sizeof(*m)); }
+        if (m) { ESP_LOGI(TAG, "no longer reporting for %s (%s)", m->id, m->proto); forget(m); }
         return;
     }
     bool bambu = !strcmp(proto->valuestring, "bambu");
     bool ruida = !strcmp(proto->valuestring, "ruida");
-    if (strcmp(proto->valuestring, "zebra") && !bambu && !ruida) {
+    bool prusa = !strcmp(proto->valuestring, "prusalink");
+    bool sdcp = !strcmp(proto->valuestring, "sdcp");
+    if (strcmp(proto->valuestring, "zebra") && !bambu && !ruida && !prusa && !sdcp) {
         ESP_LOGW(TAG, "%s: protocol %s is not supported yet", id, proto->valuestring);
+        return;
+    }
+    if ((prusa || sdcp) && !private_addr(ip->valuestring)) {
+        ESP_LOGW(TAG, "%s: %s is not an address on a private network", id, ip->valuestring);
+        return;
+    }
+    // A Prusa's password: PrusaLink's, from the printer's screen. Never logged.
+    const char *user = prusa ? str_or(cJSON_GetObjectItem(cfg, "username"), "maker") : "";
+    const char *key = prusa ? str_or(cJSON_GetObjectItem(cfg, "apiKey"), "") : "";
+    if (prusa && (!key[0] || strlen(key) >= sizeof(s_m[0].access) || strlen(user) >= sizeof(s_m[0].user))) {
+        ESP_LOGW(TAG, "%s: a Prusa printer needs its PrusaLink password", id);
         return;
     }
     const cJSON *serial = cJSON_GetObjectItem(cfg, "serialNumber"), *access = cJSON_GetObjectItem(cfg, "accessCode");
@@ -115,12 +161,16 @@ static void apply_config(const char *id, const cJSON *cfg)
     }
     if (!m) for (int i = 0; i < GW_MAX && !m; i++) if (!s_m[i].used) m = &s_m[i];
     if (!m) { ESP_LOGW(TAG, "%s: already reporting for %d machines", id, GW_MAX); return; }
+    int want_port = cJSON_IsNumber(port) && port->valueint > 0 && port->valueint < 65536 && !ruida ? port->valueint
+                  : ruida ? 50200 : prusa ? 80 : sdcp ? 3030 : 9100;
     bool same = m->used && !strcmp(m->ip, ip->valuestring) && !strcmp(m->proto, proto->valuestring) &&
-                (!bambu || (!strcmp(m->serial, serial->valuestring) && !strcmp(m->access, access->valuestring)));
+                (!bambu || (!strcmp(m->serial, serial->valuestring) && !strcmp(m->access, access->valuestring))) &&
+                (!prusa || (!strcmp(m->user, user) && !strcmp(m->access, key))) &&
+                (!sdcp || m->port == want_port);
     if (!same) {
-        gw_bambu_stop(m->bambu);
-        memset(m, 0, sizeof(*m));
+        forget(m);
         m->used = true;
+        m->pl_job = -1;
         strlcpy(m->id, id, sizeof(m->id));
         strlcpy(m->proto, proto->valuestring, sizeof(m->proto));
         strlcpy(m->ip, ip->valuestring, sizeof(m->ip));
@@ -130,9 +180,13 @@ static void apply_config(const char *id, const cJSON *cfg)
             snprintf(m->access, sizeof(m->access), "%s", access->valuestring);
             m->bambu = gw_bambu_start(m->id, m->ip, m->serial, m->access);
         }
+        if (prusa) {
+            strlcpy(m->user, user, sizeof(m->user));
+            strlcpy(m->access, key, sizeof(m->access));
+        }
+        if (sdcp) m->sdcp = gw_sdcp_start(m->id, m->ip, want_port);
     }
-    m->port = cJSON_IsNumber(port) && port->valueint > 0 && port->valueint < 65536 && !ruida ? port->valueint
-            : ruida ? 50200 : 9100;
+    m->port = want_port;
 }
 
 void gateway_print(const char *id, const char *job_id)
@@ -376,6 +430,111 @@ static void rd_poll(gw_machine_t *m)
     report(m, js);
 }
 
+// ── Prusa: PrusaLink over HTTP ──────────────────────────────────────────────
+// Reads only (prusa_status.h): the status every poll, the job's name once a job,
+// the printer's name and firmware now and then. The password goes as HTTP Digest,
+// which the printers ask for, and as X-Api-Key, which PrusaLink on a Raspberry Pi
+// and older printer firmware take instead.
+typedef struct { char *out; size_t cap, len; } pl_body_t;
+
+static esp_err_t pl_on(esp_http_client_event_t *e)
+{
+    pl_body_t *b = e->user_data;
+    // A header starts an answer: the 401 that asks for the password comes first,
+    // and its body must not stay in front of the real one.
+    if (e->event_id == HTTP_EVENT_ON_HEADER) b->len = 0;
+    else if (e->event_id == HTTP_EVENT_ON_DATA && e->data_len > 0) {
+        size_t n = (size_t)e->data_len;
+        if (n > b->cap - 1 - b->len) n = b->cap - 1 - b->len;
+        memcpy(b->out + b->len, e->data, n);
+        b->len += n;
+    }
+    return ESP_OK;
+}
+
+// GET a path from the printer into out (NUL-ended). The HTTP status, 0 for no answer.
+static int pl_get(const gw_machine_t *m, const char *path, char *out, size_t cap)
+{
+    char url[96];
+    snprintf(url, sizeof(url), "http://%s:%d%s", m->ip, m->port, path);
+    pl_body_t b = { .out = out, .cap = cap };
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .username = m->user,
+        .password = m->access,                 // used once the printer asks for Digest
+        .max_authorization_retries = 2,
+        .disable_auto_redirect = true,     // nowhere but the printer
+        .timeout_ms = 4000,
+        .event_handler = pl_on,
+        .user_data = &b,
+    };
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c) { out[0] = 0; return 0; }
+    esp_http_client_set_header(c, "X-Api-Key", m->access);
+    esp_http_client_set_header(c, "Accept", "application/json");
+    // An answer the client gives up on (a 401 it cannot sign in to) is still an answer.
+    esp_err_t err = esp_http_client_perform(c);
+    int st = esp_http_client_get_status_code(c);
+    if (st < 100 || (err != ESP_OK && st == 200)) st = 0;
+    esp_http_client_cleanup(c);
+    out[b.len] = 0;
+    return st;
+}
+
+static void pl_poll(gw_machine_t *m)
+{
+    int64_t now = esp_timer_get_time();
+    m->poll_us = now;
+    // The answer, and behind it room for what goes up.
+    char *body = malloc(2 * PL_BODY_MAX);
+    if (!body) return;
+    char *up = body + PL_BODY_MAX;
+    int st = pl_get(m, "/api/v1/status", body, PL_BODY_MAX);
+    size_t len = strlen(body);
+    char js[160];
+    if (st != 200 || prusa_job_id(body, len) == -1) {
+        // No job, or no status at all: either way the last job's name is done with.
+        m->pl_job = -1;
+        m->pl_job_name[0] = 0;
+    }
+    if (st != 200) {
+        if (st != m->pl_http) ESP_LOGW(TAG, "%s: PrusaLink at %s answered HTTP %d", m->id, m->ip, st);
+        m->pl_http = st;
+        if (st == 0 && ++m->fails < 2) { free(body); return; }
+        const char *msg = st == 401 || st == 403 ? "The printer refused the PrusaLink password"
+                        : st == 404 ? "The printer's firmware is too old for PrusaLink status"
+                        : st ? "PrusaLink answered with an error" : "The panel cannot reach the printer";
+        snprintf(js, sizeof(js), "{\"state\":\"offline\",\"message\":\"%s\",\"http\":%d}", msg, st);
+        report(m, js);
+        // A wrong password is not tried every 5 s: the next poll is 30 s away.
+        if (st == 401 || st == 403) m->poll_us = now + PL_REFUSED_US - ZB_POLL_US;
+        free(body);
+        return;
+    }
+    m->pl_http = st;
+    m->fails = 0;
+    long job = prusa_job_id(body, len);
+    char *more = NULL;
+    if ((job != -1 && job != m->pl_job) || !m->have || now - m->info_us >= ZB_INFO_US) more = malloc(PL_BODY_MAX);
+    if (more && job != -1 && job != m->pl_job) {
+        // A new job: its name, asked for once.
+        m->pl_job = job;
+        m->pl_job_name[0] = 0;
+        if (pl_get(m, "/api/v1/job", more, PL_BODY_MAX) == 200)
+            prusa_job_name(more, strlen(more), m->pl_job_name, sizeof(m->pl_job_name));
+    }
+    if (more && (!m->have || now - m->info_us >= ZB_INFO_US)) {
+        if (pl_get(m, "/api/version", more, PL_BODY_MAX) == 200)
+            prusa_version(more, strlen(more), m->name, sizeof(m->name), m->firmware, sizeof(m->firmware));
+        m->info_us = now;
+        m->have = true;
+    }
+    free(more);
+    if (prusa_status_json(body, len, m->pl_job_name, m->name, m->firmware, up, PL_BODY_MAX)) report(m, up);
+    else report(m, "{\"state\":\"offline\",\"message\":\"PrusaLink sent a status the panel cannot read\"}");
+    free(body);
+}
+
 static void zb_poll(gw_machine_t *m)
 {
     int64_t now = esp_timer_get_time();
@@ -510,10 +669,13 @@ static void task(void *arg)
         if (!fiq_report_registered()) continue;
         for (int i = 0; i < GW_MAX; i++) {
             if (s_m[i].used && s_m[i].bambu) { gw_bambu_tick(s_m[i].bambu); continue; }
+            if (s_m[i].used && !strcmp(s_m[i].proto, "sdcp")) { gw_sdcp_tick(s_m[i].sdcp); continue; }
             bool due = s_m[i].used && now - s_m[i].poll_us >= ZB_POLL_US;
             gw_machine_t m = s_m[i];
             if (!due) continue;
-            if (!strcmp(m.proto, "ruida")) rd_poll(&m); else zb_poll(&m);
+            if (!strcmp(m.proto, "ruida")) rd_poll(&m);
+            else if (!strcmp(m.proto, "prusalink")) pl_poll(&m);
+            else zb_poll(&m);
             // Keep what the poll learned unless the config changed meanwhile.
             if (s_m[i].used && !strcmp(s_m[i].id, m.id) && !strcmp(s_m[i].ip, m.ip)) {
                 bool printing = s_m[i].printing;
@@ -528,6 +690,8 @@ void gateway_start(void)
 {
     s_cmds = xQueueCreate(32, sizeof(gw_cmd_t));
     s_jobs = xQueueCreate(8, sizeof(gw_job_t));
+    // A Prusa's Digest challenge has no "qop", which the HTTP client warns of at every poll.
+    esp_log_level_set("HTTP_AUTH", ESP_LOG_ERROR);
     // Stack in PSRAM: this task never writes flash (which needs an internal stack).
     psram_task(task, "gateway", 16384, NULL, 3, NULL);
 }
