@@ -13,6 +13,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include "esp_app_desc.h"
+#include "sdkconfig.h"
+#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
+#include "screenshot.h"
+#include "esp_heap_caps.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "lp.h"
+#endif
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "lwip/sockets.h"
@@ -42,7 +50,7 @@ static esp_err_t send_json(httpd_req_t *r, cJSON *o)
 
 static esp_err_t refuse(httpd_req_t *r)
 {
-    return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Only from the relay's own Wi-Fi");
+    return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Only from this device's own Wi-Fi");
 }
 
 static esp_err_t h_page(httpd_req_t *r)
@@ -67,6 +75,7 @@ static esp_err_t h_state(httpd_req_t *r)
     panel_model_t m;
     panel_model_snapshot(&m);
     cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "product", "NuVoxel " RELAY_PRODUCT);
     cJSON_AddBoolToObject(o, "setup", from_setup(r));
     cJSON_AddStringToObject(o, "wifi", relay_wifi_state());
     cJSON_AddStringToObject(o, "ssid", m.wifi_ssid);
@@ -75,6 +84,20 @@ static esp_err_t h_state(httpd_req_t *r)
     cJSON_AddBoolToObject(o, "paired", fiq_report_registered());
     cJSON_AddStringToObject(o, "code", m.fiq_code);
     cJSON_AddStringToObject(o, "version", esp_app_get_description()->version);
+#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
+    // Diagnostics, as on its screen.
+    lp_info_t lp;
+    lp_info(&lp);
+    cJSON *d = cJSON_AddObjectToObject(o, "diagnostics");
+    cJSON_AddNumberToObject(d, "uptimeS", (double)(esp_timer_get_time() / 1000000));
+    cJSON_AddNumberToObject(d, "lastReset", esp_reset_reason());
+    cJSON_AddBoolToObject(d, "connected", fiq_report_connected());
+    cJSON_AddNumberToObject(d, "freeInternal", heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(d, "lowestInternal", heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
+    cJSON_AddNumberToObject(d, "freeDma", heap_caps_get_free_size(MALLOC_CAP_DMA));
+    cJSON_AddBoolToObject(d, "bluetoothUp", lp.supported);
+    cJSON_AddStringToObject(d, "labelPrinter", lp.paired ? lp.connected ? "connected" : "not connected" : "none");
+#endif
     return send_json(r, o);
 }
 
@@ -113,6 +136,10 @@ void relay_web_start(void)
     c.server_port = 80;
     c.lru_purge_enable = true;
     c.max_open_sockets = 5;
+#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
+    c.stack_size = 12288;              // /api/screen draws the screen on this task
+    c.task_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+#endif
     httpd_handle_t h;
     if (httpd_start(&h, &c) != ESP_OK) { ESP_LOGE("web", "did not start"); return; }
     const httpd_uri_t u[] = {
@@ -122,6 +149,10 @@ void relay_web_start(void)
         { .uri = "/api/wifi", .method = HTTP_POST, .handler = h_wifi },
     };
     for (size_t i = 0; i < sizeof(u) / sizeof(*u); i++) httpd_register_uri_handler(h, &u[i]);
+#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
+    const httpd_uri_t shot = { .uri = "/api/screen", .method = HTTP_GET, .handler = screenshot_send };
+    httpd_register_uri_handler(h, &shot);
+#endif
     httpd_register_err_handler(h, HTTPD_404_NOT_FOUND, h_missing);
     ota_note_http_up();
 }

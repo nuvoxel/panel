@@ -1,0 +1,5 @@
+rsource "../../main/Kconfig.projbuild"
+
+config NUVOXEL_CYD_DEMO
+    bool "Bench: made-up machines, and every screen sent over USB (demo.c)"
+    default n
