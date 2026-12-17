@@ -75,6 +75,7 @@ typedef struct {
     int     rd_name_tries;         // left to ask for it
     long    pl_job;                // prusalink: the job its name was read for, -1 none
     char    pl_job_name[64];
+    char    pl_serial[32];
     int     pl_http;               // the last HTTP status, 0 no answer
 } gw_machine_t;
 
@@ -621,11 +622,14 @@ static void pl_poll(gw_machine_t *m)
     if (more && (!m->have || now - m->info_us >= ZB_INFO_US)) {
         if (pl_get(m, "/api/version", more, PL_BODY_MAX) == 200)
             prusa_version(more, strlen(more), m->name, sizeof(m->name), m->firmware, sizeof(m->firmware));
+        // The serial number is on /api/v1/info; older firmware has no such path, and simply has none.
+        if (pl_get(m, "/api/v1/info", more, PL_BODY_MAX) == 200)
+            prusa_info_serial(more, strlen(more), m->pl_serial, sizeof(m->pl_serial));
         m->info_us = now;
         m->have = true;
     }
     free(more);
-    if (prusa_status_json(body, len, m->pl_job_name, m->name, m->firmware, up, PL_BODY_MAX)) report(m, up);
+    if (prusa_status_json(body, len, m->pl_job_name, m->name, m->firmware, m->pl_serial, up, PL_BODY_MAX)) report(m, up);
     else report(m, "{\"state\":\"offline\",\"message\":\"PrusaLink sent a status the panel cannot read\"}");
     free(body);
 }
