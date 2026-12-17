@@ -189,6 +189,7 @@ void mv_set(const char *id, const char *proto, const char *name)
             strlcpy(s_m[i].proto, proto, sizeof(s_m[i].proto));
             memset(&s_m[i].st, 0, sizeof(s_m[i].st));
             s_m[i].st.percent = s_m[i].st.left_min = -1;
+            s_m[i].st.nozzle = s_m[i].st.nozzle_target = s_m[i].st.bed = s_m[i].st.bed_target = MV_NO_TEMP;
         }
         strlcpy(s_m[i].name, name && name[0] ? name : kind(proto), sizeof(s_m[i].name));
         s_version++;

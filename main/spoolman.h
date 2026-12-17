@@ -13,7 +13,11 @@
 // One request at a time; nuvoxel.com waits for each answer. A request must fit the MQTT
 // buffer (4 KB); larger ones arrive in pieces and are dropped.
 #pragma once
+#include <stdbool.h>
 #include "cJSON.h"
 
 void spoolman_start(void);
 void spoolman_request(const cJSON *req);
+// For a screen: seconds since the last request passed on, -1 for none since the start;
+// *ok whether Spoolman answered it.
+int spoolman_last(bool *ok);
