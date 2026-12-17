@@ -266,6 +266,39 @@ int main(int argc, char **argv)
     merge_str(&ro, "{\"print\":{\"ams\":{\"ams_exist_bits\":\"0\",\"ams\":[]}}}");
     assert(ro.ams_count == 0 && ro.tray_count == 0);
 
+    // Nozzles. An H2D has two; its nozzle_type says one thing (here wrongly
+    // stainless) and device.nozzle says what each side has.
+    bambu_status_t nz = {0};
+    replay(&nz, "ha-h2d-four-ams-two-ht-external-spool.json");
+    r = relay(&nz);
+    assert(count(r, "nozzles") == 2);
+    const cJSON *right = cJSON_GetArrayItem(cJSON_GetObjectItem(r, "nozzles"), 0);
+    const cJSON *left = cJSON_GetArrayItem(cJSON_GetObjectItem(r, "nozzles"), 1);
+    assert(!strcmp(sval(right, "position"), "right") && !strcmp(sval(right, "type"), "HS01"));
+    assert(!strcmp(sval(left, "position"), "left") && fabs(cJSON_GetObjectItem(left, "diameter")->valuedouble - 0.4) < 1e-6);
+    assert(!strcmp(sval(r, "nozzleType"), "stainless_steel"));
+    cJSON_Delete(r);
+    // The left one swapped, then the right one taken off.
+    merge_str(&nz, "{\"print\":{\"device\":{\"nozzle\":{\"exist\":3,\"info\":[{\"id\":1,\"type\":\"HH01\",\"diameter\":0.6}]}}}}");
+    assert(!strcmp(nz.nozzles[1].type, "HH01") && !strcmp(nz.nozzles[0].type, "HS01"));
+    merge_str(&nz, "{\"print\":{\"device\":{\"nozzle\":{\"exist\":2}}}}");
+    r = relay(&nz);
+    assert(count(r, "nozzles") == 1 && !strcmp(sval(cJSON_GetArrayItem(cJSON_GetObjectItem(r, "nozzles"), 0), "position"), "left"));
+    cJSON_Delete(r);
+    // One extruder: no side. An H2C's rack nozzles (16 and up) are not mounted.
+    memset(&nz, 0, sizeof(nz));
+    merge_str(&nz, "{\"print\":{\"device\":{\"extruder\":{\"info\":[{\"id\":0}]},\"nozzle\":{\"exist\":65537,"
+                   "\"info\":[{\"id\":0,\"type\":\"HS01\",\"diameter\":0.4},{\"id\":16,\"type\":\"HS00\",\"diameter\":0.2}]}}}}");
+    r = relay(&nz);
+    assert(count(r, "nozzles") == 1 && !cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(r, "nozzles"), 0), "position"));
+    cJSON_Delete(r);
+    // A printer that reports none keeps the plain keys only.
+    memset(&nz, 0, sizeof(nz));
+    replay(&nz, "ha-p1p-no-ams.json");
+    r = relay(&nz);
+    assert(count(r, "nozzles") == 0 && !strcmp(sval(r, "nozzleType"), "stainless_steel"));
+    cJSON_Delete(r);
+
     puts("bambu all ok");
     return 0;
 }

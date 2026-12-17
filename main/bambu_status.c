@@ -211,6 +211,26 @@ static void merge_ext(bambu_status_t *s, const cJSON *t)
     merge_tray(&s->ext[i], t);
 }
 
+// device.nozzle: the mounted nozzles by extruder id. nozzle_type and
+// nozzle_diameter above describe one at most, and on an H2D may be wrong.
+static void merge_nozzles(bambu_status_t *s, const cJSON *nozzle)
+{
+    const cJSON *n;
+    const cJSON *list = cJSON_GetObjectItem(nozzle, "info");
+    int i = 0;
+    cJSON_ArrayForEach(n, (cJSON_IsArray(list) ? list : NULL)) {
+        int id = id_of(n, i++);
+        if (id < 0 || id >= BS_NOZZLES) continue;
+        s->nozzles[id].present = true;
+        str(n, "type", s->nozzles[id].type, sizeof(s->nozzles[id].type));
+        NUM(n, "diameter", s->nozzles[id].diameter, float);
+    }
+    double exist;   // one bit per id: a nozzle taken off loses its bit
+    if (num(nozzle, "exist", &exist))
+        for (int id = 0; id < BS_NOZZLES; id++)
+            if (!((unsigned long)exist & (1ul << id))) memset(&s->nozzles[id], 0, sizeof(s->nozzles[id]));
+}
+
 bool bambu_status_merge(bambu_status_t *s, const char *json, size_t len)
 {
     cJSON *doc = cJSON_ParseWithLength(json, len);
@@ -242,6 +262,8 @@ bool bambu_status_merge(bambu_status_t *s, const char *json, size_t len)
     if (cJSON_IsObject(dev)) {
         const cJSON *ex = cJSON_GetObjectItem(cJSON_GetObjectItem(dev, "extruder"), "info");
         if (cJSON_IsArray(ex) && cJSON_GetArraySize(ex) > 0) packed(cJSON_GetArrayItem(ex, 0), &s->nozzle, &s->nozzle_target);
+        if (cJSON_IsArray(ex) && cJSON_GetArraySize(ex) > s->extruders) s->extruders = cJSON_GetArraySize(ex);
+        merge_nozzles(s, cJSON_GetObjectItem(dev, "nozzle"));
         const cJSON *bed = cJSON_GetObjectItem(cJSON_GetObjectItem(dev, "bed"), "info");
         if (cJSON_IsObject(bed)) packed(bed, &s->bed, &s->bed_target);
         const cJSON *ctc = cJSON_GetObjectItem(cJSON_GetObjectItem(dev, "ctc"), "info");
@@ -356,12 +378,27 @@ char *bambu_status_json(const bambu_status_t *s)
     jb_key_num(&b, "chamberFanSpeed", s->chamber_fan);
     jb_key_str(&b, "nozzleType", s->nozzle_type);
     jb_key_num(&b, "nozzleDiameter", s->nozzle_diameter);
+    // Every mounted nozzle, for printers that report them one by one. The two
+    // keys above stay for web versions that read only those.
+    jb_raw(&b, ",\"nozzles\":[");
+    bool first = true;
+    for (int i = 0; i < BS_NOZZLES; i++) {
+        const bs_nozzle_t *n = &s->nozzles[i];
+        if (!n->present) continue;
+        jb_raw(&b, "%s{\"extruder\":%d", first ? "" : ",", i);
+        first = false;
+        if (s->extruders > 1) jb_key_str(&b, "position", i == 0 ? "right" : "left");
+        jb_key_str(&b, "type", n->type);
+        jb_key_num(&b, "diameter", n->diameter);
+        jb_raw(&b, "}");
+    }
+    jb_raw(&b, "]");
     jb_key_num(&b, "wifiSignal", s->wifi_dbm);
     jb_key_num(&b, "printError", (double)s->print_error);
     jb_key_num(&b, "amsCount", s->ams_count);
 
     jb_raw(&b, ",\"amsUnits\":[");
-    bool first = true;
+    first = true;
     for (int u = 0; u < s->ams_count && u < BS_UNITS; u++) {
         const bs_unit_t *un = &s->units[u];
         if (!un->present) continue;

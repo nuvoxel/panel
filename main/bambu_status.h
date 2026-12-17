@@ -12,6 +12,7 @@
 #define BS_UNITS 8    // AMS units the panel follows (an H2D takes 4 AMS + HTs)
 #define BS_TRAYS (BS_UNITS * 4)   // slot = unit index * 4 + tray
 #define BS_EXT    2   // external spools: vt_tray, or an H2D's vir_slot[] (left and right)
+#define BS_NOZZLES 2     // one per extruder; an H2C's rack (ids 16 and up) is not mounted
 #define BS_EXT_ID0 254   // the printer's id for the first; the second is 255
 
 // One tray, with what the AMS read off a Bambu spool's RFID tag when it has one
@@ -50,6 +51,14 @@ typedef struct {
     char  dry_filament[24];  // "TPU-AMS", "PA6-CF"
 } bs_unit_t;
 
+// A mounted nozzle, from device.nozzle.info: the type is a code such as HS01
+// (flow S or H, then 00 stainless, 01 hardened steel, 05 tungsten carbide).
+typedef struct {
+    bool  present;
+    char  type[16];
+    float diameter;
+} bs_nozzle_t;
+
 typedef struct {
     bool  valid;
     char  gcode_state[16];
@@ -59,6 +68,8 @@ typedef struct {
     int   part_fan, aux_fan, chamber_fan;
     char  nozzle_type[24];
     float nozzle_diameter;
+    int   extruders;                   // how many it has, 0 unknown
+    bs_nozzle_t nozzles[BS_NOZZLES];   // by extruder: 0 is the right one, 1 the left
     int   wifi_dbm;
     long  print_error;
     int   ams_count, tray_count;
