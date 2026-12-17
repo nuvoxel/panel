@@ -14,6 +14,9 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 CONFIG_LWIP_MAX_SOCKETS=14
+# A Prusa's PrusaLink asks for HTTP Digest (main/gateway.c). Its password crosses the
+# owner's own network either way: PrusaLink has no TLS.
+CONFIG_ESP_HTTP_CLIENT_ENABLE_DIGEST_AUTH=y
 CONFIG_LWIP_DNS_SUPPORT_MDNS_QUERIES=y
 # Two TLS links at once (nuvoxel.com and a Bambu printer) in internal RAM.
 CONFIG_MBEDTLS_DYNAMIC_BUFFER=y
