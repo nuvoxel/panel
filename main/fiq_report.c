@@ -9,6 +9,9 @@
 #if CONFIG_FILLA_PANEL_FIQ_ENABLE
 
 #include "panel_model.h"
+#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
+#include "machine_choice.h"
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -164,7 +167,11 @@ static cJSON *capabilities(void)
     cJSON_AddItemToArray(cmds, cJSON_CreateString("slot_setting"));
     // What it can reach on this network for nuvoxel.com (spoolman.h).
     cJSON_AddItemToArray(cJSON_AddArrayToObject(caps, "relay"), cJSON_CreateString("spoolman"));
-    if (s_protocol[0]) {              // a relay has no machine of its own
+    bool own = s_protocol[0];         // a relay has no machine of its own
+#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
+    own = own && (mc_is(MC_USB) || mc_is(MC_NET));   // nor a Panel that only shows one
+#endif
+    if (own) {
     cJSON *mc = cJSON_AddObjectToObject(caps, "machine");
     cJSON_AddStringToObject(mc, "protocol", s_protocol);
     cJSON_AddStringToObject(mc, "name", m.machine_name);

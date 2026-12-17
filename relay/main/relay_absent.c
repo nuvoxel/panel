@@ -27,10 +27,16 @@ void lp_print_job(const char *job_id)
     fiq_report_publish("print/status", b, 1, false);
 }
 #endif
+#if CONFIG_FILLA_PANEL_SCREEN_320          // a Panel (cyd/): no light ring, the rest is real
+void halo_set_brightness(uint8_t pct) { (void)pct; }
+void halo_get(halo_pattern_t *p, halo_rgb_t *a, halo_rgb_t *b, uint8_t *br) { *p = 0; *a = *b = (halo_rgb_t){0}; *br = 0; }
+const char *halo_pattern_name(halo_pattern_t p) { (void)p; return "none"; }
+#else
 void gamepad_info(gamepad_info_t *out) { memset(out, 0, sizeof(*out)); }
 bool gamepad_local(void) { return false; }
 
 void memstat_mark(const char *stage) { (void)stage; }
+#endif
 
 #if !CONFIG_SPIRAM                  // with PSRAM, the real one (psram_task.c)
 BaseType_t psram_task_create(TaskFunction_t fn, const char *name, uint32_t stack, void *arg,
@@ -40,6 +46,8 @@ BaseType_t psram_task_create(TaskFunction_t fn, const char *name, uint32_t stack
 }
 #endif
 
+#if !CONFIG_FILLA_PANEL_SCREEN_320
 const machine_adapter_t g_machine_adapter = {
     .id = "relay", .display_name = "Relay", .fiq_protocol = "", .consumable = PM_CONSUMABLE_FILAMENT,
 };
+#endif

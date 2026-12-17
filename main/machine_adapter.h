@@ -73,6 +73,9 @@ typedef struct {
     // Drop the link to the machine and open it again (Settings > Diagnostics).
     // Refuses, with a reason in msg, while a job runs or an app is moving a file.
     bool (*reconnect)(char *msg, size_t n);
+    // Another machine was chosen (machine_choice.h): drop the link and everything known of
+    // the old machine, and connect to the new one, if this adapter is for it.
+    void (*machine_changed)(void);
 
     // Optional machine controls on the screen: Stop, jog, unlock, reset. NULL = none.
     // Each returns NULL once the command is sent, else why it was not (operator words).

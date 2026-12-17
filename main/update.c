@@ -2,6 +2,9 @@
 #include "update.h"
 #include "esp_attr.h"
 #include "ota.h"
+#if CONFIG_FILLA_PANEL_SCREEN_320
+#include "machine_choice.h"
+#endif
 #include "panel_model.h"
 #include "psram_task.h"
 #include <stdio.h>
@@ -172,6 +175,10 @@ static void task(void *arg)
         bool go = s_info.ok && s_info.rel.newer && s_info.rel.signed_official;
         unlock();
         char why[96];
+#if CONFIG_FILLA_PANEL_SCREEN_320
+        // It drives a machine: then an update is installed when asked, as on the larger Panel.
+        if (mc_is(MC_USB) || mc_is(MC_NET)) go = false;
+#endif
         if (go && !ota_gate(why, sizeof(why))) run_install(false);
 #endif
     }

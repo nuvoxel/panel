@@ -2,6 +2,7 @@
 #include "z1_discovery.h"
 #include "psram_task.h"
 #include "link.h"
+#include "machine_choice.h"
 #include "panel_model.h"
 #include "z1_adapter.h"
 #include "eth.h"
@@ -35,13 +36,14 @@ static void listen_task(void *arg)
         char *f[8] = {0}; int nf = 0; char *save = NULL;
         for (char *t = strtok_r(buf, ",\r\n", &save); t && nf < 8; t = strtok_r(NULL, ",\r\n", &save)) f[nf++] = t;
         if (nf < 4) continue;
-        size_t sl = strlen(CONFIG_FILLA_PANEL_Z1_NAME_SUFFIX), nl = strlen(f[0]);
-        if (sl && nl >= sl && !strcmp(f[0] + nl - sl, CONFIG_FILLA_PANEL_Z1_NAME_SUFFIX)) continue;   // a bridge (maybe us)
         panel_model_t m; panel_model_snapshot(&m);
         if ((m.my_ip[0] && !strcmp(f[1], m.my_ip)) || (m.wifi_ip[0] && !strcmp(f[1], m.wifi_ip))) continue;
-        // Only the machine this panel is attached / paired to (panel_id.c decides).
-        if (!panel_id_beacon(f[0], f[1])) continue;
-        link_tcp_set_target(f[1], (uint16_t)atoi(f[2]));
+        bool chosen = mc_heard(f[0], f[1]);
+        char name[40];
+        // A Panel announcing its machine says nothing of ours, unless it is the way to ours.
+        if (!mc_through_panel(f[0], name, sizeof(name)) || chosen)
+            panel_id_beacon(name, f[1]);         // whether it is the attached one: panel_id.c decides
+        if (chosen) link_tcp_set_target(f[1], (uint16_t)atoi(f[2]));
     }
 }
 
@@ -81,6 +83,7 @@ static void announce_task(void *arg)
         panel_model_t m; panel_model_snapshot(&m);
         if (m.link != PM_LINK_UP) continue;      // never advertise a bridge to nothing
         if (m.sys == PM_SYS_RESTARTING) continue;
+        if (mc_is_through_panel()) continue;     // that Panel announces it already
         announce_on(eth_netif(), &m);
         announce_on(panel_wifi_netif(), &m);
 #endif

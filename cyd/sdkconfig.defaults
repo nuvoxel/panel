@@ -56,15 +56,21 @@ CONFIG_LV_USE_SNAPSHOT=y
 CONFIG_LV_USE_CANVAS=y
 CONFIG_LV_USE_QRCODE=y
 
-# It only shows and relays status, so an update never interrupts a machine.
-CONFIG_FILLA_PANEL_AUTO_UPDATE=y
+# The Panel's software, laid out for this screen. The machine is reached over Wi-Fi: the one
+# USB port is for power and installing. It updates itself only while it
+# drives no machine (main/update.c).
+CONFIG_FILLA_PANEL_SCREEN_320=y
+CONFIG_FILLA_PANEL_WIFI_SETUP=y
+CONFIG_FILLA_PANEL_Z1_LINK_USB=n
 CONFIG_FILLA_PANEL_MACHINES_SCREEN=y
+CONFIG_FILLA_PANEL_AUTO_UPDATE=y
 CONFIG_FILLA_PANEL_CONSOLE=n
+CONFIG_FILLA_PANEL_WIFI=n
 CONFIG_FILLA_PANEL_IMAGE_ID="nuvoxel-panel-cyd-s3"
 CONFIG_FILLA_PANEL_FIQ_SKU="nuvoxel-panel-cyd-s3"
 
-# Bluetooth LE for a label printer (main/lp.c), on the S3's own radio, shared with Wi-Fi.
-# It starts only once a printer is added. NimBLE's own memory goes to PSRAM.
+# Bluetooth LE for a gamepad (main/gp_ble.c) and a label printer (main/lp.c), on the S3's own
+# radio, shared with Wi-Fi. It starts only once one is added. NimBLE's own memory goes to PSRAM.
 CONFIG_BT_ENABLED=y
 CONFIG_BT_BLUEDROID_ENABLED=n
 CONFIG_BT_NIMBLE_ENABLED=y
