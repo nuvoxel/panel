@@ -5,13 +5,16 @@ screen and no machine wired to it. It connects nuvoxel.com to things on your own
 network:
 
 - **Spoolman**: keeps your spools there and on nuvoxel.com in step.
-- **Printers and machines**: the same ones a Panel reports for (Bambu, Prusa, Elegoo
-  resin printers, Ruida, Zebra). Choose the relay under "Connected through" on the machine.
+- **Printers and machines**: Prusa, Elegoo resin printers, Ruida and Zebra. Choose the
+  relay under "Connected through" on the machine.
+- **Not Bambu, for now.** Bambu Lab printers need a Panel. `gw_bambu_start()` allocates
+  from PSRAM only, and a Relay has none, so a Relay can't read a Bambu printer yet (see
+  [panel#39](https://github.com/nuvoxel/panel/pull/39)).
 
 ## What you need
 
 An ESP32-S3, ESP32, ESP32-C3 or ESP32-C6 board with at least 4 MB of flash, and 2.4 GHz
-Wi-Fi. PSRAM is not needed. It has run on real ESP32, ESP32-S3 and ESP32-C6 boards, and on
+Wi-Fi. PSRAM is not needed (Bambu, which would need it, is not supported yet). It has run on real ESP32, ESP32-S3 and ESP32-C6 boards, and on
 the ESP32-S3 version of the Cheap Yellow Display (CYD). The ESP32-C3 version builds, but
 nobody has tried it on a board yet.
 
