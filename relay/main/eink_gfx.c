@@ -199,7 +199,7 @@ static char fold(unsigned cp)
                              "aaaaaaaceeeeiiiidnooooo-ouuuuyty";     // U+00E0..U+00FF
     if (cp >= 0xC0 && cp <= 0xFF) return l1[cp - 0xC0];
     if (cp >= 0x100 && cp <= 0x17F) {
-        static const char ea[] = "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";
+        static const char ea[] = "AaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIiIiJjKkkLlLlLlLlLlNnNnNnnNnOoOoOoOoRrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZzs";  // pragma: allowlist secret
         return ea[cp - 0x100];
     }
     switch (cp) {
