@@ -1,1 +1,9 @@
 rsource "../../main/Kconfig.projbuild"
+
+config NUVOXEL_RELAY_EINK213
+    bool "Shelf label on a CrowPanel 2.13 inch e-ink screen"
+    depends on IDF_TARGET_ESP32S3
+    default n
+    help
+        For the Elecrow CrowPanel ESP32 2.13 inch E-paper board. Its screen shows what is in
+        the shelf chosen for it on nuvoxel.com. Drives GPIO 7 and 10 to 14.

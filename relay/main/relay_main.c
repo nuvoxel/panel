@@ -20,6 +20,7 @@
 #include "ota.h"
 #include "panel_model.h"
 #include "relay.h"
+#include "shelf_label.h"
 #include "spoolman.h"
 #include "update.h"
 
@@ -75,6 +76,9 @@ void app_main(void)
     fiq_report_start(g_machine_adapter.fiq_protocol);
     spoolman_start();
     gateway_start();
+#if CONFIG_NUVOXEL_RELAY_EINK213
+    shelf_label_start();
+#endif
     ESP_LOGI(TAG, "NuVoxel Relay up: http://%s.local", host);
 
     gpio_config_t io = { .pin_bit_mask = 1ULL << BOOT_BUTTON, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE };
