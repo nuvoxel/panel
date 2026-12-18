@@ -12,6 +12,7 @@
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "esp_memory_utils.h"
 #include "mqtt_client.h"
 
 static const char *TAG = "gw_bambu";
@@ -22,6 +23,8 @@ extern const char bambu_ca_pem_start[] asm("_binary_bambu_ca_pem_start");
 #define REPORT_MAX_US   30000000LL    // and every 30 s when it does not
 #define PUSHALL_US      300000000LL   // a full status every 5 min
 #define MSG_MAX         (64 * 1024)
+// PSRAM when the board has it, else internal RAM: a Relay usually has none.
+#define PREFER_PSRAM    2, MALLOC_CAP_SPIRAM, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT
 #define SLOT_WAIT_US    10000000LL    // the printer answers a slot setting within this
 
 struct gw_bambu {
@@ -30,8 +33,11 @@ struct gw_bambu {
     SemaphoreHandle_t mx;
     bambu_status_t st;
     volatile bool connected, dirty, was_connected;
+    bool psram;                           // the board has PSRAM: buffers are kept there
+    bool tls_marked, report_marked;       // memstat marks, once each
+    volatile bool no_memory;              // a report was dropped for want of a buffer
     int64_t sent_us, pushall_us;
-    char *msg; size_t msg_len, msg_cap;   // a report arriving in pieces
+    bambu_rx_t rx;                        // a report arriving in pieces
     // A slot setting nuvoxel.com sent (bambu_slot.h): the one waiting for the
     // printer's answer, and the answer waiting to go back up.
     char slot_req[40], slot_seq[12];
@@ -73,7 +79,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         pushall(b);
         b->connected = true;
         ESP_LOGI(TAG, "%s: connected to the printer", b->serial);
-        memstat_mark("Bambu TLS up");
+        if (!b->tls_marked) { b->tls_marked = true; memstat_mark("Bambu TLS up"); }
     } else if (id == MQTT_EVENT_DISCONNECTED) {
         if (b->connected) ESP_LOGW(TAG, "%s: disconnected", b->serial);
         b->connected = false;
@@ -83,46 +89,57 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             ESP_LOGW(TAG, "%s: refused (code %d): check the access code, and that LAN access is on",
                      b->serial, e->error_handle->connect_return_code);
     } else if (id == MQTT_EVENT_DATA) {
-        // Reports can exceed the MQTT buffer and arrive in pieces.
-        if (e->current_data_offset == 0) {
-            b->msg_len = 0;
-            size_t need = (size_t)e->total_data_len + 1;
-            if (need > MSG_MAX) { b->msg_len = (size_t)-1; return; }
-            if (need > b->msg_cap) {
-                free(b->msg);
-                b->msg = heap_caps_malloc(need, MALLOC_CAP_SPIRAM);
-                b->msg_cap = b->msg ? need : 0;
-            }
+        // Reports can exceed the MQTT buffer and arrive in pieces. One that fits in a
+        // piece is read in place; a longer one is put together in b->rx.
+        const char *msg;
+        size_t len;
+        bambu_rx_result_t r = bambu_rx_feed(&b->rx, e->data, (size_t)e->data_len, (size_t)e->current_data_offset,
+                                            (size_t)e->total_data_len, MSG_MAX, &msg, &len);
+        if (r == BRX_NO_MEMORY || r == BRX_TOO_BIG) {
+            if (r == BRX_NO_MEMORY) b->no_memory = true;
+            ESP_LOGW(TAG, "%s: a %d-byte report dropped: %s (internal RAM %u free, %u largest)", b->serial,
+                     e->total_data_len, r == BRX_TOO_BIG ? "too long" : "no room for it",
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         }
-        if (!b->msg || b->msg_len == (size_t)-1 || b->msg_len + e->data_len > b->msg_cap) return;
-        memcpy(b->msg + b->msg_len, e->data, e->data_len);
-        b->msg_len += e->data_len;
-        if (b->msg_len < (size_t)e->total_data_len) return;
+        if (r != BRX_DONE) return;
         xSemaphoreTake(b->mx, portMAX_DELAY);
-        if (bambu_status_merge(&b->st, b->msg, b->msg_len)) b->dirty = true;
+        bool was_valid = b->st.valid;
+        if (bambu_status_merge(&b->st, msg, len)) b->dirty = true;
+        if (b->st.valid) b->no_memory = false;
         if (b->slot_req[0]) {
             char why[96] = "";
             long code = 0;
-            int r = bambu_slot_reply(b->msg, b->msg_len, b->slot_seq, why, sizeof(why), &code);
-            if (r) {
-                slot_answer(b, b->slot_req, r > 0 ? "accepted" : code == BAMBU_SLOT_VERIFY_FAILED ? "refused" : "failed", why, code);
+            int sr = bambu_slot_reply(msg, len, b->slot_seq, why, sizeof(why), &code);
+            if (sr) {
+                slot_answer(b, b->slot_req, sr > 0 ? "accepted" : code == BAMBU_SLOT_VERIFY_FAILED ? "refused" : "failed", why, code);
                 b->slot_req[0] = 0;
             }
         }
+        bool first = !was_valid && b->st.valid && !b->report_marked;
+        if (first) b->report_marked = true;
         xSemaphoreGive(b->mx);
+        // Without PSRAM the buffer goes back at once: the next full report is 5 min away.
+        if (b->rx.buf && !esp_ptr_external_ram(b->rx.buf)) bambu_rx_release(&b->rx);
+        if (first) {
+            ESP_LOGI(TAG, "%s: first report, %u bytes", b->serial, (unsigned)len);
+            memstat_mark("Bambu first report");
+        }
     }
 }
 
 gw_bambu_t *gw_bambu_start(const char *machine_id, const char *ip, const char *serial, const char *access_code)
 {
-    gw_bambu_t *b = heap_caps_calloc(1, sizeof(*b), MALLOC_CAP_SPIRAM);
+    gw_bambu_t *b = heap_caps_calloc_prefer(1, sizeof(*b), PREFER_PSRAM);
     if (!b) return NULL;
+    b->psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0;
     snprintf(b->id, sizeof(b->id), "%s", machine_id);
     snprintf(b->serial, sizeof(b->serial), "%s", serial);
     snprintf(b->access, sizeof(b->access), "%s", access_code);
     snprintf(b->uri, sizeof(b->uri), "mqtts://%s:8883", ip);
     snprintf(b->client_id, sizeof(b->client_id), "nuvoxel-panel-%.8s", machine_id);
     b->mx = xSemaphoreCreateMutex();
+    if (!b->mx) { free(b); return NULL; }
     esp_mqtt_client_config_t cfg = {
         .broker.address.uri = b->uri,
         .broker.verification.certificate = bambu_ca_pem_start,
@@ -133,13 +150,25 @@ gw_bambu_t *gw_bambu_start(const char *machine_id, const char *ip, const char *s
         .session.keepalive = 30,
         .network.reconnect_timeout_ms = 15000,
         .network.timeout_ms = 10000,
-        .buffer.size = 8192,
+        // Without PSRAM these come out of internal RAM, next to two TLS sessions:
+        // a smaller input buffer (a longer report is put together in b->rx, and
+        // most are changes of a few hundred bytes) and a small output one (the
+        // client sends a longer message in pieces; ours are under 1 KB).
+        .buffer.size = b->psram ? 8192 : 4096,
+        .buffer.out_size = b->psram ? 0 : 1024,
         .task.stack_size = 6144,
     };
     b->c = esp_mqtt_client_init(&cfg);
     if (!b->c) { vSemaphoreDelete(b->mx); free(b); return NULL; }
     esp_mqtt_client_register_event(b->c, MQTT_EVENT_ANY, on_event, b);
-    esp_mqtt_client_start(b->c);
+    static bool start_marked;          // once: a Panel keeps 24 marks in all
+    if (!start_marked) { start_marked = true; memstat_mark("Bambu start"); }
+    if (esp_mqtt_client_start(b->c) != ESP_OK) {
+        esp_mqtt_client_destroy(b->c);
+        vSemaphoreDelete(b->mx);
+        free(b);
+        return NULL;
+    }
     ESP_LOGI(TAG, "%s: connecting to %s for machine %s", b->serial, b->uri, b->id);
     return b;
 }
@@ -150,7 +179,7 @@ void gw_bambu_stop(gw_bambu_t *b)
     esp_mqtt_client_stop(b->c);
     esp_mqtt_client_destroy(b->c);
     vSemaphoreDelete(b->mx);
-    free(b->msg);
+    bambu_rx_release(&b->rx);
     free(b);
 }
 
@@ -233,8 +262,9 @@ void gw_bambu_tick(gw_bambu_t *b)
     char *js = NULL;
     if (!b->connected || !b->st.valid) {
         // No gcodeState: the plugin shows the printer offline.
-        js = strdup(b->connected ? "{\"message\":\"Waiting for the printer's first report\"}"
-                                 : "{\"message\":\"The panel cannot reach the printer\"}");
+        js = strdup(!b->connected ? "{\"message\":\"The panel cannot reach the printer\"}"
+                    : b->no_memory ? "{\"message\":\"Not enough memory for the printer's full report\"}"
+                                   : "{\"message\":\"Waiting for the printer's first report\"}");
     } else {
         xSemaphoreTake(b->mx, portMAX_DELAY);
         js = bambu_status_json(&b->st);
