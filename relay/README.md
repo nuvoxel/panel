@@ -80,6 +80,24 @@ button for five seconds while it runs.
 
 Later, `http://nuvoxel-relay-xxxx.local` shows how it is doing. Nothing can be changed there.
 
+## Shelf label on an e-ink screen
+
+On an Elecrow CrowPanel ESP32 2.13 inch E-paper board, the relay also shows what is in one
+of your shelves: each spool's name, brand and how much is left, with an arrow for left or
+right. It is an image of its own, `nuvoxel-relay-s3-eink213`:
+
+```sh
+./build-all.sh esp32s3-eink213
+```
+
+Pair it as above. On nuvoxel.com, go to Devices and choose the shelf under "Shelf on its
+screen". What the label says is a template, under Settings, Label templates, and which spool
+is on the left is set on the shelf's own page. The screen is redrawn when something on it
+changes, and keeps its picture with the power off.
+
+The board is sold with one of two screen controllers. This works with the SSD1680. With the
+JD79661, on some newer boards, the relay runs and the screen stays as it is.
+
 ## What it can reach
 
 For Spoolman, only what a sync needs (../main/spoolman_rules.c): a Spoolman's own API at

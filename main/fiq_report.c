@@ -39,6 +39,9 @@
 #include "gamepad.h"
 #include "nvs.h"
 #include "cJSON.h"
+#if CONFIG_NUVOXEL_RELAY_EINK213
+#include "shelf_label.h"
+#endif
 
 static const char *TAG = "fiq";
 #define NS "fp_fiq"
@@ -254,6 +257,9 @@ static cJSON *capabilities(void)
         cJSON_AddBoolToObject(pr, "paperLoaded", lp.paper);
         cJSON_AddBoolToObject(pr, "coverClosed", lp.cover);
     }
+#if CONFIG_NUVOXEL_RELAY_EINK213
+    shelf_label_caps(caps);
+#endif
     return caps;
 }
 
@@ -335,6 +341,13 @@ static void on_message(const char *channel, const char *data, int len)
         cJSON_Delete(o);
         return;
     }
+#if CONFIG_NUVOXEL_RELAY_EINK213
+    if (!strcmp(channel, "label/refresh")) {        // what is in its shelf, or how it is shown, changed
+        shelf_label_refresh();
+        cJSON_Delete(o);
+        return;
+    }
+#endif
     if (!strcmp(channel, "pair/status")) {
         bool paired = cJSON_IsTrue(cJSON_GetObjectItem(o, "paired"));
         const cJSON *code = cJSON_GetObjectItem(o, "pairingCode");
