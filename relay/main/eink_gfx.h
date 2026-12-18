@@ -14,7 +14,7 @@
 
 // The controller's memory (SSD1680): a line of 16 bytes for each of the 250 dots across,
 // the first line at the picture's right edge, a line's first bit at the picture's top.
-#define GFX_RAM_STRIDE 16
+#define GFX_RAM_STRIDE 17      // 136 bits: the panel shows bits 8..129 of each line
 #define GFX_RAM_BYTES  (GFX_RAM_STRIDE * GFX_W)
 
 void gfx_clear(uint8_t *fb);
