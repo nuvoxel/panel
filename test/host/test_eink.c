@@ -182,34 +182,39 @@ static void test_text(void)
     CHECK(eink_font_big.line < GFX_H && eink_font_small.baseline < eink_font_small.line);
 }
 
-// A one-dot frame around the picture, in the controller's memory: the picture's top
-// row is each memory line's first bit, its left column the last memory line.
+// A one-dot frame around the picture, in the controller's memory. The panel shows bits
+// 8 to 129 of each 136-bit memory line (seen on the board: from bit 0 the top 8 rows were
+// hidden and bits 128-129 showed leftover noise), so the picture's top row is bit 8 and
+// its bottom row bit 129; the left column is the last memory line.
 static void test_ram_edges(void)
 {
     static uint8_t fb[GFX_BYTES], ram[GFX_RAM_BYTES];
+    const int first = 8;
+    CHECK(GFX_RAM_STRIDE * 8 >= first + GFX_H);
     gfx_clear(fb);
     gfx_frame(fb, 0, 0, GFX_W, GFX_H);
-    gfx_to_ram(fb, ram, 0);
+    gfx_to_ram(fb, ram, first);
     for (int line = 0; line < GFX_W; line++) {
         const uint8_t *l = ram + line * GFX_RAM_STRIDE;
+        CHECK(l[0] == 0xFF);                         // bits 0-7: off the panel, white
         if (line == 0 || line == GFX_W - 1) {        // the right edge (line 0) and the left one (249): all 122 dots
-            for (int b = 0; b < 15; b++) CHECK(l[b] == 0x00);
-            CHECK(l[15] == 0x3F);                    // dots 120 and 121, then 6 unused bits left white
+            for (int b = 1; b < 16; b++) CHECK(l[b] == 0x00);
+            CHECK(l[16] == 0x3F);                    // bits 128 and 129, then 6 unused bits left white
         } else {
-            CHECK(l[0] == 0x7F);                     // the top row: the first bit
-            for (int b = 1; b < 15; b++) CHECK(l[b] == 0xFF);
-            CHECK(l[15] == 0xBF);                    // the bottom row, 121: bit 1 of byte 15
+            CHECK(l[1] == 0x7F);                     // the top row: bit 8
+            for (int b = 2; b < 16; b++) CHECK(l[b] == 0xFF);
+            CHECK(l[16] == 0xBF);                    // the bottom row: bit 129
         }
     }
     // One dot at each corner, by itself.
     struct { int x, y, line, byte; uint8_t v; } c[] = {
-        { 0, 0, GFX_W - 1, 0, 0x7F }, { GFX_W - 1, 0, 0, 0, 0x7F },
-        { 0, GFX_H - 1, GFX_W - 1, 15, 0xBF }, { GFX_W - 1, GFX_H - 1, 0, 15, 0xBF },
+        { 0, 0, GFX_W - 1, 1, 0x7F }, { GFX_W - 1, 0, 0, 1, 0x7F },
+        { 0, GFX_H - 1, GFX_W - 1, 16, 0xBF }, { GFX_W - 1, GFX_H - 1, 0, 16, 0xBF },
     };
     for (int i = 0; i < 4; i++) {
         gfx_clear(fb);
         gfx_pixel(fb, c[i].x, c[i].y, true);
-        gfx_to_ram(fb, ram, 0);
+        gfx_to_ram(fb, ram, first);
         int black = 0;
         for (int k = 0; k < GFX_RAM_BYTES; k++) black += ram[k] != 0xFF;
         CHECK(black == 1 && ram[c[i].line * GFX_RAM_STRIDE + c[i].byte] == c[i].v);
@@ -221,7 +226,7 @@ static void test_ram_edges(void)
     gfx_fill(fb, 0, GFX_H - 1, GFX_W, 1, true);
     gfx_to_ram(fb, ram, 1);
     CHECK(ram[0] == 0xBF && ram[15] == 0xDF && ram[1] == 0xFF);
-    gfx_to_ram(fb, ram, 9);                          // out of range: as 0
+    gfx_to_ram(fb, ram, 15);                         // out of range (past 136 bits): as 0
     CHECK(ram[0] == 0x7F && ram[15] == 0xBF);
 }
 
