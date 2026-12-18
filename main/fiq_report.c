@@ -121,6 +121,47 @@ int fiq_report_http_get(const char *path, uint8_t *out, size_t max, size_t *len)
     return status;
 }
 
+static esp_err_t stream_header(esp_http_client_event_t *e)
+{
+    fiq_http_head_t *h = e->user_data;
+    if (e->event_id != HTTP_EVENT_ON_HEADER || !e->header_key || !e->header_value) return ESP_OK;
+    if (!strcasecmp(e->header_key, "X-Label-Height")) h->label_height = atoi(e->header_value);
+    else if (!strcasecmp(e->header_key, "X-Bytes-Per-Row")) h->bytes_per_row = atoi(e->header_value);
+    return ESP_OK;
+}
+
+int fiq_report_http_stream(const char *path, fiq_http_data_fn on_data, void *ctx, bool *whole)
+{
+    char url[256];
+    snprintf(url, sizeof(url), "%s%s", CONFIG_FILLA_PANEL_FIQ_API_URL, path);
+    fiq_http_head_t head = { .length = -1 };
+    esp_http_client_config_t cfg = {
+        .url = url, .method = HTTP_METHOD_GET, .timeout_ms = 20000,
+        .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 4096,
+        .event_handler = stream_header, .user_data = &head,
+    };
+    *whole = false;
+    if (!s_token[0]) return 0;
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c) return 0;
+    esp_http_client_set_header(c, "X-Device-Token", s_token);
+    esp_http_client_set_header(c, "X-Device-Secret", s_secret);
+    if (esp_http_client_open(c, 0) == ESP_OK) {
+        int64_t n = esp_http_client_fetch_headers(c);
+        head.length = n > 0 && !esp_http_client_is_chunked_response(c) ? n : -1;
+        head.status = esp_http_client_get_status_code(c);
+        uint8_t buf[1024];
+        bool stopped = false;
+        int r;
+        while ((r = esp_http_client_read(c, (char *)buf, sizeof(buf))) > 0)
+            if (!on_data(ctx, &head, buf, (size_t)r)) { stopped = true; break; }
+        *whole = !stopped && r == 0 && esp_http_client_is_complete_data_received(c);
+    }
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+    return head.status;
+}
+
 static int post_json(const char *path, cJSON *body, bool auth, cJSON **out)
 {
     char url[160];
@@ -644,4 +685,6 @@ bool fiq_report_publish(const char *channel, const char *json, int qos, bool ret
 { (void)channel; (void)json; (void)qos; (void)retain; return false; }
 int fiq_report_http_get(const char *path, uint8_t *out, size_t max, size_t *len)
 { (void)path; (void)out; (void)max; *len = 0; return 0; }
+int fiq_report_http_stream(const char *path, fiq_http_data_fn on_data, void *ctx, bool *whole)
+{ (void)path; (void)on_data; (void)ctx; *whole = false; return 0; }
 #endif

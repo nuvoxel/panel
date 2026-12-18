@@ -39,3 +39,16 @@ const char *fiq_report_hardware_id(void);
 void fiq_report_caps_changed(void);
 bool fiq_report_publish(const char *channel, const char *json, int qos, bool retain);
 int  fiq_report_http_get(const char *path, uint8_t *out, size_t max, size_t *len);
+// The same GET, with the body handed to on_data a piece at a time as it arrives (up
+// to 1 KB, read into the caller's stack), so no buffer the size of the body is
+// needed: a Relay has no PSRAM. head holds the answer's status and what its headers
+// say of a label. on_data returns false to stop reading. Returns the HTTP status (0
+// if no answer); *whole says the body arrived complete and on_data never stopped it.
+typedef struct {
+    int       status;
+    long long length;           // Content-Length, -1 when the server did not say
+    int       label_height;     // X-Label-Height, 0 when absent
+    int       bytes_per_row;    // X-Bytes-Per-Row, 0 when absent
+} fiq_http_head_t;
+typedef bool (*fiq_http_data_fn)(void *ctx, const fiq_http_head_t *head, const uint8_t *p, size_t n);
+int  fiq_report_http_stream(const char *path, fiq_http_data_fn on_data, void *ctx, bool *whole);

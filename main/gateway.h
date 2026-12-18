@@ -12,7 +12,8 @@
 //   ruida   memory reads over TCP 50200, one short connection a poll (LightBurn uses UDP).
 //   bambu   its local MQTT (TLS 8883), status only: see gw_bambu.h.
 //   zebra   ~HS host status + getvar over TCP 9100 every 5 s; prints: the job's
-//           render as a 1-bit bitmap (GET /api/v1/label/render), sent as ZPL ^GFA.
+//           label as ZPL (GET /api/v1/label/render), else its 1-bit render as one
+//           ^GFA graphic, streamed to the printer as it arrives (no PSRAM needed).
 //   prusalink  a Prusa's local HTTP API on port 80, read every 5 s: the status, the
 //           job's name and the firmware (prusa_status.h). Signs in with the PrusaLink
 //           password from the printer's screen. Private addresses only.
