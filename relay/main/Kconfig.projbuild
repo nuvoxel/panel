@@ -6,4 +6,16 @@ config NUVOXEL_RELAY_EINK213
     default n
     help
         For the Elecrow CrowPanel ESP32 2.13 inch E-paper board. Its screen shows what is in
-        the shelf chosen for it on nuvoxel.com. Drives GPIO 7 and 10 to 14.
+        the shelf chosen for it on nuvoxel.com, the setup and pairing steps until then, and
+        pages turned with its dial and buttons (relay/main/eink_ui.h). Drives GPIO 7 and 10
+        to 14 (the screen) and reads GPIO 1, 2, 4, 5 and 6 (the dial and buttons).
+
+config NUVOXEL_RELAY_EINK213_FIRST_ROW
+    int "The controller's memory bit of the picture's top row"
+    depends on NUVOXEL_RELAY_EINK213
+    range 0 6
+    default 0
+    help
+        Each line of the SSD1680's memory has 128 bits for the panel's 122 dots. 0 is what
+        Elecrow's own driver for this board and GxEPD2 use. If the menu's Screen test shows
+        the top edge's line missing (or drawn at the bottom), try 1.

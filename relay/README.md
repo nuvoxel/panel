@@ -97,10 +97,29 @@ right. It is an image of its own, `nuvoxel-relay-s3-eink213`:
 ./build-all.sh esp32s3-eink213
 ```
 
-Pair it as above. On nuvoxel.com, go to Devices and choose the shelf under "Shelf on its
-screen". What the label says is a template, under Settings, Label templates, and which spool
-is on the left is set on the shelf's own page. The screen is redrawn when something on it
-changes, and keeps its picture with the power off.
+Until it is set up the screen says what to do: the setup network to join (with a QR code
+that joins it) and 192.168.4.1, then whether it is joining or could not join your Wi-Fi,
+then its pairing code with a QR code that opens nuvoxel.com/devices with the code filled in,
+and after pairing, to choose a shelf. On nuvoxel.com, go to Devices and choose the shelf
+under "Shelf on its screen". What the label says is a template, under Settings, Label
+templates, and which spool is on the left is set on the shelf's own page, or on the board.
+
+The dial on the right edge and the buttons above and below it:
+
+| Control | On the label | Elsewhere |
+|---|---|---|
+| Dial up or down | the shelf's list | choose an item, a position or a menu line |
+| Press the dial | the shelf's list | pick an item up; on a position, drop it there (a confirm page follows); press again for yes |
+| Hold the dial | the menu: Device, Refresh shelf, Help, Screen test | the same |
+| Top button | the top spool's details | back to the label |
+| Bottom button | the bottom spool's details | back one page (Exit) |
+| Hold a button | | back to the label |
+
+A minute without a touch goes back to the label. Moving a spool to another position saves
+it on nuvoxel.com at once (whatever stood there takes its old place) and every shelf screen
+is updated. The screen is redrawn only when what it shows changes: pages you turn through
+with a quick partial refresh, the label and the setup pages with a full one. It keeps its
+picture with the power off.
 
 The board is sold with one of two screen controllers. This works with the SSD1680. With the
 JD79661, on some newer boards, the relay runs and the screen stays as it is.
