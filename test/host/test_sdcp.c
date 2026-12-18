@@ -66,12 +66,13 @@ int main(void)
     const char *at =
         "{\"Attributes\":{\"Name\":\"Saturn in the shed\",\"MachineName\":\"ELEGOO Saturn 4 Ultra\",\"BrandName\":\"ELEGOO\","
         "\"ProtocolVersion\":\"V3.0.0\",\"FirmwareVersion\":\"V1.2.6\",\"Resolution\":\"11520x5120\",\"XYZsize\":\"218.88x122.88x220\","
-        "\"MainboardIP\":\"192.168.1.60\",\"MainboardID\":\"ffffffff00000001\",\"NumberOfVideoStreamConnected\":0,"
+        "\"MainboardIP\":\"192.168.1.60\",\"MainboardID\":\"ffffffff00000001\",\"NumberOfVideoStreamConnected\":0,\"ReleaseFilmMax\":60000,"
         "\"DevicesStatus\":{\"TempSensorStatusOfUVLED\":1,\"LCDStatus\":1}},"
         "\"MainboardID\":\"ffffffff00000001\",\"TimeStamp\":1687069655,\"Topic\":\"sdcp/attributes/ffffffff00000001\"}";
     assert(sdcp_take(at, strlen(at), &status, &attrs, mb, sizeof mb) == SDCP_HAS_ATTRS);
     assert(attrs && strstr(attrs, "\"MachineName\":\"ELEGOO Saturn 4 Ultra\"") && strstr(attrs, "\"FirmwareVersion\":\"V1.2.6\""));
     assert(!strstr(attrs, "DevicesStatus") && !strstr(attrs, "MainboardIP"));
+    assert(strstr(attrs, "\"ReleaseFilmMax\":60000"));                      // the film's rated life, a number
     assert(strstr(status, "\"CurrentLayer\":120"));                         // the status is still there
 
     char *up = sdcp_relay_json(status, attrs);
