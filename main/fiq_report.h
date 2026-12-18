@@ -29,6 +29,7 @@ void fiq_report_stop(void);          // publish offline, close MQTT (before a re
 bool fiq_report_enabled(void);
 bool fiq_report_registered(void);
 bool fiq_report_connected(void);     // talking to nuvoxel.com now
+bool fiq_report_refused(void);       // registration refused (403): its secret no longer matches
 const char *fiq_report_hardware_id(void);
 #include <stddef.h>
 #include <stdint.h>
@@ -39,6 +40,8 @@ const char *fiq_report_hardware_id(void);
 void fiq_report_caps_changed(void);
 bool fiq_report_publish(const char *channel, const char *json, int qos, bool retain);
 int  fiq_report_http_get(const char *path, uint8_t *out, size_t max, size_t *len);
+// POST a JSON body as this device; the answer as for the GET.
+int  fiq_report_http_post(const char *path, const char *json, uint8_t *out, size_t max, size_t *len);
 // The same GET, with the body handed to on_data a piece at a time as it arrives (up
 // to 1 KB, read into the caller's stack), so no buffer the size of the body is
 // needed: a Relay has no PSRAM. head holds the answer's status and what its headers

@@ -6,7 +6,8 @@
 # parse costs in memory, and how a report in pieces is put together), the gateway's
 # choice of poller by protocol, and the
 # Bambu slot setting (nuvoxel.com's command to the printer's, and its answers), a Prusa's
-# PrusaLink answers, and Elegoo's SDCP messages with the WebSocket framing under them.
+# PrusaLink answers, and Elegoo's SDCP messages with the WebSocket framing under them, and
+# the Relay's e-ink pages (relay/main/eink_ui.c): which shows when, its controls, text and edges.
 #   ./test/host/run.sh
 # The protocol check uses cJSON's source from ESP-IDF (IDF_PATH, else ~/esp/esp-idf).
 # Spinnvill interop (optional): ./test/host/rgp-spinnvill.sh <spinnvill checkout>
@@ -43,3 +44,8 @@ cc -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE -I"$main" -I"$cjson" "$here/test_mac
 "$out/mv"
 cc -std=c11 -Wall -Wextra -I"$main" "$here/test_gw_proto.c" -o "$out/gw"
 "$out/gw"
+# The Relay's e-ink pages; EINK_PAGES=<dir> keeps a picture of each (PBM).
+relay="$here/../../relay/main"
+cc -std=c11 -Wall -Wextra -I"$relay" "$here/test_eink.c" "$relay/eink_gfx.c" "$relay/eink_ui.c" \
+   "$relay/eink_font.c" "$relay/qrcodegen.c" -o "$out/ei"
+"$out/ei" ${EINK_PAGES:-}
