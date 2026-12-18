@@ -4,3 +4,10 @@
 CONFIG_NUVOXEL_RELAY_EINK213=y
 CONFIG_FILLA_PANEL_IMAGE_ID="nuvoxel-relay-s3-eink213"
 CONFIG_FILLA_PANEL_FIQ_SKU="nuvoxel-relay-s3-eink213"
+# This board's module is an ESP32-S3-WROOM-1-N8R8: 8 MB of octal PSRAM, known, so
+# not a guess (the plain S3 image has none: see sdkconfig.defaults). Ignored if missing.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+CONFIG_SPIRAM_USE_MALLOC=y

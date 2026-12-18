@@ -2,7 +2,9 @@
 # FillaPanel host-side checks of the pure code with the system C compiler — no ESP-IDF
 # build, no hardware: the Makera Z1 frame codec and status parser, the generic G-code
 # tool scanner, the Z1 screen-control policy and diagnose parser, the gamepad's HID report-map parser and the remote gamepad protocol, and the
-# Bambu report merger, replaying real printer reports from data/bambu, and the
+# Bambu report merger, replaying real printer reports from data/bambu (with what its
+# parse costs in memory, and how a report in pieces is put together), the gateway's
+# choice of poller by protocol, and the
 # Bambu slot setting (nuvoxel.com's command to the printer's, and its answers), a Prusa's
 # PrusaLink answers, and Elegoo's SDCP messages with the WebSocket framing under them.
 #   ./test/host/run.sh
@@ -39,3 +41,5 @@ cc -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE -I"$main" -I"$cjson" "$here/test_sdc
 "$out/sd"
 cc -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE -I"$main" -I"$cjson" "$here/test_machine_view.c" "$main/machine_view.c" "$cjson/cJSON.c" -lm -o "$out/mv"
 "$out/mv"
+cc -std=c11 -Wall -Wextra -I"$main" "$here/test_gw_proto.c" -o "$out/gw"
+"$out/gw"

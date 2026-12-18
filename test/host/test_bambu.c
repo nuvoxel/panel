@@ -65,6 +65,110 @@ static const char *sval(const cJSON *o, const char *k)
 
 static int count(const cJSON *r, const char *list) { return cJSON_GetArraySize(cJSON_GetObjectItem(r, list)); }
 
+
+// ── Memory: what parsing costs, counted through cJSON's hooks ─────────────────
+static size_t mem_now, mem_peak;
+static void *count_malloc(size_t n)
+{
+    size_t *p = malloc(n + sizeof(size_t));
+    if (!p) return NULL;
+    *p = n;
+    mem_now += n;
+    if (mem_now > mem_peak) mem_peak = mem_now;
+    return p + 1;
+}
+static void count_free(void *q)
+{
+    if (!q) return;
+    size_t *p = (size_t *)q - 1;
+    mem_now -= *p;
+    free(p);
+}
+
+// The largest single message in a data file, printed back as the printer sends it.
+static char *largest_message(const char *name)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", data_dir, name);
+    FILE *f = fopen(path, "rb");
+    assert(f);
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *buf = malloc((size_t)n + 1);
+    assert(buf && fread(buf, 1, (size_t)n, f) == (size_t)n);
+    buf[n] = 0;
+    fclose(f);
+    cJSON *doc = cJSON_Parse(buf);
+    free(buf);
+    char *best = NULL;
+    const cJSON *m;
+    cJSON_ArrayForEach(m, cJSON_GetObjectItem(doc, "messages")) {
+        char *one = cJSON_PrintUnformatted(m);
+        if (!best || strlen(one) > strlen(best)) { free(best); best = one; } else free(one);
+    }
+    cJSON_Delete(doc);
+    return best;
+}
+
+// The merge holds a tree of one member of "print" at a time, never of all of it.
+static void check_memory(const char *name)
+{
+    char *msg = largest_message(name);
+    size_t len = strlen(msg);
+    cJSON_Hooks h = { count_malloc, count_free };
+    cJSON_InitHooks(&h);
+    mem_now = mem_peak = 0;
+    cJSON *whole = cJSON_ParseWithLength(msg, len);
+    assert(whole);
+    cJSON_Delete(whole);
+    size_t whole_peak = mem_peak;
+    assert(mem_now == 0);
+    bambu_status_t a = {0};
+    mem_now = mem_peak = 0;
+    assert(bambu_status_merge(&a, msg, len));
+    size_t merge_peak = mem_peak;
+    assert(mem_now == 0);   // nothing kept
+    cJSON_InitHooks(NULL);
+    printf("  %s: %zu-byte report, a whole tree %zu bytes, the merge's peak %zu\n", name, len, whole_peak, merge_peak);
+    assert(merge_peak * 3 < whole_peak);   // measured: about a quarter, or less
+    free(msg);
+}
+
+static void check_rx(void)
+{
+    bambu_rx_t rx = {0};
+    const char *msg;
+    size_t len;
+    // In one piece: read in place, nothing allocated.
+    const char *one = "{\"print\":{}}";
+    assert(bambu_rx_feed(&rx, one, strlen(one), 0, strlen(one), 1024, &msg, &len) == BRX_DONE);
+    assert(msg == one && len == strlen(one) && !rx.buf);
+    // In three pieces: a buffer the size of the message, plus its terminator.
+    const char *full = "{\"print\":{\"mc_percent\":42}}";
+    size_t n = strlen(full);
+    assert(bambu_rx_feed(&rx, full, 5, 0, n, 1024, &msg, &len) == BRX_MORE && rx.cap == n + 1);
+    assert(bambu_rx_feed(&rx, full + 5, 10, 5, n, 1024, &msg, &len) == BRX_MORE);
+    assert(bambu_rx_feed(&rx, full + 15, n - 15, 15, n, 1024, &msg, &len) == BRX_DONE);
+    assert(len == n && !memcmp(msg, full, n) && msg[n] == 0);
+    bambu_status_t s = {0};
+    assert(bambu_status_merge(&s, msg, len) && s.percent == 42);
+    // A smaller one reuses the buffer; release gives it back.
+    char *kept = rx.buf;
+    assert(bambu_rx_feed(&rx, full, 4, 0, 10, 1024, &msg, &len) == BRX_MORE && rx.buf == kept);
+    bambu_rx_release(&rx);
+    assert(!rx.buf && !rx.cap);
+    // Too long for max: the whole message is skipped, and the next one starts clean.
+    assert(bambu_rx_feed(&rx, full, 5, 0, 5000, 1024, &msg, &len) == BRX_TOO_BIG && !rx.buf);
+    assert(bambu_rx_feed(&rx, full, 5, 5, 5000, 1024, &msg, &len) == BRX_SKIPPED);
+    // A piece out of order drops the message.
+    assert(bambu_rx_feed(&rx, full, 5, 0, n, 1024, &msg, &len) == BRX_MORE);
+    assert(bambu_rx_feed(&rx, full + 6, 5, 6, n, 1024, &msg, &len) == BRX_SKIPPED);
+    assert(bambu_rx_feed(&rx, full + 11, n - 11, 11, n, 1024, &msg, &len) == BRX_SKIPPED && !msg);
+    bambu_rx_release(&rx);
+    puts("  reassembly ok");
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) data_dir = argv[1];
@@ -298,6 +402,29 @@ int main(int argc, char **argv)
     r = relay(&nz);
     assert(count(r, "nozzles") == 0 && !strcmp(sval(r, "nozzleType"), "stainless_steel"));
     cJSON_Delete(r);
+
+    // The packed temperatures win over the plain ones wherever "device" stands, as
+    // when the report was read as one tree.
+    bambu_status_t ord = {0};
+    merge_str(&ord, "{\"print\":{\"device\":{\"extruder\":{\"info\":[{\"id\":0,\"temp\":14418140}]}},\"nozzle_temper\":30,"
+                    "\"nozzle_target_temper\":0}}");
+    assert(ord.nozzle == 220 && ord.nozzle_target == 220);
+    // The first of a repeated key counts; keys match regardless of case.
+    merge_str(&ord, "{\"print\":{\"MC_PERCENT\":7,\"mc_percent\":9,\"layer_num\":3,\"layer_num\":4}}");
+    assert(ord.percent == 7 && ord.layer == 3);
+    // Strings with brackets and escaped quotes are skipped over whole.
+    merge_str(&ord, "{\"print\":{\"hms\":[{\"x\":\"}]\\\"{\"}],\"subtask_name\":\"a \\\"b\\\" [c]\",\"mc_percent\":11}}");
+    assert(ord.percent == 11 && !strcmp(ord.subtask, "a \"b\" [c]"));
+    // Not whole, or not JSON: refused, nothing changed.
+    assert(!bambu_status_merge(&ord, "{\"print\":{\"mc_percent\":12", 26));
+    assert(!bambu_status_merge(&ord, "{\"print\":{\"mc_percent\":13}}}", 28));
+    assert(!bambu_status_merge(&ord, "{\"print\":[1]}", 13));
+    assert(!bambu_status_merge(&ord, "", 0));
+    assert(ord.percent == 11);
+
+    check_rx();
+    check_memory("live-h2d-full.json");
+    check_memory("ha-h2d-four-ams-two-ht-external-spool.json");
 
     puts("bambu all ok");
     return 0;
