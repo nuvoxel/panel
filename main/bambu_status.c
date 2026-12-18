@@ -6,8 +6,9 @@
 #include <stdarg.h>
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
-#define BS_MALLOC(n)     heap_caps_malloc((n), MALLOC_CAP_SPIRAM)
-#define BS_REALLOC(p, n) heap_caps_realloc((p), (n), MALLOC_CAP_SPIRAM)
+// PSRAM when the board has it, else internal RAM: a Relay has none.
+#define BS_MALLOC(n)     heap_caps_malloc_prefer((n), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#define BS_REALLOC(p, n) heap_caps_realloc_prefer((p), (n), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
 #else
 #define BS_MALLOC(n)     malloc(n)
 #define BS_REALLOC(p, n) realloc((p), (n))
@@ -102,14 +103,24 @@ static int count_bits(const char *hex)
     return n;
 }
 
+// print.ams.ams, found in the text but not parsed: each unit is parsed when it is
+// merged, one at a time. ids are read first, as matching units needs them all.
+typedef struct { const char *v, *ve; } span_t;
+#define BS_LIST_MAX (BS_UNITS * 4)
+typedef struct {
+    int n;                    // units in the list (only the first BS_LIST_MAX are read)
+    span_t el[BS_LIST_MAX];
+    int id[BS_LIST_MAX];
+} unit_list_t;
+static cJSON *unit_tree(const span_t *el);   // below
+
 // Whether a unit list is every unit the printer has, so that a unit missing
 // from it was taken away. A full report says which units exist
 // (ams_exist_bits); a list with as many units as that is the whole list.
 // Anything else is a partial update, merged into what is known.
-static bool complete_list(const cJSON *ams_obj, const cJSON *list)
+static bool complete_list(const cJSON *bits, const unit_list_t *list)
 {
-    const cJSON *bits = cJSON_GetObjectItem(ams_obj, "ams_exist_bits");
-    return cJSON_IsString(bits) && count_bits(bits->valuestring) == cJSON_GetArraySize(list);
+    return cJSON_IsString(bits) && count_bits(bits->valuestring) == list->n;
 }
 
 static int find_unit(const bambu_status_t *s, int id, int from)
@@ -135,10 +146,10 @@ static void clear_unit(bambu_status_t *s, int i)
     memset(&s->trays[i * 4], 0, 4 * sizeof(s->trays[0]));
 }
 
-static bool listed(const cJSON *list, int from, int id)
+static bool listed(const unit_list_t *list, int from, int id)
 {
-    for (int i = from; i < cJSON_GetArraySize(list); i++)
-        if (id_of(cJSON_GetArrayItem(list, i), i) == id) return true;
+    for (int i = from; i < list->n && i < BS_LIST_MAX; i++)
+        if (list->id[i] == id) return true;
     return false;
 }
 
@@ -146,12 +157,12 @@ static bool listed(const cJSON *list, int from, int id)
 // their index (slot = index * 4 + tray) from one report to the next. A complete
 // list puts each unit at its place in the list, as the first full report did,
 // and drops the units it leaves out; a partial one changes only the units in it.
-static void merge_units(bambu_status_t *s, const cJSON *list, bool complete)
+static void merge_units(bambu_status_t *s, const unit_list_t *list, bool complete)
 {
-    int n = cJSON_GetArraySize(list);
+    int n = list->n;
     if (complete) {
         for (int u = 0; u < n && u < BS_UNITS; u++) {
-            int id = id_of(cJSON_GetArrayItem(list, u), u);
+            int id = list->id[u];
             int j = find_unit(s, id, u);
             if (j < 0) {
                 // New here: take a place whose unit the rest of the list does not need.
@@ -166,12 +177,12 @@ static void merge_units(bambu_status_t *s, const cJSON *list, bool complete)
         }
         for (int u = n; u < BS_UNITS; u++) clear_unit(s, u);
     }
-    for (int i = 0; i < n; i++) {
-        const cJSON *unit = cJSON_GetArrayItem(list, i);
-        int id = id_of(unit, i);
+    for (int i = 0; i < n && i < BS_LIST_MAX; i++) {
+        int id = list->id[i];
         int u = complete ? i : find_unit(s, id, 0);
         if (u < 0) for (u = 0; u < BS_UNITS && s->units[u].present; u++) {}
         if (u >= BS_UNITS) continue;
+        cJSON *unit = unit_tree(&list->el[i]);
         bs_unit_t *un = &s->units[u];
         if (!un->present) {
             clear_unit(s, u);
@@ -198,6 +209,7 @@ static void merge_units(bambu_status_t *s, const cJSON *list, bool complete)
             merge_tray(&s->trays[u * 4 + tid], t);
             if (tid + 1 > un->trays) un->trays = tid + 1;
         }
+        cJSON_Delete(unit);
     }
     s->ams_count = s->tray_count = 0;
     for (int u = 0; u < BS_UNITS; u++) if (s->units[u].present) s->ams_count = u + 1;
@@ -231,11 +243,267 @@ static void merge_nozzles(bambu_status_t *s, const cJSON *nozzle)
             if (!((unsigned long)exist & (1ul << id))) memset(&s->nozzles[id], 0, sizeof(s->nozzles[id]));
 }
 
+// ── Reading the report without a tree of all of it ─────────────────────────
+// A full report from an H2D with four AMS is 10-17 KB of text, and a cJSON tree of
+// it several times that, in hundreds of small blocks: too much next to two TLS
+// sessions in a Relay's internal RAM. So the text is walked to find the members of
+// "print" the merge reads, and only those are parsed, one at a time, keeping only
+// the keys it reads (an AMS tray reports twice as many).
+
+static const char *skip_ws(const char *p, const char *e)
+{
+    while (p < e && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')) p++;
+    return p;
+}
+
+// p at a '"': past the closing one, or NULL.
+static const char *skip_str(const char *p, const char *e)
+{
+    for (p++; p < e; p++) {
+        if (*p == '\\') { p++; continue; }
+        if (*p == '"') return p + 1;
+    }
+    return NULL;
+}
+
+// Past one value (string, object, array or bare word), or NULL if it is cut short
+// or its brackets do not match. Not a full check: what is parsed is checked by cJSON.
+static const char *skip_val(const char *p, const char *e)
+{
+    p = skip_ws(p, e);
+    if (p >= e) return NULL;
+    if (*p == '"') return skip_str(p, e);
+    if (*p == '{' || *p == '[') {
+        char stack[32];
+        int depth = 0;
+        while (p < e) {
+            char c = *p;
+            if (c == '"') { if (!(p = skip_str(p, e))) return NULL; continue; }
+            if (c == '{' || c == '[') {
+                if (depth == (int)sizeof(stack)) return NULL;
+                stack[depth++] = c == '{' ? '}' : ']';
+            } else if (c == '}' || c == ']') {
+                if (!depth || stack[--depth] != c) return NULL;
+                if (!depth) return p + 1;
+            }
+            p++;
+        }
+        return NULL;
+    }
+    const char *s = p;
+    while (p < e && *p != ',' && *p != '}' && *p != ']' && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
+    return p > s ? p : NULL;
+}
+
+// One member of the object at [o, e) (o at its '{'): calls fn for each. Stops and
+// returns false on anything that is not an object.
+typedef bool (*member_fn)(const char *key, size_t klen, const char *v, const char *ve, void *ctx);
+static bool members(const char *o, const char *e, member_fn fn, void *ctx)
+{
+    const char *p = skip_ws(o, e);
+    if (p >= e || *p != '{') return false;
+    p = skip_ws(p + 1, e);
+    if (p < e && *p == '}') return true;
+    for (;;) {
+        if (p >= e || *p != '"') return false;
+        const char *k = p + 1, *ke = skip_str(p, e);
+        if (!ke) return false;
+        p = skip_ws(ke, e);
+        if (p >= e || *p != ':') return false;
+        const char *v = skip_ws(p + 1, e), *ve = skip_val(v, e);
+        if (!ve) return false;
+        if (!fn(k, (size_t)(ke - 1 - k), v, ve, ctx)) return true;
+        p = skip_ws(ve, e);
+        if (p < e && *p == ',') { p = skip_ws(p + 1, e); continue; }
+        return p < e && *p == '}';
+    }
+}
+
+// Keys as cJSON_GetObjectItem matches them: case aside.
+static bool key_is(const char *k, size_t klen, const char *name)
+{
+    size_t n = strlen(name);
+    if (n != klen) return false;
+    for (size_t i = 0; i < n; i++) {
+        char a = k[i], b = name[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+
+// The elements of the array at [a, e) (a at its '['): fn for each, with no key.
+static bool elements(const char *a, const char *e, member_fn fn, void *ctx)
+{
+    const char *p = skip_ws(a, e);
+    if (p >= e || *p != '[') return false;
+    p = skip_ws(p + 1, e);
+    if (p < e && *p == ']') return true;
+    for (;;) {
+        const char *v = p, *ve = skip_val(v, e);
+        if (!ve) return false;
+        if (!fn(NULL, 0, v, ve, ctx)) return true;
+        p = skip_ws(ve, e);
+        if (p < e && *p == ',') { p = skip_ws(p + 1, e); continue; }
+        return p < e && *p == ']';
+    }
+}
+
+// Which keys of an object to keep, and the shape of each (NULL: all of it). An
+// array takes its elements' shape. With mark_rest, an object that had other keys
+// gets "_rest": true, so that "nothing but its id" still reads the same.
+typedef struct shape shape_t;
+typedef struct { const char *key; const shape_t *sub; } field_t;
+struct shape { const field_t *fields; bool mark_rest; };
+
+static cJSON *parse_shaped(const char *v, const char *ve, const shape_t *sh);
+
+typedef struct { const shape_t *sh; cJSON *out; bool rest; } shaped_t;
+
+static bool add_shaped(const char *k, size_t klen, const char *v, const char *ve, void *ctx)
+{
+    shaped_t *c = ctx;
+    if (!k) {                                   // an array's element
+        cJSON *el = parse_shaped(v, ve, c->sh);
+        if (el) cJSON_AddItemToArray(c->out, el);
+        return true;
+    }
+    for (const field_t *f = c->sh->fields; f->key; f++) {
+        if (!key_is(k, klen, f->key)) continue;
+        if (!cJSON_GetObjectItem(c->out, f->key)) {   // the first one counts
+            cJSON *val = parse_shaped(v, ve, f->sub);
+            if (val) cJSON_AddItemToObject(c->out, f->key, val);
+        }
+        return true;
+    }
+    c->rest = true;
+    return true;
+}
+
+static cJSON *parse_shaped(const char *v, const char *ve, const shape_t *sh)
+{
+    if (!sh || (*v != '{' && *v != '[')) return cJSON_ParseWithLength(v, (size_t)(ve - v));
+    shaped_t c = { sh, *v == '{' ? cJSON_CreateObject() : cJSON_CreateArray(), false };
+    if (!c.out) return NULL;
+    bool ok = *v == '{' ? members(v, ve, add_shaped, &c) : elements(v, ve, add_shaped, &c);
+    if (ok && c.rest && sh->mark_rest) cJSON_AddTrueToObject(c.out, "_rest");
+    if (!ok) { cJSON_Delete(c.out); return NULL; }
+    return c.out;
+}
+
+// What merge_tray, merge_units and the device block read, and no more.
+#define F(k) { k, NULL }
+static const field_t k_tray_fields[] = {
+    F("id"), F("state"), F("tray_type"), F("tray_color"), F("remain"), F("humidity"), F("nozzle_temp_min"),
+    F("nozzle_temp_max"), F("tray_uuid"), F("tag_uid"), F("tray_info_idx"), F("tray_id_name"), F("tray_sub_brands"),
+    F("tray_weight"), F("tray_diameter"), F("bed_temp"), F("drying_temp"), F("drying_time"), F("cols"), F(NULL),
+};
+static const shape_t k_tray = { k_tray_fields, true };
+static const field_t k_unit_fields[] = {
+    F("id"), F("humidity"), F("humidity_raw"), F("temp"), F("info"), F("dry_time"), F("dry_setting"),
+    {"tray", &k_tray}, F(NULL),
+};
+static const shape_t k_unit = { k_unit_fields, false };
+
+static cJSON *unit_tree(const span_t *el) { return parse_shaped(el->v, el->ve, &k_unit); }
+static const field_t k_device_fields[] = { F("extruder"), F("nozzle"), F("bed"), F("ctc"), F(NULL) };
+static const shape_t k_device = { k_device_fields, false };
+#undef F
+
+typedef struct { const char *name; const shape_t *sh; cJSON *out; } one_t;
+
+static bool find_one(const char *k, size_t klen, const char *v, const char *ve, void *ctx)
+{
+    one_t *o = ctx;
+    if (!key_is(k, klen, o->name)) return true;
+    o->out = parse_shaped(v, ve, o->sh);
+    return false;
+}
+
+// obj.<name>, parsed alone in the given shape (cJSON_Delete it), or NULL.
+static cJSON *member(const span_t *obj, const char *name, const shape_t *sh)
+{
+    one_t o = { name, sh, NULL };
+    members(obj->v, obj->ve, find_one, &o);
+    return o.out;
+}
+
+typedef struct { const char *name; span_t *out; } span_find_t;
+
+static bool find_span_fn(const char *k, size_t klen, const char *v, const char *ve, void *ctx)
+{
+    span_find_t *f = ctx;
+    if (!key_is(k, klen, f->name)) return true;
+    f->out->v = v; f->out->ve = ve;
+    return false;
+}
+
+// Where obj.<name> is in the text, not parsed.
+static bool find_span(const span_t *obj, const char *name, span_t *out)
+{
+    out->v = out->ve = NULL;
+    span_find_t f = { name, out };
+    return members(obj->v, obj->ve, find_span_fn, &f) && out->v;
+}
+
+static const field_t k_id_fields[] = { { "id", NULL }, { NULL, NULL } };
+static const shape_t k_id = { k_id_fields, false };
+
+static bool add_unit(const char *k, size_t klen, const char *v, const char *ve, void *ctx)
+{
+    (void)k; (void)klen;
+    unit_list_t *l = ctx;
+    if (l->n < BS_LIST_MAX) {
+        cJSON *o = parse_shaped(v, ve, &k_id);
+        l->el[l->n] = (span_t){ v, ve };
+        l->id[l->n] = id_of(o, l->n);
+        cJSON_Delete(o);
+    }
+    l->n++;
+    return true;
+}
+
+static bool unit_list(const span_t *arr, unit_list_t *l)
+{
+    l->n = 0;
+    return elements(arr->v, arr->ve, add_unit, l);
+}
+
+// The plain values the merge reads from print. Kept small: each costs a node.
+static const char *const k_scalars[] = {
+    "gcode_state", "mc_percent", "mc_remaining_time", "layer_num", "total_layer_num", "subtask_name",
+    "nozzle_temper", "nozzle_target_temper", "bed_temper", "bed_target_temper", "chamber_temper",
+    "cooling_fan_speed", "big_fan1_speed", "big_fan2_speed", "nozzle_type", "nozzle_diameter",
+    "wifi_signal", "print_error",
+};
+
+static bool add_scalar(const char *k, size_t klen, const char *v, const char *ve, void *ctx)
+{
+    cJSON *o = ctx;
+    if (*v == '{' || *v == '[') return true;
+    for (size_t i = 0; i < sizeof(k_scalars) / sizeof(k_scalars[0]); i++) {
+        if (!key_is(k, klen, k_scalars[i])) continue;
+        if (cJSON_GetObjectItem(o, k_scalars[i])) break;           // the first one counts
+        cJSON *val = cJSON_ParseWithLength(v, (size_t)(ve - v));
+        if (val) cJSON_AddItemToObject(o, k_scalars[i], val);
+        break;
+    }
+    return true;
+}
+
 bool bambu_status_merge(bambu_status_t *s, const char *json, size_t len)
 {
-    cJSON *doc = cJSON_ParseWithLength(json, len);
-    const cJSON *p = cJSON_GetObjectItem(doc, "print");
-    if (!cJSON_IsObject(p)) { cJSON_Delete(doc); return false; }
+    if (!json) return false;
+    const char *e = json + len;
+    // The whole message must hold together, as it did when it was parsed whole.
+    const char *end = skip_val(json, e);
+    if (!end || skip_ws(end, e) != e) return false;
+    span_t doc = { json, e }, print;
+    if (!find_span(&doc, "print", &print) || *print.v != '{') return false;
+    cJSON *p = cJSON_CreateObject();
+    if (!p || !members(print.v, print.ve, add_scalar, p)) { cJSON_Delete(p); return false; }
 
     str(p, "gcode_state", s->gcode_state, sizeof(s->gcode_state));
     NUM(p, "mc_percent", s->percent, int);
@@ -255,10 +523,12 @@ bool bambu_status_merge(bambu_status_t *s, const char *json, size_t len)
     NUM(p, "nozzle_diameter", s->nozzle_diameter, float);
     NUM(p, "wifi_signal", s->wifi_dbm, int);
     NUM(p, "print_error", s->print_error, long);
+    cJSON_Delete(p);
 
     // H2D and later: device.extruder.info[] (the first is the active or right
-    // nozzle), device.bed.info, device.ctc.info (the chamber).
-    const cJSON *dev = cJSON_GetObjectItem(p, "device");
+    // nozzle), device.bed.info, device.ctc.info (the chamber). After the plain
+    // values, wherever it stands in the text: its packed temperatures win.
+    cJSON *dev = member(&print, "device", &k_device);
     if (cJSON_IsObject(dev)) {
         const cJSON *ex = cJSON_GetObjectItem(cJSON_GetObjectItem(dev, "extruder"), "info");
         if (cJSON_IsArray(ex) && cJSON_GetArraySize(ex) > 0) packed(cJSON_GetArrayItem(ex, 0), &s->nozzle, &s->nozzle_target);
@@ -270,25 +540,73 @@ bool bambu_status_merge(bambu_status_t *s, const char *json, size_t len)
         float unused;
         if (cJSON_IsObject(ctc)) packed(ctc, &s->chamber, &unused);
     }
+    cJSON_Delete(dev);
 
-    const cJSON *ams_obj = cJSON_GetObjectItem(p, "ams");
-    const cJSON *ams = cJSON_GetObjectItem(ams_obj, "ams");
-    if (cJSON_IsArray(ams)) merge_units(s, ams, complete_list(ams_obj, ams));
+    span_t ams_obj, ams;
+    if (find_span(&print, "ams", &ams_obj) && *ams_obj.v == '{' && find_span(&ams_obj, "ams", &ams) && *ams.v == '[') {
+        unit_list_t list;
+        if (unit_list(&ams, &list)) {
+            cJSON *bits = member(&ams_obj, "ams_exist_bits", NULL);
+            merge_units(s, &list, complete_list(bits, &list));
+            cJSON_Delete(bits);
+        }
+    }
 
     // The external spool: vt_tray (one) on most printers, vir_slot[] on an H2D,
     // whose two external spools are 254 and 255 (and whose vt_tray repeats 255).
-    const cJSON *vt = cJSON_GetObjectItem(p, "vt_tray");
+    cJSON *vt = member(&print, "vt_tray", &k_tray);
     if (cJSON_IsObject(vt)) merge_ext(s, vt);
-    const cJSON *vir = cJSON_GetObjectItem(p, "vir_slot");
+    cJSON_Delete(vt);
+    cJSON *vir = member(&print, "vir_slot", &k_tray);
     const cJSON *v;
     cJSON_ArrayForEach(v, (cJSON_IsArray(vir) ? vir : NULL)) if (cJSON_IsObject(v)) merge_ext(s, v);
+    cJSON_Delete(vir);
 
     s->valid = true;
-    cJSON_Delete(doc);
     return true;
 }
 
-// ── The relay JSON, written into one growing PSRAM buffer ─────────────────
+// ── A report arriving in pieces ───────────────────────────────────────────
+
+bambu_rx_result_t bambu_rx_feed(bambu_rx_t *rx, const char *data, size_t data_len, size_t offset, size_t total,
+                                size_t max, const char **msg, size_t *msg_len)
+{
+    *msg = NULL;
+    *msg_len = 0;
+    if (offset == 0) {
+        rx->len = 0;
+        rx->skip = false;
+        // All of it in one piece: read where it is, nothing copied.
+        if (data_len == total) { *msg = data; *msg_len = total; return BRX_DONE; }
+        if (total + 1 > max) { rx->skip = true; return BRX_TOO_BIG; }
+        if (total + 1 > rx->cap) {
+            free(rx->buf);
+            rx->buf = BS_MALLOC(total + 1);      // as big as this message, no bigger
+            rx->cap = rx->buf ? total + 1 : 0;
+            if (!rx->buf) { rx->skip = true; return BRX_NO_MEMORY; }
+        }
+    } else if (rx->skip || !rx->buf || offset != rx->len) {
+        rx->skip = true;
+        return BRX_SKIPPED;
+    }
+    if (rx->len + data_len > rx->cap - 1 || rx->len + data_len > total) { rx->skip = true; return BRX_SKIPPED; }
+    memcpy(rx->buf + rx->len, data, data_len);
+    rx->len += data_len;
+    if (rx->len < total) return BRX_MORE;
+    rx->buf[rx->len] = 0;
+    *msg = rx->buf;
+    *msg_len = rx->len;
+    return BRX_DONE;
+}
+
+void bambu_rx_release(bambu_rx_t *rx)
+{
+    free(rx->buf);
+    rx->buf = NULL;
+    rx->cap = rx->len = 0;
+}
+
+// ── The relay JSON, written into one growing buffer (PSRAM if there is any) ──
 
 typedef struct { char *p; size_t n, cap; bool bad; } jb_t;
 

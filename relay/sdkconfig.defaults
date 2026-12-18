@@ -1,5 +1,10 @@
-# NuVoxel Relay — any ESP32, S3, C3 or C6 board with 4 MB of flash or more. PSRAM is not used,
-# because boards differ in which kind they have and a wrong guess does not start.
+# NuVoxel Relay — any ESP32, S3, C3 or C6 board with 4 MB of flash or more. PSRAM is not
+# needed: everything, a Bambu printer included, falls back to internal RAM. The ESP32
+# image uses PSRAM when it finds some (sdkconfig.defaults.esp32), as does the CrowPanel
+# one, whose board is known (sdkconfig.defaults.eink213). The plain S3 image does not:
+# ESP-IDF 5.5 cannot tell quad PSRAM from octal on an S3, and a guess that finds
+# nothing returns with the flash bus switched to its 20 MHz setup speed and not back.
+# C3 and C6 have no PSRAM.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
