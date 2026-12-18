@@ -22,7 +22,7 @@ static const char *TAG = "mem";
 typedef struct {
     const char *stage;
     uint32_t ms;
-    uint32_t internal, dma, psram;
+    uint32_t internal, largest, dma, psram;
 } mark_t;
 static mark_t s_marks[MAX_MARKS];
 static int s_nmarks;
@@ -34,14 +34,15 @@ void memstat_mark(const char *stage)
         .stage = stage,
         .ms = (uint32_t)(esp_timer_get_time() / 1000),
         .internal = heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+        .largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
         .dma = heap_caps_get_free_size(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL),
         .psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
     };
     taskENTER_CRITICAL(&s_mux);
     if (s_nmarks < MAX_MARKS) s_marks[s_nmarks++] = m;
     taskEXIT_CRITICAL(&s_mux);
-    ESP_LOGI(TAG, "%s: internal %u free, dma %u, psram %u", stage,
-             (unsigned)m.internal, (unsigned)m.dma, (unsigned)m.psram);
+    ESP_LOGI(TAG, "%s: internal %u free, %u largest, dma %u, psram %u", stage,
+             (unsigned)m.internal, (unsigned)m.largest, (unsigned)m.dma, (unsigned)m.psram);
 }
 
 // ── report ───────────────────────────────────────────────────────────────────
@@ -134,6 +135,7 @@ cJSON *memstat_json(void)
         cJSON_AddStringToObject(m, "stage", marks[i].stage);
         cJSON_AddNumberToObject(m, "ms", marks[i].ms);
         cJSON_AddNumberToObject(m, "internal", marks[i].internal);
+        cJSON_AddNumberToObject(m, "internalLargest", marks[i].largest);
         cJSON_AddNumberToObject(m, "dma", marks[i].dma);
         cJSON_AddNumberToObject(m, "psram", marks[i].psram);
         cJSON_AddItemToArray(ma, m);

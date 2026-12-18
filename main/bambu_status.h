@@ -16,8 +16,8 @@
 #define BS_EXT_ID0 254   // the printer's id for the first; the second is 255
 
 // One tray, with what the AMS read off a Bambu spool's RFID tag when it has one
-// (uuid empty for third-party spools). The struct lives inside gw_bambu's PSRAM
-// allocation, so its size costs no internal RAM.
+// (uuid empty for third-party spools). The struct lives inside gw_bambu's own
+// allocation: in PSRAM on a board that has it, in internal RAM on one that does not.
 typedef struct {
     bool  present;
     char  type[16];
@@ -82,7 +82,24 @@ typedef struct {
 // AMS units are matched by id and trays by tray id, so a report with only some
 // units, trays or fields changes only those; a unit list as long as
 // ams_exist_bits says is the whole list, and drops units no longer in it.
+// Only the members of "print" it reads are parsed, one at a time, so no cJSON tree
+// of the whole report is held (a full H2D report is several times its text as a tree).
 bool bambu_status_merge(bambu_status_t *s, const char *json, size_t len);
-// The relay JSON (free() it), or NULL. Written into one PSRAM buffer, not a cJSON
+
+// A report arriving in pieces (MQTT_EVENT_DATA: offset and total of each piece).
+// A message in one piece is read where it is; a longer one is copied into a buffer
+// as big as that message (PSRAM if there is any, else internal RAM). release frees it.
+typedef struct { char *buf; size_t len, cap; bool skip; } bambu_rx_t;
+typedef enum {
+    BRX_MORE,        // waiting for the rest
+    BRX_DONE,        // *msg holds the whole message, *msg_len bytes
+    BRX_TOO_BIG,     // longer than max: the rest of it is skipped
+    BRX_NO_MEMORY,   // no buffer for it: the rest of it is skipped
+    BRX_SKIPPED,     // a piece of a message being skipped, or out of order
+} bambu_rx_result_t;
+bambu_rx_result_t bambu_rx_feed(bambu_rx_t *rx, const char *data, size_t data_len, size_t offset, size_t total,
+                                size_t max, const char **msg, size_t *msg_len);
+void bambu_rx_release(bambu_rx_t *rx);
+// The relay JSON (free() it), or NULL. Written into one buffer, not a cJSON
 // tree: a tree of a full AMS is hundreds of small internal-RAM allocations.
 char *bambu_status_json(const bambu_status_t *s);

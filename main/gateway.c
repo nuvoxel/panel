@@ -6,6 +6,7 @@
 #include "zebra_hs.h"
 #include "gw_bambu.h"
 #include "gw_sdcp.h"
+#include "gw_proto.h"
 #include "bambu_slot.h"
 #include "ruida_proto.h"
 #include "prusa_status.h"
@@ -31,10 +32,20 @@
 
 static const char *TAG = "gateway";
 
+// What the device is called in a message the owner reads: a Relay, or a Panel.
+#if __has_include("relay.h")
+#include "relay.h"              // RELAY_PRODUCT: "Relay", or "Panel" on the CYD
+#define GW_PRODUCT RELAY_PRODUCT
+#else
+#define GW_PRODUCT "Panel"
+#endif
+#define BAMBU_NO_MEMORY "Not enough memory on this " GW_PRODUCT " for a Bambu printer"
+
 #define ZB_POLL_US     5000000LL     // status every 5 s
 #define ZB_INFO_US     300000000LL   // model, firmware, width and dpi every 5 min
 #define RD_IDLE_US     30000000LL    // a laser with no job running: every 30 s (see rd_poll)
 #define GW_REPORT_US   30000000LL    // unchanged status is re-sent every 30 s
+#define BAMBU_RETRY_US 60000000LL    // a Bambu connection that could not start, tried again
 #define ZB_SETTLE_MS   1500          // between labels: a stream that lands while the head
                                      // still fires runs against the last job's settings
 #define ZB_MAX_LABEL   (1024 * 1024) // a 4 x 8 in label at 300 dpi is ~360 KB; streamed, not held
@@ -47,6 +58,7 @@ typedef struct {
     bool    used;
     char    id[40];
     char    proto[12];
+    gw_proto_t kind;               // which poller: from proto alone (gw_proto.h)
     char    ip[16];
     int     port;
     char    serial[32];            // bambu
@@ -136,6 +148,14 @@ static const char *str_or(const cJSON *v, const char *def)
     return cJSON_IsString(v) && v->valuestring[0] ? v->valuestring : def;
 }
 
+// A Bambu printer's connection did not start: out of memory, as nothing else stops it.
+static void bambu_failed(const gw_machine_t *m)
+{
+    ESP_LOGE(TAG, "%s: %s (internal RAM %u free, %u largest)", m->id, BAMBU_NO_MEMORY,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+}
+
 static void apply_config(const char *id, const cJSON *cfg)
 {
     const cJSON *proto = cJSON_GetObjectItem(cfg, "protocol");
@@ -150,11 +170,12 @@ static void apply_config(const char *id, const cJSON *cfg)
         if (m) { ESP_LOGI(TAG, "no longer reporting for %s (%s)", m->id, m->proto); forget(m); }
         return;
     }
-    bool bambu = !strcmp(proto->valuestring, "bambu");
-    bool ruida = !strcmp(proto->valuestring, "ruida");
-    bool prusa = !strcmp(proto->valuestring, "prusalink");
-    bool sdcp = !strcmp(proto->valuestring, "sdcp");
-    if (strcmp(proto->valuestring, "zebra") && !bambu && !ruida && !prusa && !sdcp) {
+    gw_proto_t kind = gw_proto_of(proto->valuestring);
+    bool bambu = kind == GW_PROTO_BAMBU;
+    bool ruida = kind == GW_PROTO_RUIDA;
+    bool prusa = kind == GW_PROTO_PRUSALINK;
+    bool sdcp = kind == GW_PROTO_SDCP;
+    if (kind == GW_PROTO_NONE) {
         ESP_LOGW(TAG, "%s: protocol %s is not supported yet", id, proto->valuestring);
         return;
     }
@@ -188,12 +209,16 @@ static void apply_config(const char *id, const cJSON *cfg)
         m->pl_job = -1;
         strlcpy(m->id, id, sizeof(m->id));
         strlcpy(m->proto, proto->valuestring, sizeof(m->proto));
+        m->kind = kind;
         strlcpy(m->ip, ip->valuestring, sizeof(m->ip));
         ESP_LOGI(TAG, "reporting for %s: %s at %s", m->id, m->proto, m->ip);
         if (bambu) {
             snprintf(m->serial, sizeof(m->serial), "%s", serial->valuestring);
             snprintf(m->access, sizeof(m->access), "%s", access->valuestring);
             m->bambu = gw_bambu_start(m->id, m->ip, m->serial, m->access);
+            // Still a Bambu printer: the gateway task says why, and tries again.
+            if (!m->bambu) bambu_failed(m);
+            m->poll_us = esp_timer_get_time();
         }
         if (prusa) {
             strlcpy(m->user, user, sizeof(m->user));
@@ -230,7 +255,9 @@ static void apply_slot(const char *id, const cJSON *cmd)
     if (!cJSON_IsString(rid) || strlen(rid->valuestring) >= 40) return;
     char ch[64];
     snprintf(ch, sizeof(ch), "machine/%s/slot/result", id);
-    char *js = bambu_slot_result(rid->valuestring, "unsupported", "This panel does not bridge that printer", 0);
+    bool no_memory = m && m->kind == GW_PROTO_BAMBU;
+    char *js = no_memory ? bambu_slot_result(rid->valuestring, "failed", BAMBU_NO_MEMORY, 0)
+                         : bambu_slot_result(rid->valuestring, "unsupported", "This panel does not bridge that printer", 0);
     if (js) fiq_report_publish(ch, js, 1, false);
     free(js);
 }
@@ -771,6 +798,11 @@ static void do_print(const gw_job_t *j)
     gw_machine_t *mp = find(j->id), m;
     if (mp) { mp->printing = true; m = *mp; }
     if (!mp) { print_status(j->job, "failed", "The panel does not report for that printer"); return; }
+    if (m.kind != GW_PROTO_ZEBRA) {
+        mp->printing = false;
+        print_status(j->job, "failed", "That machine is not a label printer");
+        return;
+    }
     ESP_LOGI(TAG, "printing job %s on %s (%s)", j->job, m.name[0] ? m.name : m.ip, m.ip);
     print_status(j->job, "printing", NULL);
 
@@ -821,14 +853,28 @@ static void task(void *arg)
         }
         if (!fiq_report_registered()) continue;
         for (int i = 0; i < GW_MAX; i++) {
-            if (s_m[i].used && s_m[i].bambu) { gw_bambu_tick(s_m[i].bambu); continue; }
-            if (s_m[i].used && !strcmp(s_m[i].proto, "sdcp")) { gw_sdcp_tick(s_m[i].sdcp); continue; }
-            bool quiet = !strcmp(s_m[i].proto, "ruida") && s_m[i].have && !s_m[i].rd_busy;
-            bool due = s_m[i].used && now - s_m[i].poll_us >= (quiet ? RD_IDLE_US : ZB_POLL_US);
-            gw_machine_t m = s_m[i];
+            gw_machine_t *mi = &s_m[i];
+            if (!mi->used) continue;
+            // The protocol decides the poller; a missing connection is not a reason
+            // to try another.
+            if (mi->kind == GW_PROTO_BAMBU) {
+                if (!mi->bambu && now - mi->poll_us >= BAMBU_RETRY_US) {
+                    mi->poll_us = now;
+                    mi->bambu = gw_bambu_start(mi->id, mi->ip, mi->serial, mi->access);
+                    if (!mi->bambu) bambu_failed(mi);
+                }
+                if (mi->bambu) gw_bambu_tick(mi->bambu);
+                else report(mi, "{\"message\":\"" BAMBU_NO_MEMORY "\"}");   // no gcodeState: offline
+                continue;
+            }
+            if (mi->kind == GW_PROTO_SDCP) { gw_sdcp_tick(mi->sdcp); continue; }
+            if (mi->kind != GW_PROTO_RUIDA && mi->kind != GW_PROTO_PRUSALINK && mi->kind != GW_PROTO_ZEBRA) continue;
+            bool quiet = mi->kind == GW_PROTO_RUIDA && mi->have && !mi->rd_busy;
+            bool due = now - mi->poll_us >= (quiet ? RD_IDLE_US : ZB_POLL_US);
+            gw_machine_t m = *mi;
             if (!due) continue;
-            if (!strcmp(m.proto, "ruida")) rd_poll(&m);
-            else if (!strcmp(m.proto, "prusalink")) pl_poll(&m);
+            if (m.kind == GW_PROTO_RUIDA) rd_poll(&m);
+            else if (m.kind == GW_PROTO_PRUSALINK) pl_poll(&m);
             else zb_poll(&m);
             // Keep what the poll learned unless the config changed meanwhile.
             if (s_m[i].used && !strcmp(s_m[i].id, m.id) && !strcmp(s_m[i].ip, m.ip)) {

@@ -1,3 +1,10 @@
 CONFIG_FILLA_PANEL_IMAGE_ID="nuvoxel-relay-esp32"
 # Its SKU is its image id, so nuvoxel.com can tell when there is a newer one.
 CONFIG_FILLA_PANEL_FIQ_SKU="nuvoxel-relay-esp32"
+# PSRAM if the board has it (a WROVER module), found by itself: the ESP32 tells the
+# 2, 4 and 8 MB quad chips apart. A board without it starts all the same, as every
+# Arduino build for the ESP32 does. A Bambu printer's buffers go there when it is.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_TYPE_AUTO=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+CONFIG_SPIRAM_USE_MALLOC=y
