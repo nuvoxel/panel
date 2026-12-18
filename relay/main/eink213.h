@@ -17,3 +17,7 @@ bool eink213_init(void);
 // nuvoxel.com's label renderer sends it. Takes about 2.5 s, and the screen flashes. The
 // picture stays with the power off. False when the screen did not answer.
 bool eink213_show(const uint8_t *bits);
+// The same with the partial waveform: about 0.3 s, no flash, only the dots that differ
+// from prev (what the screen shows now) change. It leaves a faint ghost, so a full
+// refresh has to come now and then (shelf_label.c).
+bool eink213_show_partial(const uint8_t *bits, const uint8_t *prev);

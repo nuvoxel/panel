@@ -1,6 +1,8 @@
-// The shelf label on a board with an e-ink screen: what is in the shelf chosen for it on
-// nuvoxel.com (Devices), drawn there by the same renderer as a printed label. This end
-// only fetches the picture and shows it when it has changed.
+// The screen of a board with an e-ink screen (the CrowPanel 2.13): the shelf label, what
+// is in the shelf chosen for it on nuvoxel.com (Devices), drawn there by the same
+// renderer as a printed label; the setup and pairing steps until then; and pages turned
+// with the board's dial and buttons (eink_ui.h), to see a spool and move it to another
+// position in the shelf. This end feeds those pages and decides when to redraw.
 #pragma once
 #include "cJSON.h"
 
