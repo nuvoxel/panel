@@ -53,6 +53,7 @@ static char s_secret[65];             // 32 random bytes as hex: the MQTT passwo
 static const char *s_protocol;
 static char s_token[72];
 static volatile bool s_paired;
+static volatile bool s_refused;           // the last registration was refused (403): identity mismatch
 static char s_machine_id[48];
 static volatile int64_t s_code_expires_us;   // when the shown pairing code runs out (0 = unknown)
 static volatile bool s_token_changed;
@@ -62,6 +63,7 @@ static volatile bool s_caps_resend;       // a new MQTT connection: send capabil
 bool fiq_report_enabled(void) { return true; }
 bool fiq_report_registered(void) { return s_paired; }
 bool fiq_report_connected(void) { return s_connected; }
+bool fiq_report_refused(void) { return s_refused; }
 const char *fiq_report_hardware_id(void) { return s_hw; }
 
 // ── NVS ──────────────────────────────────────────────────────────────────────
@@ -114,6 +116,33 @@ int fiq_report_http_get(const char *path, uint8_t *out, size_t max, size_t *len)
     esp_http_client_set_header(c, "X-Device-Secret", s_secret);
     int status = 0;
     if (esp_http_client_open(c, 0) == ESP_OK) {
+        esp_http_client_fetch_headers(c);
+        status = esp_http_client_get_status_code(c);
+        int r;
+        while (*len < max && (r = esp_http_client_read(c, (char *)out + *len, max - *len)) > 0) *len += (size_t)r;
+    }
+    esp_http_client_close(c);
+    esp_http_client_cleanup(c);
+    return status;
+}
+
+int fiq_report_http_post(const char *path, const char *json, uint8_t *out, size_t max, size_t *len)
+{
+    char url[256];
+    snprintf(url, sizeof(url), "%s%s", CONFIG_FILLA_PANEL_FIQ_API_URL, path);
+    esp_http_client_config_t cfg = {
+        .url = url, .method = HTTP_METHOD_POST, .timeout_ms = 20000,
+        .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 2048, .buffer_size_tx = 1024,
+    };
+    *len = 0;
+    if (!s_token[0]) return 0;
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c) return 0;
+    esp_http_client_set_header(c, "Content-Type", "application/json");
+    esp_http_client_set_header(c, "X-Device-Token", s_token);
+    esp_http_client_set_header(c, "X-Device-Secret", s_secret);
+    int status = 0, n = (int)strlen(json);
+    if (esp_http_client_open(c, n) == ESP_OK && esp_http_client_write(c, json, n) == n) {
         esp_http_client_fetch_headers(c);
         status = esp_http_client_get_status_code(c);
         int r;
@@ -279,6 +308,7 @@ static bool do_register(void)
     bool ok = false;
     const cJSON *tok = r ? cJSON_GetObjectItem(r, "deviceToken") : NULL;
     if (st == 200 && cJSON_IsString(tok)) {
+        s_refused = false;
         if (strcmp(s_token, tok->valuestring)) s_token_changed = true;   // every POST issues a new token
         strlcpy(s_token, tok->valuestring, sizeof(s_token));
         s_paired = cJSON_IsTrue(cJSON_GetObjectItem(r, "paired"));
@@ -293,6 +323,7 @@ static bool do_register(void)
         else ESP_LOGW(TAG, "enter pairing code %s on nuvoxel.com to add this panel",
                       cJSON_IsString(code) ? code->valuestring : "?");
     } else if (st == 403) {
+        s_refused = true;
         ESP_LOGE(TAG, "nuvoxel.com refused this panel's identity (HTTP 403): its device secret changed. "
                       "Remove the station on nuvoxel.com to pair it again.");
     } else {
@@ -692,6 +723,7 @@ void fiq_report_stop(void) {}
 bool fiq_report_enabled(void) { return false; }
 bool fiq_report_registered(void) { return false; }
 bool fiq_report_connected(void) { return false; }
+bool fiq_report_refused(void) { return false; }
 const char *fiq_report_hardware_id(void) { return ""; }
 void fiq_report_caps_changed(void) {}
 bool fiq_report_publish(const char *channel, const char *json, int qos, bool retain)
@@ -700,4 +732,6 @@ int fiq_report_http_get(const char *path, uint8_t *out, size_t max, size_t *len)
 { (void)path; (void)out; (void)max; *len = 0; return 0; }
 int fiq_report_http_stream(const char *path, fiq_http_data_fn on_data, void *ctx, bool *whole)
 { (void)path; (void)on_data; (void)ctx; *whole = false; return 0; }
+int fiq_report_http_post(const char *path, const char *json, uint8_t *out, size_t max, size_t *len)
+{ (void)path; (void)json; (void)out; (void)max; *len = 0; return 0; }
 #endif

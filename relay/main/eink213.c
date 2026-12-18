@@ -1,6 +1,7 @@
 // See eink213.h. Pins and the controller's settings are the board maker's
 // (github.com/Elecrow-RD, CrowPanel ESP32 2.13 E-paper), checked on a real board.
 #include "eink213.h"
+#include "eink_gfx.h"
 #include "sdkconfig.h"
 #if CONFIG_NUVOXEL_RELAY_EINK213
 #include <stdlib.h>
@@ -17,9 +18,10 @@ static const char *TAG = "eink";
 
 enum { P_PWR = 7, P_BUSY = 9, P_RES = 10, P_MOSI = 11, P_SCK = 12, P_DC = 13, P_CS = 14 };
 
-// The controller's memory runs along the short side: 16 bytes a line, 250 lines.
-#define RAM_STRIDE 16
-#define RAM_BYTES  (RAM_STRIDE * EINK213_W)
+// The controller's memory runs along the short side: 16 bytes a line, 250 lines
+// (eink_gfx.c gfx_to_ram, checked at every edge by test/host/test_eink.c).
+#define RAM_STRIDE GFX_RAM_STRIDE
+#define RAM_BYTES  GFX_RAM_BYTES
 
 static spi_device_handle_t s_spi;
 
@@ -92,39 +94,65 @@ bool eink213_init(void)
     return found;
 }
 
-bool eink213_show(const uint8_t *bits)
+// Set the controller up after a reset (it sleeps between pictures): its RAM window is
+// the whole panel, 16 bytes (128 dots, 122 of them on the panel) along each of 250 lines.
+static bool wake(bool partial)
 {
-    uint8_t *ram = heap_caps_malloc(RAM_BYTES, MALLOC_CAP_DMA);
-    if (!ram || !s_spi) { free(ram); return false; }
-    memset(ram, 0xFF, RAM_BYTES);                    // 1 = white in here
-    for (int y = 0; y < EINK213_H; y++)
-        for (int x = 0; x < EINK213_W; x++)
-            if (bits[y * EINK213_STRIDE + x / 8] & (0x80 >> (x % 8)))
-                ram[(EINK213_W - 1 - x) * RAM_STRIDE + y / 8] &= ~(0x80 >> (y % 8));
-
     reset();                                          // wakes it from deep sleep
     bool ok = cmd(0x12, NULL, 0) == ESP_OK;           // start from its defaults
     vTaskDelay(pdMS_TO_TICKS(10));
     ok = ok && wait_ready(2000);
-    if (ok) {
-        CMD(0x01, EINK213_W - 1, 0, 0);               // 250 lines
-        CMD(0x11, 0x03);                              // fill along, then down
-        CMD(0x44, 0, RAM_STRIDE - 1);
-        CMD(0x45, 0, 0, EINK213_W - 1, 0);
-        CMD(0x3C, 0x05);                              // the border follows the picture
-        CMD(0x18, 0x80);                              // its own temperature sensor
-        CMD(0x21, 0x40, 0x00);                        // a full refresh: ignore the last picture
-        CMD(0x4E, 0);
-        CMD(0x4F, 0, 0);
-        ok = cmd(0x24, ram, RAM_BYTES) == ESP_OK;
-        CMD(0x22, 0xF7);
-        ok = ok && cmd(0x20, NULL, 0) == ESP_OK;
-        vTaskDelay(pdMS_TO_TICKS(50));
-        ok = ok && gpio_get_level(P_BUSY) && wait_ready(20000);   // it has to have started
-        CMD(0x10, 0x01);                              // deep sleep until the next reset
-    }
-    free(ram);
-    if (!ok) ESP_LOGE(TAG, "the screen did not take the picture");
+    if (!ok) return false;
+    CMD(0x01, EINK213_W - 1, 0, 0);                   // 250 lines
+    CMD(0x11, 0x03);                                  // fill along, then down
+    CMD(0x44, 0, RAM_STRIDE - 1);
+    CMD(0x45, 0, 0, EINK213_W - 1, 0);
+    // The border: follows the picture on a full refresh; left as it is on a partial
+    // one, which would otherwise flash it.
+    CMD(0x3C, partial ? 0x80 : 0x05);
+    CMD(0x18, 0x80);                                  // its own temperature sensor
+    // Full: ignore the last picture (RAM 0x26). Partial: drive only the dots that
+    // change from it.
+    CMD(0x21, partial ? 0x00 : 0x40, 0x00);
+    return true;
+}
+
+static bool load(uint8_t reg, const uint8_t *bits, uint8_t *ram)
+{
+    gfx_to_ram(bits, ram, CONFIG_NUVOXEL_RELAY_EINK213_FIRST_ROW);
+    CMD(0x4E, 0);
+    CMD(0x4F, 0, 0);
+    return cmd(reg, ram, RAM_BYTES) == ESP_OK;
+}
+
+static bool refresh(uint8_t mode, int max_ms)
+{
+    CMD(0x22, mode);
+    bool ok = cmd(0x20, NULL, 0) == ESP_OK;
+    vTaskDelay(pdMS_TO_TICKS(50));
+    ok = ok && gpio_get_level(P_BUSY) && wait_ready(max_ms);   // it has to have started
+    CMD(0x10, 0x01);                                  // deep sleep until the next reset; RAM kept
     return ok;
 }
+
+static bool show(const uint8_t *bits, const uint8_t *prev)
+{
+    uint8_t *ram = heap_caps_malloc(RAM_BYTES, MALLOC_CAP_DMA);
+    if (!ram || !s_spi) { free(ram); return false; }
+    int64_t t0 = esp_timer_get_time();
+    bool ok = wake(prev != NULL);
+    if (ok && prev) ok = load(0x26, prev, ram);       // what is on the panel now
+    if (ok) ok = load(0x24, bits, ram);
+    // 0xF7: clock, analog, temperature, LUT, display mode 1 (full), then off.
+    // 0xFF: the same with display mode 2, the partial waveform.
+    if (ok) ok = refresh(prev ? 0xFF : 0xF7, prev ? 5000 : 20000);
+    free(ram);
+    if (!ok) ESP_LOGE(TAG, "the screen did not take the picture");
+    else ESP_LOGI(TAG, "%s refresh in %d ms", prev ? "partial" : "full", (int)((esp_timer_get_time() - t0) / 1000));
+    return ok;
+}
+
+bool eink213_show(const uint8_t *bits) { return show(bits, NULL); }
+
+bool eink213_show_partial(const uint8_t *bits, const uint8_t *prev) { return prev ? show(bits, prev) : show(bits, NULL); }
 #endif

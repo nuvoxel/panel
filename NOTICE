@@ -5,7 +5,10 @@ Licensed under the Apache License, Version 2.0 (see LICENSE).
 
 This firmware includes or derives from:
 
-* Roboto font (main/fonts/mmk_roboto.c), Copyright Google LLC, Apache License 2.0.
+* Roboto font (main/fonts/mmk_roboto.c), Copyright Google LLC, Apache License 2.0. The
+  Relay's e-ink bitmap fonts (relay/main/eink_font.c) are made from it.
+* QR Code generator library (relay/main/qrcodegen.c), Copyright Project Nayuki, MIT License,
+  as LVGL 9.5 carries it.
 * Lucide icons (main/fonts/mmk_lucide.c, main/fp_icons.c), Copyright Lucide
   Contributors, ISC License; portions derived from Feather, Copyright Cole
   Bemis, MIT License.
