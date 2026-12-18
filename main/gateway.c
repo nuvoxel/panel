@@ -37,7 +37,7 @@ static const char *TAG = "gateway";
 #define GW_REPORT_US   30000000LL    // unchanged status is re-sent every 30 s
 #define ZB_SETTLE_MS   1500          // between labels: a stream that lands while the head
                                      // still fires runs against the last job's settings
-#define ZB_MAX_BITMAP  (256 * 1024)  // a 4 x 8 in label at 300 dpi is ~360 KB: wider is refused
+#define ZB_MAX_LABEL   (1024 * 1024) // a 4 x 8 in label at 300 dpi is ~360 KB; streamed, not held
 #define PL_BODY_MAX    4096          // a PrusaLink answer; a status is under 1 KB
 #define PL_REFUSED_US  30000000LL    // after a refused password, before the next try
 
@@ -675,39 +675,95 @@ static void print_status(const char *job, const char *status, const char *err)
     fiq_report_publish("print/status", b, 1, false);
 }
 
-// The render (1-bit rows, MSB first, 1 = black) as one ZPL ^GFA graphic.
-static const char *zb_send_label(const gw_machine_t *m, const uint8_t *bmp, size_t len, int width)
+// A label goes from nuvoxel.com to the printer as it arrives, a piece at a time
+// (fiq_report_http_stream): nothing the size of the label is held. A Relay has no
+// PSRAM, and its internal RAM is what TLS needs while the fetch is open.
+typedef struct {
+    const gw_machine_t *m;
+    int    s;              // the printer's socket; -1 until the label starts
+    const char *why;       // what went wrong, NULL while all is well
+    // ZPL
+    char   head[3]; int headn;   // the first three bytes past any whitespace: ^XA
+    char   tail[3];              // the last three that were not whitespace: ^XZ
+    // the bitmap
+    int    width;
+    size_t total, sent;          // bytes of the graphic, and how many went
+} zb_stream_t;
+
+static bool zb_ws(uint8_t c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+static bool zb_open(zb_stream_t *z, const void *head, size_t n)
 {
-    int row = (width + 7) / 8, h = (int)(len / (size_t)row);
-    if (h <= 0) return "The label rendered empty";
-    size_t total = (size_t)row * h;
-    int s = zb_connect(m->ip, m->port);
-    if (s < 0) return "The printer did not answer";
-    char head[128];
-    snprintf(head, sizeof(head), "^XA^PW%d^LL%d^LH0,0^FO0,0^GFA,%u,%u,%d,", width, h, (unsigned)total, (unsigned)total, row);
-    bool ok = send_all(s, head, strlen(head));
-    static const char hex[] = "0123456789ABCDEF";
-    char chunk[1024];
-    size_t k = 0;
-    for (size_t i = 0; ok && i < total; i++) {
-        chunk[k++] = hex[bmp[i] >> 4];
-        chunk[k++] = hex[bmp[i] & 15];
-        if (k == sizeof(chunk)) { ok = send_all(s, chunk, k); k = 0; }
-    }
-    if (ok && k) ok = send_all(s, chunk, k);
-    if (ok) ok = send_all(s, "^FS^XZ\r\n", 8);
-    close(s);
-    return ok ? NULL : "The connection to the printer broke";
+    if ((z->s = zb_connect(z->m->ip, z->m->port)) < 0) { z->why = "The printer did not answer"; return false; }
+    if (!send_all(z->s, head, n)) { z->why = "The connection to the printer broke"; return false; }
+    return true;
 }
 
-// A ZPL label from nuvoxel.com, sent as it is.
-static const char *zb_send_zpl(const gw_machine_t *m, const uint8_t *zpl, size_t len)
+// A ZPL label from nuvoxel.com, sent as it is. Anything that does not start ^XA is
+// not ZPL: stop, and the caller asks for the bitmap.
+static bool zb_zpl_piece(void *ctx, const fiq_http_head_t *h, const uint8_t *p, size_t n)
 {
-    int s = zb_connect(m->ip, m->port);
-    if (s < 0) return "The printer did not answer";
-    bool ok = send_all(s, zpl, len);
-    close(s);
-    return ok ? NULL : "The connection to the printer broke";
+    zb_stream_t *z = ctx;
+    if (h->status != 200) return false;
+    if (z->s < 0) {
+        while (n && !z->headn && zb_ws(*p)) { p++; n--; }
+        while (n && z->headn < 3) { z->head[z->headn++] = (char)*p++; n--; }
+        if (z->headn < 3) return true;                     // more to come
+        if (memcmp(z->head, "^XA", 3)) return false;
+        if (!zb_open(z, z->head, 3)) return false;
+        memcpy(z->tail, "^XA", 3);
+    }
+    for (size_t i = 0; i < n; i++)
+        if (!zb_ws(p[i])) { z->tail[0] = z->tail[1]; z->tail[1] = z->tail[2]; z->tail[2] = (char)p[i]; }
+    if (n && !send_all(z->s, p, n)) { z->why = "The connection to the printer broke"; return false; }
+    return true;
+}
+
+// The render (1-bit rows, MSB first, 1 = black) as one ZPL ^GFA graphic. Its size
+// comes from the answer's headers, ahead of the rows, as ^GFA wants it first.
+static bool zb_raw_piece(void *ctx, const fiq_http_head_t *h, const uint8_t *p, size_t n)
+{
+    zb_stream_t *z = ctx;
+    if (h->status != 200) return false;
+    if (z->s < 0) {
+        int row = h->bytes_per_row > 0 ? h->bytes_per_row : (z->width + 7) / 8;
+        long long total = h->label_height > 0 ? (long long)h->label_height * row : h->length;
+        if (total <= 0 || total < row) { z->why = "The label rendered empty"; return false; }
+        if (total > ZB_MAX_LABEL) { z->why = "The label is too large for the printer"; return false; }
+        int rows = (int)(total / row);
+        z->total = (size_t)rows * row;
+        char head[128];
+        snprintf(head, sizeof(head), "^XA^PW%d^LL%d^LH0,0^FO0,0^GFA,%u,%u,%d,", z->width, rows,
+                 (unsigned)z->total, (unsigned)z->total, row);
+        if (!zb_open(z, head, strlen(head))) return false;
+    }
+    static const char hex[] = "0123456789ABCDEF";
+    static EXT_RAM_BSS_ATTR char chunk[1024];   // only the gateway task prints
+    size_t k = 0;
+    for (size_t i = 0; i < n && z->sent < z->total; i++, z->sent++) {
+        chunk[k++] = hex[p[i] >> 4];
+        chunk[k++] = hex[p[i] & 15];
+        if (k == sizeof(chunk)) {
+            if (!send_all(z->s, chunk, k)) { z->why = "The connection to the printer broke"; return false; }
+            k = 0;
+        }
+    }
+    if (k && !send_all(z->s, chunk, k)) { z->why = "The connection to the printer broke"; return false; }
+    return true;
+}
+
+// A label cut short is cancelled on the printer (~JA, which it acts on at once), so
+// half of it is not printed with the next one. Best effort: the link may be gone.
+static void zb_finish(zb_stream_t *z, bool good, const char *trailer)
+{
+    if (z->s < 0) return;
+    if (good && trailer && !send_all(z->s, trailer, strlen(trailer))) { z->why = "The connection to the printer broke"; good = false; }
+    if (!good) {
+        send_all(z->s, "\r\n~JA\r\n", 7);
+        if (!z->why) z->why = "The label did not arrive whole";
+    }
+    close(z->s);
+    z->s = -1;
 }
 
 static void do_print(const gw_job_t *j)
@@ -725,23 +781,21 @@ static void do_print(const gw_job_t *j)
     // answer at all, gets the bitmap path: the render wrapped as one ^GFA graphic.
     char path[160];
     snprintf(path, sizeof(path), "/api/v1/label/render?jobId=%s&width=%d&dpi=%d&format=zpl", j->job, width, dpi);
-    uint8_t *bmp = heap_caps_malloc(ZB_MAX_BITMAP, MALLOC_CAP_SPIRAM);
-    size_t len = 0;
-    const char *why = NULL;
-    int st = bmp ? fiq_report_http_get(path, bmp, ZB_MAX_BITMAP, &len) : 0;
-    if (!bmp) why = "The panel is out of memory";
-    else if (st == 200 && len < ZB_MAX_BITMAP && zebra_is_zpl(bmp, len)) why = zb_send_zpl(&m, bmp, len);
-    else {
-        ESP_LOGI(TAG, "job %s: no ZPL (HTTP %d, %u bytes); sending the bitmap", j->job, st, (unsigned)len);
+    zb_stream_t z = { .m = &m, .s = -1, .width = width };
+    bool whole = false;
+    int st = fiq_report_http_stream(path, zb_zpl_piece, &z, &whole);
+    bool started = z.s >= 0 || z.why;
+    if (z.s >= 0) zb_finish(&z, whole && !z.why && !memcmp(z.tail, "^XZ", 3), NULL);
+    if (!started) {
+        ESP_LOGI(TAG, "job %s: no ZPL (HTTP %d); sending the bitmap", j->job, st);
         snprintf(path, sizeof(path), "/api/v1/label/render?jobId=%s&width=%d&dpi=%d&format=raw", j->job, width, dpi);
-        len = 0;
-        st = fiq_report_http_get(path, bmp, ZB_MAX_BITMAP, &len);
-        if (st != 200) why = st ? "The label could not be rendered" : "nuvoxel.com did not answer";
-        else if (len >= ZB_MAX_BITMAP) why = "The label is too large for the panel";
-        else why = zb_send_label(&m, bmp, len, width);
+        z = (zb_stream_t){ .m = &m, .s = -1, .width = width };
+        st = fiq_report_http_stream(path, zb_raw_piece, &z, &whole);
+        if (z.s >= 0) zb_finish(&z, whole && !z.why && z.sent == z.total, "^FS^XZ\r\n");
+        else if (!z.why) z.why = st == 200 ? "The label rendered empty" : st ? "The label could not be rendered" : "nuvoxel.com did not answer";
     }
-    free(bmp);
-    if (why) ESP_LOGW(TAG, "job %s failed: %s (HTTP %d, %u bytes)", j->job, why, st, (unsigned)len);
+    const char *why = z.why;
+    if (why) ESP_LOGW(TAG, "job %s failed: %s (HTTP %d)", j->job, why, st);
     print_status(j->job, why ? "failed" : "done", why);
     vTaskDelay(pdMS_TO_TICKS(ZB_SETTLE_MS));
     if ((mp = find(j->id))) mp->printing = false;
