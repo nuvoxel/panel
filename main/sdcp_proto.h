@@ -9,7 +9,7 @@
 //
 //   printer -> {"Status":{"CurrentStatus":[1],"PrintInfo":{"CurrentLayer":12,..},..},
 //               "MainboardID":"..","Topic":"sdcp/status/<MainboardID>"}       on change
-//   printer -> {"Attributes":{"Name":..,"FirmwareVersion":..},"Topic":"sdcp/attributes/.."}
+//   printer -> {"Attributes":{"Name":..,"FirmwareVersion":..,"ReleaseFilmMax":..},"Topic":"sdcp/attributes/.."}
 //   panel   -> {"Id":..,"Data":{"Cmd":0,"Data":{},"RequestID":..,"MainboardID":..,
 //               "TimeStamp":..,"From":0},"Topic":"sdcp/request/<MainboardID>"}
 //   panel   -> ping            printer -> pong      (text, to keep the socket open)

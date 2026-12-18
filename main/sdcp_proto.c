@@ -101,7 +101,7 @@ static char *status_json(const cJSON *st)
     return js;
 }
 
-// What says which printer it is; the rest of the attributes (stream counts, part
+// What says which printer it is, and the film's rated life; the rest of the attributes (stream counts, part
 // states, time-lapse positions) stays on the printer.
 static char *attrs_json(const cJSON *a)
 {
@@ -111,6 +111,13 @@ static char *attrs_json(const cJSON *a)
     for (size_t i = 0; i < sizeof(keep) / sizeof(keep[0]); i++) {
         const cJSON *v = cJSON_GetObjectItem(a, keep[i]);
         if (cJSON_IsString(v) && strlen(v->valuestring) <= 64) cJSON_AddStringToObject(r, keep[i], v->valuestring);
+    }
+    // And the release film's rated life in layers, a number: nuvoxel.com warns when
+    // the film is due against it (the owner's own limit wins).
+    static const char *const keep_num[] = { "ReleaseFilmMax" };
+    for (size_t i = 0; i < sizeof(keep_num) / sizeof(keep_num[0]); i++) {
+        const cJSON *v = cJSON_GetObjectItem(a, keep_num[i]);
+        if (cJSON_IsNumber(v)) cJSON_AddNumberToObject(r, keep_num[i], v->valuedouble);
     }
     char *js = r->child ? cJSON_PrintUnformatted(r) : NULL;
     cJSON_Delete(r);
