@@ -317,8 +317,10 @@ server's `handleMachineStatus()` stores it in `machines.liveStatus` after
   paired flag persist in NVS (`fp_fiq`); the Kconfig token and machine id remain overrides.
   But telemetry from a hardware id that is not a scan station is still ignored
   server-side (`resolveStation()`);
-- Firmware updates do **not** come from the platform any more (no `/firmware/check`, no
-  `fiq/s/<hw>/ota`): they come from GitHub Releases, §13.
+- Firmware does **not** come from the platform (no `/firmware/check`, no image URL to
+  download): it comes from GitHub Releases, §13. nuvoxel.com may only *ask* for an
+  official release to be installed (`fiq/s/<hw>/update/install`, §13 "Updates asked for
+  by nuvoxel.com").
 - Unlike FillaScan the panel burns **no** eFuse HMAC key: its identity is the eFuse MAC
   and the device token in NVS.
 
@@ -712,6 +714,35 @@ involved. The manifest format and release steps are in nv_update's `docs/`.
   `unofficial`), console `update install [unofficial]`. `GET /api/v1/update` shows the last
   check; `POST /api/v1/update/check` checks now. With `CONFIG_FILLA_PANEL_AUTO_UPDATE` (off
   by default) the panel installs newer **official** releases by itself, only when idle.
+
+**Updates asked for by nuvoxel.com** (the **Update now** button on /devices): the
+capabilities list `firmware_update` in `panel.commands`, and nuvoxel.com sends
+`fiq/s/<hw>/update/install`:
+
+```json
+{"requestId":"…","tag":"v2026.12.18.001","version":"2026.12.18.001",
+ "sha256":"…","size":1712345,"url":"https://github.com/…/nuvoxel-relay-s3.bin"}
+```
+
+Only `tag` and `sha256` are used. The panel reads that tag's manifest from GitHub
+itself and installs it exactly as **Install** on the screen does, but only when the
+manifest is signed with NuVoxel's key (never an unofficial release, whatever the
+request says) and its build for this image has the sha256 asked for. The idle gate
+applies as always. Progress goes out on `fiq/d/<hw>/update/status`:
+
+```json
+{"requestId":"…","version":"2026.12.18.001","state":"downloading","pct":45,"code":"","message":"…"}
+```
+
+`state` is `accepted`, `checking`, `downloading` (every 5 %), `installing` (verifying,
+switching the boot slot), `installed` (waiting for the gate before restarting),
+`restarting`, `rolling_back`, or `failed` with a stable `code` (`machine_running`,
+`update_in_progress`, `restart_pending`, `unofficial`, `sha256_mismatch`,
+`already_installed`, `no_memory`, nv_update's own codes…). Status messages are
+enqueued for the MQTT task to send, so the download task never makes a second TLS
+write on its own stack. An update started on the device reports the same, with an
+empty `requestId`. nuvoxel.com learns the result from the version in the next
+telemetry; a rolled-back image comes back on the old version.
 
 **Restart** (update, `POST /reboot`, console `reboot`): screen "Restarting…", the beacon
 stops, Filla IQ gets `online:false`, the bridge refuses new apps and **closes the app's
