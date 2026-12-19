@@ -1,6 +1,8 @@
 // NuVoxel Panel — nuvoxel.com pairing and status reporting. See fiq_report.h.
-// Firmware updates no longer come from here: they come from GitHub (update.c).
+// Firmware comes from GitHub (update.c). nuvoxel.com may ask for an install of an
+// official release (update/install below), never send an image or a URL to use.
 #include "fiq_report.h"
+#include "update.h"
 #include "memstat.h"
 #include "psram_task.h"
 #include "esp_attr.h"
@@ -238,6 +240,7 @@ static cJSON *capabilities(void)
     // Commands from nuvoxel.com this firmware carries out, beyond labels.
     cJSON *cmds = cJSON_AddArrayToObject(p, "commands");
     cJSON_AddItemToArray(cmds, cJSON_CreateString("slot_setting"));
+    cJSON_AddItemToArray(cmds, cJSON_CreateString("firmware_update"));   // update/install
     // What it can reach on this network for nuvoxel.com (spoolman.h).
     cJSON_AddItemToArray(cJSON_AddArrayToObject(caps, "relay"), cJSON_CreateString("spoolman"));
     bool own = s_protocol[0];         // a relay has no machine of its own
@@ -354,6 +357,102 @@ bool fiq_report_publish(const char *channel, const char *json, int qos, bool ret
     return true;
 }
 
+// ── firmware updates asked for by nuvoxel.com ────────────────────────────────
+static portMUX_TYPE s_upd_mux = portMUX_INITIALIZER_UNLOCKED;
+static char s_upd_req[40], s_upd_ver[32];
+static char s_upd_last_state[16];
+static int  s_upd_last_bucket = -1;
+
+void fiq_report_update_status(const char *state, int pct, const char *code, const char *msg)
+{
+    char req[40], ver[32];
+    bool downloading = !strcmp(state, "downloading");
+    taskENTER_CRITICAL(&s_upd_mux);
+    // Progress every 5 %, so a 1.5 MB image is ~20 messages, not hundreds.
+    bool skip = downloading && !strcmp(s_upd_last_state, state) && pct / 5 == s_upd_last_bucket;
+    if (!skip) {
+        strlcpy(s_upd_last_state, state, sizeof(s_upd_last_state));
+        s_upd_last_bucket = downloading ? pct / 5 : -1;
+    }
+    strlcpy(req, s_upd_req, sizeof(req));
+    strlcpy(ver, s_upd_ver, sizeof(ver));
+    bool terminal = !strcmp(state, "failed");
+    if (terminal) s_upd_req[0] = s_upd_ver[0] = 0;   // a later update on the device is its own
+    taskEXIT_CRITICAL(&s_upd_mux);
+    if (skip) return;
+
+    cJSON *j = cJSON_CreateObject();
+    if (!j) return;
+    cJSON_AddStringToObject(j, "requestId", req);
+    cJSON_AddStringToObject(j, "version", ver);
+    cJSON_AddStringToObject(j, "state", state);
+    cJSON_AddNumberToObject(j, "pct", pct);
+    cJSON_AddStringToObject(j, "code", code ? code : "");
+    cJSON_AddStringToObject(j, "message", msg ? msg : "");
+    char *js = cJSON_PrintUnformatted(j);
+    cJSON_Delete(j);
+    // Enqueued, not published: this runs on the update task in the middle of a
+    // TLS download, and the MQTT task's own stack should do the second TLS write.
+    if (js && s_client && s_connected) {
+        char topic[64];
+        snprintf(topic, sizeof(topic), "fiq/d/%s/update/status", s_hw);
+        esp_mqtt_client_enqueue(s_client, topic, js, 0, downloading ? 0 : 1, 0, true);
+    }
+    cJSON_free(js);
+}
+
+static bool tag_ok(const char *t)
+{
+    size_t n = strlen(t);
+    if (n == 0 || n >= 40) return false;
+    for (size_t i = 0; i < n; i++)
+        if (!((t[i] >= '0' && t[i] <= '9') || t[i] == '.' || (i == 0 && t[i] == 'v'))) return false;
+    return true;
+}
+
+static bool sha_ok(const char *h)
+{
+    if (strlen(h) != 64) return false;
+    for (int i = 0; i < 64; i++)
+        if (!((h[i] >= '0' && h[i] <= '9') || (h[i] >= 'a' && h[i] <= 'f') || (h[i] >= 'A' && h[i] <= 'F'))) return false;
+    return true;
+}
+
+// fiq/s/<hw>/update/install {requestId, tag, version, sha256, size, url}. Only tag
+// and sha256 are used: the panel reads that release's manifest from GitHub itself,
+// installs it only if it is signed with NuVoxel's key (release_key.h), and only if
+// its sha256 is the one asked for. The url and size are informational.
+static void on_update_install(const cJSON *o)
+{
+    const cJSON *req = cJSON_GetObjectItem(o, "requestId");
+    const cJSON *tag = cJSON_GetObjectItem(o, "tag");
+    const cJSON *ver = cJSON_GetObjectItem(o, "version");
+    const cJSON *sha = cJSON_GetObjectItem(o, "sha256");
+    taskENTER_CRITICAL(&s_upd_mux);
+    strlcpy(s_upd_req, cJSON_IsString(req) ? req->valuestring : "", sizeof(s_upd_req));
+    strlcpy(s_upd_ver, cJSON_IsString(ver) ? ver->valuestring : "", sizeof(s_upd_ver));
+    s_upd_last_state[0] = 0;
+    s_upd_last_bucket = -1;
+    taskEXIT_CRITICAL(&s_upd_mux);
+
+    if (!cJSON_IsString(tag) || !tag_ok(tag->valuestring)) {
+        fiq_report_update_status("failed", -1, "bad_request", "No release tag in the request");
+        return;
+    }
+    if (cJSON_IsString(sha) && !sha_ok(sha->valuestring)) {
+        fiq_report_update_status("failed", -1, "bad_request", "The sha256 in the request is not valid");
+        return;
+    }
+    nv_update_err_t err = {0};
+    if (!update_install_remote(tag->valuestring, cJSON_IsString(sha) ? sha->valuestring : NULL, &err)) {
+        ESP_LOGW(TAG, "update %s from nuvoxel.com refused: %s", tag->valuestring, err.msg);
+        fiq_report_update_status("failed", -1, err.code ? err.code : "refused", err.msg);
+        return;
+    }
+    ESP_LOGI(TAG, "update %s asked for by nuvoxel.com", tag->valuestring);
+    fiq_report_update_status("accepted", -1, NULL, "");
+}
+
 static void on_message(const char *channel, const char *data, int len)
 {
     cJSON *o = len > 0 ? cJSON_ParseWithLength(data, len) : NULL;
@@ -364,6 +463,11 @@ static void on_message(const char *channel, const char *data, int len)
         cJSON *o = cJSON_ParseWithLength(data, len);
         const cJSON *job = cJSON_GetObjectItem(o, "jobId");
         if (cJSON_IsString(job)) lp_print_job(job->valuestring);
+        cJSON_Delete(o);
+        return;
+    }
+    if (!strcmp(channel, "update/install")) {
+        on_update_install(o);
         cJSON_Delete(o);
         return;
     }
@@ -713,7 +817,7 @@ void fiq_report_stop(void)
 {
     if (!s_client) return;
     pub("status", "{\"online\":false}", 1, true);
-    vTaskDelay(pdMS_TO_TICKS(200));
+    vTaskDelay(pdMS_TO_TICKS(500));   // and anything enqueued, such as update/status "restarting"
     esp_mqtt_client_stop(s_client);
 }
 
@@ -726,6 +830,8 @@ bool fiq_report_connected(void) { return false; }
 bool fiq_report_refused(void) { return false; }
 const char *fiq_report_hardware_id(void) { return ""; }
 void fiq_report_caps_changed(void) {}
+void fiq_report_update_status(const char *state, int pct, const char *code, const char *msg)
+{ (void)state; (void)pct; (void)code; (void)msg; }
 bool fiq_report_publish(const char *channel, const char *json, int qos, bool retain)
 { (void)channel; (void)json; (void)qos; (void)retain; return false; }
 int fiq_report_http_get(const char *path, uint8_t *out, size_t max, size_t *len)

@@ -20,7 +20,9 @@
 // its secret from an eFuse HMAC key it burns; burning a key cannot be undone, so
 // the panel does not. The server binds the secret on first contact: if NVS is
 // erased and a new secret made, pairing is refused (403) until the station is
-// removed on nuvoxel.com. Firmware updates come from GitHub (update.c), not from here.
+// removed on nuvoxel.com. Firmware comes from GitHub (update.c), not from here: an
+// fiq/s/<hw>/update/install only names a release tag, which the panel reads and
+// verifies itself (official releases only), as if Install had been pressed.
 #pragma once
 #include <stdbool.h>
 
@@ -30,6 +32,16 @@ bool fiq_report_enabled(void);
 bool fiq_report_registered(void);
 bool fiq_report_connected(void);     // talking to nuvoxel.com now
 bool fiq_report_refused(void);       // registration refused (403): its secret no longer matches
+
+// Firmware update progress for nuvoxel.com, on fiq/d/<hw>/update/status (see
+// docs/FILLA-PANEL.md "Updates from nuvoxel.com"):
+//   {"requestId", "version", "state", "pct", "code", "message"}
+// state: accepted, checking, downloading, installing, installed, restarting,
+// rolling_back, failed. requestId and version are those of the last
+// fiq/s/<hw>/update/install, or "" for an update started on the device itself.
+// pct is 0..100 or -1; code is a stable reason on failed, else "". Downloading
+// is sent each 5 %; everything else every time. Safe from any task.
+void fiq_report_update_status(const char *state, int pct, const char *code, const char *msg);
 const char *fiq_report_hardware_id(void);
 #include <stddef.h>
 #include <stdint.h>
