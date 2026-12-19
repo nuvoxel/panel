@@ -27,6 +27,13 @@ void update_info(update_info_t *out);
 // update task; returns false at once with *err set when it cannot start.
 bool update_install(bool allow_unofficial, nv_update_err_t *err);
 
+// nuvoxel.com asked for this release (fiq/s/<hw>/update/install, fiq_report.c).
+// Reads that tag's manifest from GitHub and installs it only when it is signed
+// with NuVoxel's key and, if sha256 is given, its build has that sha256. Never
+// installs an unofficial release. Returns false at once with *err set when it
+// cannot start; afterwards progress and failures go out on update/status.
+bool update_install_remote(const char *tag, const char *sha256, nv_update_err_t *err);
+
 // Settings > Firmware: the newest releases, and installing any one of them (an
 // older one too: going back is allowed, and labelled like any other release).
 typedef enum { UPDATE_JOB_IDLE = 0, UPDATE_JOB_BUSY, UPDATE_JOB_DONE, UPDATE_JOB_FAILED } update_job_t;

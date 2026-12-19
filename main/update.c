@@ -2,6 +2,8 @@
 #include "update.h"
 #include "esp_attr.h"
 #include "ota.h"
+#include "fiq_report.h"
+#include <strings.h>
 #if CONFIG_FILLA_PANEL_SCREEN_320
 #include "machine_choice.h"
 #endif
@@ -33,6 +35,11 @@ static char          s_list_err[112];
 static char          s_pick_tag[40];
 static EXT_RAM_BSS_ATTR nv_release_t s_pick;
 static char          s_pick_err[112];
+
+// An install nuvoxel.com asked for (update_install_remote).
+static volatile bool s_remote_req;
+static char          s_remote_tag[40];
+static char          s_remote_sha[65];
 
 static void lock(void)   { xSemaphoreTake(s_mx, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_mx); }
@@ -92,7 +99,7 @@ static void do_pick(void)
     unlock();
 }
 
-static void do_install(bool allow_unofficial)
+static bool do_install(bool allow_unofficial, nv_update_err_t *out)
 {
     lock();
     bool have = s_install_pick ? s_pick_state == UPDATE_JOB_DONE : s_info.ok;
@@ -101,9 +108,15 @@ static void do_install(bool allow_unofficial)
     s_install_pick = false;
     unlock();
     if (!have && !picked) { do_check(); lock(); have = s_info.ok; rel = s_info.rel; unlock(); }
-    if (!have) return;
+    if (!have) {
+        out->code = "no_release";
+        lock(); strlcpy(out->msg, s_info.error[0] ? s_info.error : "no release to install", sizeof(out->msg)); unlock();
+        return false;
+    }
     nv_update_err_t err = {0};
-    if (!nv_update_install(&rel, allow_unofficial, &err)) {
+    bool ok = nv_update_install(&rel, allow_unofficial, &err);
+    if (!ok) {
+        *out = err;
         ESP_LOGW(TAG, "install %s refused: %s", rel.version, err.msg);
         lock();
         strlcpy(s_info.error, err.msg, sizeof(s_info.error));
@@ -111,23 +124,24 @@ static void do_install(bool allow_unofficial)
         unlock();
     }
     ESP_LOGI(TAG, "stack left after install: %u bytes", (unsigned)uxTaskGetStackHighWaterMark(NULL));
+    return ok;
 }
 
 // An install ends in esp_ota_end / esp_ota_set_boot_partition, which remap flash
 // with the cache off: that must run on an internal-RAM stack. The checking task
 // below lives in PSRAM, so each install gets its own internal task for as long as
 // it runs (TLS download, the writer, the status callbacks), then hands it back.
-typedef struct { bool allow_unofficial; SemaphoreHandle_t done; } install_job_t;
+typedef struct { bool allow_unofficial; SemaphoreHandle_t done; bool ok; nv_update_err_t err; } install_job_t;
 
 static void install_task(void *arg)
 {
     install_job_t *j = arg;
-    do_install(j->allow_unofficial);
+    j->ok = do_install(j->allow_unofficial, &j->err);
     xSemaphoreGive(j->done);
     vTaskDelete(NULL);
 }
 
-static void run_install(bool allow_unofficial)
+static bool run_install(bool allow_unofficial, nv_update_err_t *err)
 {
     install_job_t j = { .allow_unofficial = allow_unofficial, .done = xSemaphoreCreateBinary() };
     if (!j.done || xTaskCreate(install_task, "update_inst", CONFIG_FILLA_PANEL_UPDATE_STACK, &j, 4, NULL) != pdPASS) {
@@ -137,10 +151,55 @@ static void run_install(bool allow_unofficial)
         strlcpy(s_info.error, "not enough memory to install", sizeof(s_info.error));
         strlcpy(s_info.error_code, "no_memory", sizeof(s_info.error_code));
         unlock();
-        return;
+        err->code = "no_memory";
+        snprintf(err->msg, sizeof(err->msg), "not enough memory to install");
+        return false;
     }
     xSemaphoreTake(j.done, portMAX_DELAY);
     vSemaphoreDelete(j.done);
+    if (!j.ok) *err = j.err;
+    return j.ok;
+}
+
+static void remote_fail(const char *code, const char *msg)
+{
+    ESP_LOGW(TAG, "update from nuvoxel.com failed: %s", msg);
+    fiq_report_update_status("failed", -1, code, msg);
+}
+
+// Read the asked-for release ourselves, check who signed it and that it is the
+// build nuvoxel.com named, then install it like Install on the screen does.
+static void do_remote(void)
+{
+    char tag[40], sha[65];
+    lock();
+    strlcpy(tag, s_remote_tag, sizeof(tag));
+    strlcpy(sha, s_remote_sha, sizeof(sha));
+    unlock();
+    fiq_report_update_status("checking", -1, NULL, "Reading the release");
+    nv_release_t rel;
+    nv_update_err_t err = {0};
+    if (!nv_update_check(tag, &rel, &err)) { remote_fail(err.code ? err.code : "check_failed", err.msg); return; }
+    if (rel.signer != NV_SIGNER_NUVOXEL) {
+        remote_fail("unofficial", "Not signed by NuVoxel: install it from the device");
+        return;
+    }
+    if (sha[0] && strcasecmp(sha, rel.sha256)) {
+        remote_fail("sha256_mismatch", "The release is not the build nuvoxel.com asked for");
+        return;
+    }
+    if (!nv_update_version_cmp(rel.version, nv_update_running_version())) {
+        remote_fail("already_installed", "This version is already installed");
+        return;
+    }
+    lock();
+    s_pick = rel;
+    strlcpy(s_pick_tag, tag, sizeof(s_pick_tag));
+    s_pick_state = UPDATE_JOB_DONE;
+    s_install_pick = true;
+    unlock();
+    // nv_update reports downloading, installed and restarting through ota.c.
+    if (!run_install(false, &err)) remote_fail(err.code ? err.code : "failed", err.msg);
 }
 
 static void task(void *arg)
@@ -157,9 +216,16 @@ static void task(void *arg)
 
         if (s_list_req) { s_list_req = false; do_list(); continue; }
         if (s_pick_req) { s_pick_req = false; do_pick(); continue; }
+        if (s_remote_req) {
+            s_remote_req = false;
+            do_remote();
+            last = esp_timer_get_time();
+            continue;
+        }
         if (s_install_req) {
             s_install_req = false;
-            run_install(s_allow_unofficial);
+            nv_update_err_t ierr = {0};
+            run_install(s_allow_unofficial, &ierr);
             last = esp_timer_get_time();
             continue;
         }
@@ -179,7 +245,8 @@ static void task(void *arg)
         // It drives a machine: then an update is installed when asked, as on the larger Panel.
         if (mc_is(MC_USB) || mc_is(MC_NET)) go = false;
 #endif
-        if (go && !ota_gate(why, sizeof(why))) run_install(false);
+        nv_update_err_t aerr = {0};
+        if (go && !ota_gate(why, sizeof(why))) run_install(false, &aerr);
 #endif
     }
 }
@@ -276,5 +343,21 @@ bool update_install_picked(bool allow_unofficial, nv_update_err_t *err)
     lock(); s_install_pick = true; unlock();
     s_allow_unofficial = allow_unofficial;
     s_install_req = true;
+    return true;
+}
+
+bool update_install_remote(const char *tag, const char *sha256, nv_update_err_t *err)
+{
+    if (ota_in_progress()) { err->code = "update_in_progress"; snprintf(err->msg, sizeof(err->msg), "an update is in progress"); return false; }
+    if (nv_update_restart_pending()) { err->code = "restart_pending"; snprintf(err->msg, sizeof(err->msg), "an update is installed and waiting to restart"); return false; }
+    if (s_remote_req || s_install_req) { err->code = "update_in_progress"; snprintf(err->msg, sizeof(err->msg), "an update is about to start"); return false; }
+    char why[96];
+    const char *g = ota_gate(why, sizeof(why));
+    if (g) { err->code = g; snprintf(err->msg, sizeof(err->msg), "%s", why); return false; }
+    lock();
+    strlcpy(s_remote_tag, tag, sizeof(s_remote_tag));
+    strlcpy(s_remote_sha, sha256 ? sha256 : "", sizeof(s_remote_sha));
+    unlock();
+    s_remote_req = true;
     return true;
 }

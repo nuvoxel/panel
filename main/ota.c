@@ -54,9 +54,29 @@ const char *ota_gate(char *msg, size_t n)
 // ── nv_update hooks ──────────────────────────────────────────────────────────
 static const char *gate_cb(char *msg, size_t n, void *ctx) { (void)ctx; return ota_gate(msg, n); }
 
+// The same progress for nuvoxel.com (fiq_report.h, update/status). A pull's bytes
+// are written as they arrive, so 100 % received is the verify-and-switch step.
+static void report_cb(nv_update_state_t st, int pct, const char *msg)
+{
+    switch (st) {
+    case NV_UPDATE_CHECKING:        fiq_report_update_status("checking", -1, NULL, msg); break;
+    case NV_UPDATE_DOWNLOADING:
+    case NV_UPDATE_RECEIVING:
+        if (pct >= 100) fiq_report_update_status("installing", 100, NULL, msg);
+        else fiq_report_update_status("downloading", pct < 0 ? 0 : pct, NULL, msg);
+        break;
+    case NV_UPDATE_PENDING_RESTART: fiq_report_update_status("installed", 100, NULL, msg); break;
+    case NV_UPDATE_RESTARTING:      fiq_report_update_status("restarting", -1, NULL, msg); break;
+    case NV_UPDATE_ROLLING_BACK:    fiq_report_update_status("rolling_back", -1, "rolled_back", msg); break;
+    case NV_UPDATE_FAILED:          fiq_report_update_status("failed", -1, "failed", msg); break;
+    default: break;
+    }
+}
+
 static void status_cb(nv_update_state_t st, int pct, const char *msg, void *ctx)
 {
     (void)ctx;
+    report_cb(st, pct, msg);
     switch (st) {
     case NV_UPDATE_DOWNLOADING:
     case NV_UPDATE_RECEIVING:       set_sys(PM_SYS_UPDATING, pct < 0 ? 0 : pct, msg); break;
@@ -90,7 +110,8 @@ static void prepare_restart_cb(void *ctx)
     static esp_timer_handle_t t;
     const esp_timer_create_args_t a = { .callback = force_restart, .name = "force_restart" };
     if (!t && esp_timer_create(&a, &t) == ESP_OK) esp_timer_start_once(t, 4000000);
-    fiq_report_stop();                          // retained offline, clean MQTT close
+    fiq_report_stop();                          // retained offline, clean MQTT close (after
+                                                // 200 ms, so "restarting" has gone out too)
     if (s_adapter && s_adapter->prepare_restart) s_adapter->prepare_restart();
 }
 
