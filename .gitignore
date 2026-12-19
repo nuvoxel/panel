@@ -8,3 +8,4 @@ dist/
 *.pem
 # Public CA certificates the build embeds.
 !main/certs/bambu_ca.pem
+!keys/official.pem
