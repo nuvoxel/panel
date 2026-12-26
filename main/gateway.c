@@ -10,6 +10,8 @@
 #include "bambu_slot.h"
 #include "ruida_proto.h"
 #include "prusa_status.h"
+#include "flashforge_status.h"
+#include "http_once.h"
 #include "spoolman_rules.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,6 +53,10 @@ static const char *TAG = "gateway";
 #define ZB_MAX_LABEL   (1024 * 1024) // a 4 x 8 in label at 300 dpi is ~360 KB; streamed, not held
 #define PL_BODY_MAX    4096          // a PrusaLink answer; a status is under 1 KB
 #define PL_REFUSED_US  30000000LL    // after a refused password, before the next try
+#define FF_PORT        8898          // a FlashForge's; nothing else is asked for
+#define FF_ANSWER_MAX  6144          // its answer with the headers; one is about 2 KB
+#define FF_TIMEOUT_MS  3000          // the whole exchange, connecting included
+#define FF_AWAY_US     30000000LL    // after a refusal or no answer, before the next try
 
 #define RD_SETTINGS 91
 
@@ -61,8 +67,8 @@ typedef struct {
     gw_proto_t kind;               // which poller: from proto alone (gw_proto.h)
     char    ip[16];
     int     port;
-    char    serial[32];            // bambu
-    char    access[40];            // bambu: the access code; prusalink: the password
+    char    serial[32];            // bambu, flashforge
+    char    access[40];            // bambu: the access code; prusalink: the password; flashforge: the check code
     char    user[24];              // prusalink
     gw_bambu_t *bambu;
     gw_sdcp_t  *sdcp;
@@ -89,6 +95,7 @@ typedef struct {
     char    pl_job_name[64];
     char    pl_serial[32];
     int     pl_http;               // the last HTTP status, 0 no answer
+    bool    ff_away;               // flashforge: refused or not answering, and logged
 } gw_machine_t;
 
 typedef struct { char id[40]; char job[40]; } gw_job_t;
@@ -135,7 +142,7 @@ static void forget(gw_machine_t *m)
     memset(m, 0, sizeof(*m));
 }
 
-// 10/8, 172.16/12 or 192.168/16. The two protocols the panel speaks HTTP and
+// 10/8, 172.16/12 or 192.168/16. The protocols the panel speaks HTTP and
 // WebSocket to are held to the owner's own network, as Spoolman is.
 static bool private_addr(const char *ip)
 {
@@ -175,11 +182,12 @@ static void apply_config(const char *id, const cJSON *cfg)
     bool ruida = kind == GW_PROTO_RUIDA;
     bool prusa = kind == GW_PROTO_PRUSALINK;
     bool sdcp = kind == GW_PROTO_SDCP;
+    bool flash = kind == GW_PROTO_FLASHFORGE;
     if (kind == GW_PROTO_NONE) {
         ESP_LOGW(TAG, "%s: protocol %s is not supported yet", id, proto->valuestring);
         return;
     }
-    if ((prusa || sdcp) && !private_addr(ip->valuestring)) {
+    if ((prusa || sdcp || flash) && !private_addr(ip->valuestring)) {
         ESP_LOGW(TAG, "%s: %s is not an address on a private network", id, ip->valuestring);
         return;
     }
@@ -195,13 +203,20 @@ static void apply_config(const char *id, const cJSON *cfg)
         ESP_LOGW(TAG, "%s: a Bambu printer needs its serial number and access code", id);
         return;
     }
+    // A FlashForge's check code, from the printer's screen. Never logged.
+    const char *ff_sn = flash ? str_or(serial, "") : "", *ff_code = flash ? str_or(cJSON_GetObjectItem(cfg, "checkCode"), "") : "";
+    if (flash && (!ff_sn[0] || !ff_code[0] || strlen(ff_sn) >= sizeof(s_m[0].serial) || strlen(ff_code) >= sizeof(s_m[0].access))) {
+        ESP_LOGW(TAG, "%s: a FlashForge printer needs its serial number and check code", id);
+        return;
+    }
     if (!m) for (int i = 0; i < GW_MAX && !m; i++) if (!s_m[i].used) m = &s_m[i];
     if (!m) { ESP_LOGW(TAG, "%s: already reporting for %d machines", id, GW_MAX); return; }
-    int want_port = cJSON_IsNumber(port) && port->valueint > 0 && port->valueint < 65536 && !ruida ? port->valueint
+    int want_port = flash ? FF_PORT : cJSON_IsNumber(port) && port->valueint > 0 && port->valueint < 65536 && !ruida ? port->valueint
                   : ruida ? 50200 : prusa ? 80 : sdcp ? 3030 : 9100;
     bool same = m->used && !strcmp(m->ip, ip->valuestring) && !strcmp(m->proto, proto->valuestring) &&
                 (!bambu || (!strcmp(m->serial, serial->valuestring) && !strcmp(m->access, access->valuestring))) &&
                 (!prusa || (!strcmp(m->user, user) && !strcmp(m->access, key))) &&
+                (!flash || (!strcmp(m->serial, ff_sn) && !strcmp(m->access, ff_code))) &&
                 (!sdcp || m->port == want_port);
     if (!same) {
         forget(m);
@@ -223,6 +238,10 @@ static void apply_config(const char *id, const cJSON *cfg)
         if (prusa) {
             strlcpy(m->user, user, sizeof(m->user));
             strlcpy(m->access, key, sizeof(m->access));
+        }
+        if (flash) {
+            strlcpy(m->serial, ff_sn, sizeof(m->serial));
+            strlcpy(m->access, ff_code, sizeof(m->access));
         }
         if (sdcp) m->sdcp = gw_sdcp_start(m->id, m->ip, want_port);
     }
@@ -661,6 +680,39 @@ static void pl_poll(gw_machine_t *m)
     free(body);
 }
 
+// ── FlashForge: POST /detail over HTTP ──────────────────────────────────────
+// One request, and the only one made: /detail, which reads (flashforge_status.h).
+// Not run against a real printer yet.
+static void ff_poll(gw_machine_t *m)
+{
+    int64_t now = esp_timer_get_time();
+    m->poll_us = now;
+    char *buf = malloc(FF_ANSWER_MAX);     // the answer, and then in its place what goes up
+    if (!buf) return;
+    char req[512], *body = NULL;           // both strings, every character escaped
+    size_t len = 0;
+    int st = ff_request(m->serial, m->access, req, sizeof(req))
+           ? http_once_post(m->ip, m->port, "/detail", req, FF_TIMEOUT_MS, buf, FF_ANSWER_MAX, &body, &len) : HTTP_ONCE_BAD;
+    // One missed answer may be a printer that is busy: say offline after two.
+    if (st == HTTP_ONCE_NO_ANSWER && ++m->fails < 2) { free(buf); return; }
+    if (st != HTTP_ONCE_NO_ANSWER) m->fails = 0;
+    ff_answer_t a = st == 200 ? ff_status_json(body, len, m->access, buf, FF_ANSWER_MAX) : FF_UNREADABLE;
+    if (a == FF_STATUS) {
+        m->ff_away = false;
+        report(m, buf);
+    } else {
+        if (!m->ff_away) ESP_LOGW(TAG, "%s: FlashForge at %s: %s (%d)", m->id, m->ip,
+                                  a == FF_REFUSED ? "refused" : st == HTTP_ONCE_NO_ANSWER ? "no answer" : "not a status", st);
+        m->ff_away = true;
+        m->poll_us = now + FF_AWAY_US - ZB_POLL_US;
+        m->sent_us = 0;                    // polled as seldom as it is re-sent: send each
+        report(m, a == FF_REFUSED ? buf
+                : st == HTTP_ONCE_NO_ANSWER ? "{\"state\":\"offline\",\"message\":\"The panel cannot reach the printer\"}"
+                : "{\"state\":\"offline\",\"message\":\"The printer sent a status the panel cannot read\"}");
+    }
+    free(buf);
+}
+
 static void zb_poll(gw_machine_t *m)
 {
     int64_t now = esp_timer_get_time();
@@ -868,13 +920,15 @@ static void task(void *arg)
                 continue;
             }
             if (mi->kind == GW_PROTO_SDCP) { gw_sdcp_tick(mi->sdcp); continue; }
-            if (mi->kind != GW_PROTO_RUIDA && mi->kind != GW_PROTO_PRUSALINK && mi->kind != GW_PROTO_ZEBRA) continue;
+            if (mi->kind != GW_PROTO_RUIDA && mi->kind != GW_PROTO_PRUSALINK &&
+                mi->kind != GW_PROTO_FLASHFORGE && mi->kind != GW_PROTO_ZEBRA) continue;
             bool quiet = mi->kind == GW_PROTO_RUIDA && mi->have && !mi->rd_busy;
             bool due = now - mi->poll_us >= (quiet ? RD_IDLE_US : ZB_POLL_US);
             gw_machine_t m = *mi;
             if (!due) continue;
             if (m.kind == GW_PROTO_RUIDA) rd_poll(&m);
             else if (m.kind == GW_PROTO_PRUSALINK) pl_poll(&m);
+            else if (m.kind == GW_PROTO_FLASHFORGE) ff_poll(&m);
             else zb_poll(&m);
             // Keep what the poll learned unless the config changed meanwhile.
             if (s_m[i].used && !strcmp(s_m[i].id, m.id) && !strcmp(s_m[i].ip, m.ip)) {

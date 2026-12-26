@@ -304,6 +304,31 @@ the eFuse MAC in lowercase hex.
 server's `handleMachineStatus()` stores it in `machines.liveStatus` after
 `normalizeStatus(machines.protocol, payload)`.
 
+The retained `fiq/d/<hw>/capabilities` lists, as `reads`, the protocols of the other
+machines this firmware's gateway can read, from the one table in `main/gw_proto.h`:
+
+```json
+{"reads": ["zebra", "bambu", "ruida", "prusalink", "sdcp", "flashforge"]}
+```
+
+Firmware older than the list has no `reads`.
+
+**FlashForge** (`flashforge`): not tried on a real printer.
+
+It is written from the community's documentation of the
+printers' local API and checked only against published example answers (`test/host`).
+
+- Config: `{"protocol":"flashforge","ip":"…","serialNumber":"…","checkCode":"…"}`. The
+  address must be a private one. The check code is never logged or sent on.
+- The panel sends one request, `POST /detail` on port 8898, and no commands: every 5 s, or
+  every 30 s while the printer refuses or does not answer. The whole exchange has 3 s and
+  6 KB; a longer, deeper or cut-off answer is not read.
+- What goes up is `{"flashforge":{"code":0,"message":"…","detail":{…}}}`, where `detail`
+  holds only the fields in `main/flashforge_status.c`. The cloud registration codes, the
+  addresses, the camera's URL and the printer's name and location stay on the panel. A
+  refusal goes up as its `code` and `message`; no answer, or one that cannot be read, as
+  `{"state":"offline","message":"…"}`.
+
 **Server side — TODO, not built:**
 
 - a `makera` value in `machine_protocol` and a plugin in `web/src/lib/machines/plugins/`
