@@ -20,6 +20,10 @@
 //   sdcp    an Elegoo Saturn 4 / Mars 5 resin printer or first Centauri Carbon: one
 //           WebSocket on port 3030 the printer pushes its status down (gw_sdcp.h).
 //           Private addresses only.
+//   flashforge  an Adventurer 5M / 5M Pro, AD5X or Creator 5 / 5 Pro: POST /detail on
+//           port 8898 every 5 s, every 30 s while it refuses or does not answer, with the
+//           serial number and check code from its screen (flashforge_status.h). Private
+//           addresses only. NOT tried on a real printer yet.
 //
 // Each machine's status goes up on fiq/d/<hw>/machine/<id>; print jobs report on
 // print/status.

@@ -1,6 +1,7 @@
 // NuVoxel Panel — the machines this device reports for. See machine_view.h.
 #include "machine_view.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include "cJSON.h"
@@ -115,6 +116,80 @@ static void sdcp(const cJSON *o, mv_status_t *s)
     if (s->state != MV_DONE && all > 0 && t >= 0 && t <= all) s->left_min = (int)((all - t) / (fdm ? 60 : 60000) + 0.5);
 }
 
+// A number, or one written as a string, as some FlashForge firmware sends them.
+static double ff_num(const cJSON *v, double def)
+{
+    if (cJSON_IsNumber(v)) return v->valuedouble;
+    if (!cJSON_IsString(v)) return def;
+    char *end;
+    double n = strtod(v->valuestring, &end);
+    while (*end == ' ') end++;
+    return end == v->valuestring || *end || !(n > -1e9 && n < 1e9) ? def : n;
+}
+static float ff_temp(const cJSON *v)
+{
+    double n = ff_num(v, MV_NO_TEMP);
+    return n > -50 && n < 600 ? (float)n : MV_NO_TEMP;   // -108: no sensor
+}
+
+// FlashForge's words and numbers, as nuvoxel.com's flashforge plugin reads them.
+static void flashforge(const cJSON *o, mv_status_t *s)
+{
+    static const word_t w[] = {
+        {"ready", MV_IDLE}, {"cancel", MV_IDLE}, {"printing", MV_RUNNING}, {"pause", MV_PAUSED}, {"paused", MV_PAUSED},
+        {"pausing", MV_PAUSED}, {"completed", MV_DONE}, {"error", MV_ERROR}, {0},
+    };
+    const cJSON *f = at(o, "flashforge"), *d = at(f, "detail");
+    s->state = MV_OFFLINE;
+    int code = (int)num(f, "code", 0);
+    if (code) {
+        const cJSON *m = at(f, "message");
+        const char *said = cJSON_IsString(m) ? m->valuestring : "";
+        snprintf(s->message, sizeof(s->message), "%s",
+                 code == -2 ? "LAN-only mode is off on the printer"
+                 : code != 1 ? "The printer answered with an error"
+                 : strstr(said, "ccess code") ? "The printer refused the check code"
+                 : strstr(said, "SN") ? "The printer refused the serial number"
+                 : "The printer refused the serial number or check code");
+        return;
+    }
+    s->state = word(at(d, "status"), w, MV_BUSY);
+    if (s->state == MV_OFFLINE) return;
+    const cJSON *t = at(d, "nozzleTemps"), *g = at(d, "nozzleTargetTemps");
+    if (cJSON_GetArraySize(t) > 0) {
+        // A tool changer: the nozzle that is being heated the most.
+        int hot = 0;
+        for (int i = 1; i < cJSON_GetArraySize(t); i++)
+            if (ff_num(cJSON_GetArrayItem(g, i), 0) > ff_num(cJSON_GetArrayItem(g, hot), 0)) hot = i;
+        s->nozzle = ff_temp(cJSON_GetArrayItem(t, hot)); s->nozzle_target = ff_temp(cJSON_GetArrayItem(g, hot));
+    } else {
+        s->nozzle = ff_temp(at(d, "rightTemp"));   s->nozzle_target = ff_temp(at(d, "rightTargetTemp"));
+    }
+    s->bed = ff_temp(at(d, "platTemp"));           s->bed_target = ff_temp(at(d, "platTargetTemp"));
+    // A clog or a runout pauses the job, with only the code to say why.
+    const cJSON *err = at(d, "errorCode");
+    const char *e = cJSON_IsString(err) ? err->valuestring : "";
+    if (e[strspn(e, "E0 ")] && (s->state == MV_IDLE || s->state == MV_PAUSED || s->state == MV_ERROR)) {
+        s->state = MV_ERROR;
+        snprintf(s->message, sizeof(s->message), "Error %.20s", e);
+    }
+    if (s->state == MV_IDLE) return;
+    put(s->job, sizeof(s->job), at(d, "printFileName"));
+    if (s->state == MV_BUSY) return;
+    double done = ff_num(at(d, "printProgress"), -1), layer = ff_num(at(d, "printLayer"), 0);
+    double layers = ff_num(at(d, "targetPrintLayer"), 0), left = ff_num(at(d, "estimatedTime"), 0);
+    // "printing" with nothing done yet is the warm-up.
+    if (s->state == MV_RUNNING && ff_num(at(d, "printDuration"), -1) == 0 && layer == 0) { s->state = MV_BUSY; return; }
+    // As a job starts a Creator 5 Pro sends rubbish for these: one that is impossible
+    // discredits the rest.
+    if (done > 1 || layer < 0 || layer > 100000 || layers < 0 || layers > 100000 || left < 0 || left > 30 * 86400.0) return;
+    if (done >= 0) s->percent = pct(done * 100);
+    // For its first seconds a job says it is on its last layer.
+    if (layers >= 1 && !(layer >= layers && done < 0.5)) { s->layers = (int)layers; s->layer = (int)(layer < layers ? layer : layers); }
+    // Not the time left on a tool changer.
+    if (s->state == MV_RUNNING && !t && left > 0) s->left_min = (int)((left + 59) / 60);
+}
+
 bool mv_parse(const char *proto, const char *json, mv_status_t *s)
 {
     memset(s, 0, sizeof(*s));
@@ -125,6 +200,7 @@ bool mv_parse(const char *proto, const char *json, mv_status_t *s)
     if (!strcmp(proto, "bambu")) bambu(o, s);
     else if (!strcmp(proto, "prusalink")) prusa(o, s);
     else if (!strcmp(proto, "sdcp")) sdcp(o, s);
+    else if (!strcmp(proto, "flashforge")) flashforge(o, s);
     else ours(o, s);
     put(s->message, sizeof(s->message), at(o, "message"));
     cJSON_Delete(o);
@@ -170,7 +246,7 @@ static int find(const char *id)
 static const char *kind(const char *p)
 {
     return !strcmp(p, "bambu") ? "Bambu Lab printer" : !strcmp(p, "prusalink") ? "Prusa printer"
-         : !strcmp(p, "sdcp") ? "Elegoo printer" : !strcmp(p, "ruida") ? "Laser"
+         : !strcmp(p, "sdcp") ? "Elegoo printer" : !strcmp(p, "flashforge") ? "FlashForge printer" : !strcmp(p, "ruida") ? "Laser"
          : !strcmp(p, "zebra") ? "Label printer" : "Machine";
 }
 

@@ -1,0 +1,21 @@
+{
+  "description": "An Adventurer 5M's answer to POST /detail while it prints: the field names, types and values of the example in the flashforge-api-docs wiki (HTTP-REST-API), with the base 5M's pid. Not captured from a printer here; names, addresses and codes are made up.",
+  "answer": {
+    "code": 0,
+    "message": "Success",
+    "detail": {
+      "autoShutdown": "open", "autoShutdownTime": 30, "cameraStreamUrl": "http://192.0.2.43:8080/?action=stream",
+      "chamberFanSpeed": 100, "chamberTargetTemp": 0, "chamberTemp": 0, "coolingFanSpeed": 100,
+      "cumulativeFilament": 120.5, "cumulativePrintTime": 1234, "currentPrintSpeed": 100, "doorStatus": "close",
+      "errorCode": "", "estimatedLeftLen": 0, "estimatedLeftWeight": 0, "estimatedRightLen": 12500, "estimatedRightWeight": 35.5,
+      "estimatedTime": 3600, "externalFanStatus": "open", "fillAmount": 20, "firmwareVersion": "v3.1.3",
+      "flashRegisterCode": "FAKE-FLASH-REG", "internalFanStatus": "open", "ipAddr": "192.0.2.43",
+      "leftFilamentType": "", "leftTargetTemp": 0, "leftTemp": 0, "lightStatus": "open", "location": "Office",
+      "macAddr": "00:00:5E:00:53:01", "name": "CustomPrinterName", "nozzleCnt": 1, "nozzleModel": "0.4mm", "nozzleStyle": 1,
+      "pid": 35, "platTargetTemp": 60, "platTemp": 58, "polarRegisterCode": "FAKE-POLAR-REG", "printDuration": 1800,
+      "printFileName": "Benchy.gcode", "printFileThumbUrl": "http://192.0.2.43:8898/getThum", "printLayer": 50,
+      "printProgress": 0.45, "printSpeedAdjust": 100, "remainingDiskSpace": 1024, "rightFilamentType": "PLA",
+      "rightTargetTemp": 210, "rightTemp": 209, "status": "printing", "targetPrintLayer": 100, "tvoc": 0, "zAxisCompensation": 0
+    }
+  }
+}
