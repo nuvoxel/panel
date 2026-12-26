@@ -5,8 +5,12 @@ screen and no machine wired to it. It connects nuvoxel.com to things on your own
 network:
 
 - **Spoolman**: keeps your spools there and on nuvoxel.com in step.
-- **Printers and machines**: Bambu Lab, Prusa, Elegoo resin printers, Ruida and Zebra.
+- **Printers and machines**: Bambu Lab, Prusa, Elegoo resin printers, FlashForge, Ruida and Zebra.
   Choose the relay under "Connected through" on the machine.
+- **FlashForge printers**: Adventurer 5M, 5M Pro, AD5X, Creator 5 and Creator 5 Pro, status
+  only. They need the serial number and check code from the printer's screen, and most
+  firmware answers only with LAN-only mode on, which turns off FlashForge's cloud.
+  **This has not been tried on a real printer yet.**
 - **Bambu Lab printers**, one per relay. The relay holds a second TLS connection, to
   the printer, next to the one to nuvoxel.com, so it needs more memory than anything
   else here. Expected to fit: ESP32-C6, ESP32 (with or without PSRAM), and the CrowPanel

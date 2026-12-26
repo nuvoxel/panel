@@ -6,7 +6,8 @@
 # parse costs in memory, and how a report in pieces is put together), the gateway's
 # choice of poller by protocol, and the
 # Bambu slot setting (nuvoxel.com's command to the printer's, and its answers), a Prusa's
-# PrusaLink answers, and Elegoo's SDCP messages with the WebSocket framing under them, and
+# PrusaLink answers, Elegoo's SDCP messages with the WebSocket framing under them,
+# a FlashForge's answers with the bounded HTTP exchange that fetches them, and
 # the Relay's e-ink pages (relay/main/eink_ui.c): which shows when, its controls, text and edges.
 #   ./test/host/run.sh
 # The protocol check uses cJSON's source from ESP-IDF (IDF_PATH, else ~/esp/esp-idf).
@@ -42,6 +43,10 @@ cc -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE -I"$main" -I"$cjson" "$here/test_sdc
 "$out/sd"
 cc -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE -I"$main" -I"$cjson" "$here/test_machine_view.c" "$main/machine_view.c" "$cjson/cJSON.c" -lm -o "$out/mv"
 "$out/mv"
+cc -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE -I"$main" -I"$cjson" "$here/test_flashforge.c" "$main/flashforge_status.c" "$main/machine_view.c" "$cjson/cJSON.c" -lm -o "$out/ff"
+"$out/ff" "$here/data/flashforge"
+cc -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE -D_DARWIN_C_SOURCE -I"$here/stub" -I"$main" "$here/test_http_once.c" "$main/http_once.c" -lpthread -o "$out/ho"
+"$out/ho"
 cc -std=c11 -Wall -Wextra -I"$main" "$here/test_gw_proto.c" -o "$out/gw"
 "$out/gw"
 # The Relay's e-ink pages; EINK_PAGES=<dir> keeps a picture of each (PBM).
