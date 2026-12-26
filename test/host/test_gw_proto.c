@@ -11,6 +11,11 @@ int main(void)
     assert(gw_proto_of("ruida") == GW_PROTO_RUIDA);
     assert(gw_proto_of("prusalink") == GW_PROTO_PRUSALINK);
     assert(gw_proto_of("sdcp") == GW_PROTO_SDCP);
+    assert(gw_proto_of("flashforge") == GW_PROTO_FLASHFORGE);
+    // Every protocol has a name that leads back to it: capabilities.reads lists these.
+    for (int p = GW_PROTO_NONE + 1; p < GW_PROTO_COUNT; p++)
+        assert(gw_proto_name((gw_proto_t)p) && gw_proto_of(gw_proto_name((gw_proto_t)p)) == (gw_proto_t)p);
+    assert(!gw_proto_name(GW_PROTO_NONE) && !gw_proto_name(GW_PROTO_COUNT));
     // Anything else is none of them: not polled, and certainly not as a Zebra.
     assert(gw_proto_of("Bambu") == GW_PROTO_NONE);
     assert(gw_proto_of("octoprint") == GW_PROTO_NONE);

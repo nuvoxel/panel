@@ -36,6 +36,7 @@
 #include "mqtt_client.h"
 #include "machine_view.h"
 #include "gateway.h"
+#include "gw_proto.h"
 #include "spoolman.h"
 #include "lp.h"
 #include "gamepad.h"
@@ -241,6 +242,11 @@ static cJSON *capabilities(void)
     cJSON *cmds = cJSON_AddArrayToObject(p, "commands");
     cJSON_AddItemToArray(cmds, cJSON_CreateString("slot_setting"));
     cJSON_AddItemToArray(cmds, cJSON_CreateString("firmware_update"));   // update/install
+    // The machine protocols this firmware's gateway reads (gw_proto.h), so nuvoxel.com can
+    // tell a device that needs an update first. Firmware without the list predates it.
+    cJSON *reads = cJSON_AddArrayToObject(caps, "reads");
+    for (int i = GW_PROTO_NONE + 1; i < GW_PROTO_COUNT; i++)
+        cJSON_AddItemToArray(reads, cJSON_CreateString(gw_proto_name((gw_proto_t)i)));
     // What it can reach on this network for nuvoxel.com (spoolman.h).
     cJSON_AddItemToArray(cJSON_AddArrayToObject(caps, "relay"), cJSON_CreateString("spoolman"));
     bool own = s_protocol[0];         // a relay has no machine of its own
