@@ -16,7 +16,13 @@
     "printed/display-case.stl",
     "printed/display-back-cover.stl",
     "printed/display-hanger.stl",
-    "cad/nuvoxel-shelf.step"
+    "cad/nuvoxel-shelf.step",
+    "boards/bay/bay-card.kicad_pcb",
+    "boards/bay/order/bay-card-r1.0-gerbers.zip",
+    "boards/nfc-loop/loop-board.kicad_pcb",
+    "boards/nfc-loop/order/shelf-loop-v1.5-gerbers.zip",
+    "boards/j7-breakout/j7-breakout.kicad_pcb",
+    "boards/j7-breakout/order/j7-breakout-r1.0-gerbers.zip"
   ],
   "links": [
     { "label": "PoE backbox board (design files)", "url": "https://github.com/nuvoxel/poe-backbox" },

@@ -1,0 +1,57 @@
+{
+ "meta": {
+  "filename": "j7-breakout.kicad_pro",
+  "version": 3
+ },
+ "schematic": {
+  "legacy_lib_dir": "",
+  "legacy_lib_list": []
+ },
+ "sheets": [
+  [
+   "d05d46b9-a7bc-5934-aa7d-63e54d8d1152",
+   "Root"
+  ]
+ ],
+ "board": {
+  "design_settings": {
+   "rules": {
+    "min_clearance": 0.15,
+    "min_track_width": 0.15,
+    "min_via_diameter": 0.5,
+    "min_through_hole_diameter": 0.3,
+    "min_copper_edge_clearance": 0.3,
+    "min_hole_clearance": 0.25,
+    "min_hole_to_hole": 0.25,
+    "min_via_annular_width": 0.1,
+    "min_text_height": 0.8,
+    "min_text_thickness": 0.1,
+    "min_resolved_spokes": 1
+   }
+  }
+ },
+ "net_settings": {
+  "classes": [
+   {
+    "name": "Default",
+    "clearance": 0.17,
+    "track_width": 0.2,
+    "via_diameter": 0.6,
+    "via_drill": 0.3,
+    "priority": 2147483647
+   },
+   {
+    "name": "Power",
+    "clearance": 0.17,
+    "track_width": 0.4,
+    "via_diameter": 0.6,
+    "via_drill": 0.3,
+    "priority": 0
+   }
+  ],
+  "netclass_patterns": [],
+  "meta": {
+   "version": 4
+  }
+ }
+}

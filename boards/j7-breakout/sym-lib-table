@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "shelf")(type "KiCad")(uri "${KIPRJMOD}/shelf.kicad_sym")(options "")(descr "J7 module parts"))
+)

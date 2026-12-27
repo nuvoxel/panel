@@ -9,8 +9,7 @@ panel runs up to 12 bays.
 > [!WARNING]
 > **This is a first prototype and you cannot finish one yet.** The boards are
 > ordered but not tested, the display case has not been test printed, and the
-> firmware is not written. The KiCad and order files for the three Shelf boards
-> are not in this repository yet: see [boards/](boards/README.md).
+> firmware is not written.
 
 ## How it fits together
 
@@ -32,9 +31,9 @@ panel runs up to 12 bays.
 |---|---|---|---|
 | PoE panel board (the backbox) | 1 per shelf | [Buy](https://shop.nuvoxel.com/products/nuvoxel-poe-panel-board) | [nuvoxel/poe-backbox](https://github.com/nuvoxel/poe-backbox) |
 | Waveshare ESP32-P4 4.3 inch display | 1 per shelf | [Buy](https://shop.nuvoxel.com/products/waveshare-esp32-p4-wifi6-touch-lcd-4-3) | Made by Waveshare |
-| Bay board r1.0 | 1 per bay | [Listing](https://shop.nuvoxel.com/products/nuvoxel-shelf-bay-board), not on sale yet | [boards/](boards/README.md) |
-| NFC loop board v1.5 | 1 per bay | [Listing](https://shop.nuvoxel.com/products/nuvoxel-shelf-nfc-loop-board), not on sale yet | [boards/](boards/README.md) |
-| J7 breakout r1.0 | 1 per shelf | [Listing](https://shop.nuvoxel.com/products/nuvoxel-j7-breakout), not on sale yet | [boards/](boards/README.md) |
+| Bay board r1.0 | 1 per bay | [Listing](https://shop.nuvoxel.com/products/nuvoxel-shelf-bay-board), not on sale yet | [boards/bay](boards/bay) |
+| NFC loop board v1.5 | 1 per bay | [Listing](https://shop.nuvoxel.com/products/nuvoxel-shelf-nfc-loop-board), not on sale yet | [boards/nfc-loop](boards/nfc-loop) |
+| J7 breakout r1.0 | 1 per shelf | [Listing](https://shop.nuvoxel.com/products/nuvoxel-j7-breakout), not on sale yet | [boards/j7-breakout](boards/j7-breakout) |
 
 Listings marked "not on sale yet" open once the boards have been tested; until
 then the shop shows "not found". There will also be a
@@ -56,7 +55,7 @@ hardware are in the [parts list](docs/PARTS.md).
 | [docs/BUILD.md](docs/BUILD.md) | Build steps |
 | [printed/](printed/README.md) | STL files and print settings |
 | [cad/nuvoxel-shelf.step](cad/nuvoxel-shelf.step) | The two-bay assembly. The rack in it is a simplified stand-in |
-| [boards/](boards/README.md) | The three Shelf boards |
+| [boards/](boards/README.md) | KiCad projects, schematics and order files for the three Shelf boards |
 
 ## Which backbox revision?
 

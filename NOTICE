@@ -11,5 +11,9 @@ The rack is KR_Design's Vertical Filament Storage Shelf
 remain under their own terms. The rack in cad/nuvoxel-shelf.step and in
 docs/shelf.jpg is a simplified stand-in.
 
+Some symbols and footprints in boards/*/shelf.kicad_sym and
+boards/*/shelf.pretty/ are taken from or based on the KiCad libraries and
+remain under their own terms.
+
 Waveshare and other names are trademarks of their owners. This project is not
 affiliated with or endorsed by them.
