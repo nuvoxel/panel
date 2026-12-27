@@ -31,11 +31,12 @@ panel runs up to 12 bays.
 |---|---|---|---|
 | PoE panel board (the backbox) | 1 per shelf | [Buy](https://shop.nuvoxel.com/products/nuvoxel-poe-panel-board) | [nuvoxel/poe-backbox](https://github.com/nuvoxel/poe-backbox) |
 | Waveshare ESP32-P4 4.3 inch display | 1 per shelf | [Buy](https://shop.nuvoxel.com/products/waveshare-esp32-p4-wifi6-touch-lcd-4-3) | Made by Waveshare |
-| Bay board r1.0 | 1 per bay | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-bay-board), not in stock yet | [boards/bay](boards/bay) |
-| NFC loop board v1.5 | 1 per bay | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-nfc-loop-board), not in stock yet | [boards/nfc-loop](boards/nfc-loop) |
-| J7 breakout r1.0 | 1 per shelf | [Shop](https://shop.nuvoxel.com/products/nuvoxel-j7-breakout), not in stock yet | [boards/j7-breakout](boards/j7-breakout) |
+| Bay board r1.0 | 1 per bay | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-bay-board), on backorder | [boards/bay](boards/bay) |
+| NFC loop board v1.5 | 1 per bay | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-nfc-loop-board), on backorder | [boards/nfc-loop](boards/nfc-loop) |
+| J7 breakout r1.0 | 1 per shelf | [Shop](https://shop.nuvoxel.com/products/nuvoxel-j7-breakout), on backorder | [boards/j7-breakout](boards/j7-breakout) |
 
-Boards marked "not in stock yet" show as sold out until they have been tested.
+Boards on backorder ship once the first ones have arrived and passed testing.
+There is no ship date yet.
 A 2-bay kit and an add-a-bay kit are planned. Cables, power supplies and
 hardware are in the [parts list](docs/PARTS.md).
 
