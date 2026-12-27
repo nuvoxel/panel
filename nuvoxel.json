@@ -1,0 +1,30 @@
+{
+  "$schema": "https://nuvoxel.com/schemas/build.v1.json",
+  "schema": 1,
+  "name": "NuVoxel Shelf",
+  "summary": "A filament rack that reads each spool's NFC tag, senses which slots are full and lights them up. Two spools per bay, up to 12 bays on one touch panel.",
+  "license": "Apache-2.0",
+  "status": "First prototype, not tested",
+  "tags": ["filament storage", "nfc", "smart shelf", "esp32-p4", "stm32", "leds", "open hardware"],
+  "image": "docs/shelf.jpg",
+  "docs": "docs/BUILD.md",
+  "parts": "docs/parts.csv",
+  "models": [
+    "printed/loop-stand-low.stl",
+    "printed/loop-stand-tall.stl",
+    "printed/snap-clip.stl",
+    "printed/display-case.stl",
+    "printed/display-back-cover.stl",
+    "printed/display-hanger.stl",
+    "cad/nuvoxel-shelf.step"
+  ],
+  "links": [
+    { "label": "PoE backbox board (design files)", "url": "https://github.com/nuvoxel/poe-backbox" },
+    { "label": "Buy the PoE panel board", "url": "https://shop.nuvoxel.com/products/nuvoxel-poe-panel-board" },
+    { "label": "Buy the Waveshare display", "url": "https://shop.nuvoxel.com/products/waveshare-esp32-p4-wifi6-touch-lcd-4-3" },
+    { "label": "Bay board (shop)", "url": "https://shop.nuvoxel.com/products/nuvoxel-shelf-bay-board" },
+    { "label": "NFC loop board (shop)", "url": "https://shop.nuvoxel.com/products/nuvoxel-shelf-nfc-loop-board" },
+    { "label": "J7 breakout (shop)", "url": "https://shop.nuvoxel.com/products/nuvoxel-j7-breakout" },
+    { "label": "The rack, by KR_Design", "url": "https://makerworld.com/en/models/1282620" }
+  ]
+}
