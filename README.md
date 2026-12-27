@@ -37,8 +37,9 @@ panel runs up to 12 bays.
 
 Boards on backorder ship once the first ones have arrived and passed testing.
 There is no ship date yet.
-A 2-bay kit and an add-a-bay kit are planned. Cables, power supplies and
-hardware are in the [parts list](docs/PARTS.md).
+There is also a [2-bay kit](https://shop.nuvoxel.com/products/nuvoxel-shelf-2-bay-kit) with all the electronics,
+and an [add-a-bay kit](https://shop.nuvoxel.com/products/nuvoxel-shelf-add-a-bay-kit), both on backorder.
+Cables, power supplies and hardware are in the [parts list](docs/PARTS.md).
 
 ## Build it
 

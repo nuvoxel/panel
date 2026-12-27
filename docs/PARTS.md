@@ -2,9 +2,8 @@
 
 Amounts are for one shelf of 1 to 12 bays. Each bay holds two spools.
 
-**Shop links:** the panel board and the display are in stock. The other three boards
-are on backorder until the first ones have been tested. Pages marked "not yet" are not open
-and show "not found", so buy those parts elsewhere from the description for now.
+**Shop links:** the panel board and the display are in stock. Everything else from the
+shop is on backorder, with no ship date yet.
 
 The same list for two bays is in [parts.csv](parts.csv).
 
@@ -22,28 +21,28 @@ The same list for two bays is in [parts.csv](parts.csv).
 
 | Part | You need | Two bays | Get it | Notes |
 |---|---|---|---|---|
-| Bay-to-bay cable, 6-pin JST PH, 25 cm | bays − 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-bay-to-bay-cable) (not yet) | Must be wired straight, pin 1 to pin 1 |
-| Panel cable, 6-pin JST PH, 60 cm | 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-panel-cable) (not yet) | Must be wired straight, pin 1 to pin 1 |
-| LED data cable, 2-pin JST PH, 100 cm | 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-led-data-cable) (not yet) | Plug on one end only |
-| Power supply for panel and boards, 5 V 4 A, right-angle plug | 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-power-supply) (not yet) | 5.5 x 2.1 mm, center positive. A straight plug does not fit in the case |
-| Power supply for the LED tape, 5 V 4 A | 1 per 7 bays | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-power-supply) (not yet) | Only for the lights |
+| Bay-to-bay cable, 6-pin JST PH, 25 cm | bays − 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-bay-to-bay-cable) (backorder) | Must be wired straight, pin 1 to pin 1 |
+| Panel cable, 6-pin JST PH, 60 cm | 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-panel-cable) (backorder) | Must be wired straight, pin 1 to pin 1 |
+| LED data cable, 2-pin JST PH, 100 cm | 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-led-data-cable) (backorder) | Plug on one end only |
+| Power supply for panel and boards, 5 V 4 A, right-angle plug | 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-power-supply) (backorder) | 5.5 x 2.1 mm, center positive. A straight plug does not fit in the case |
+| Power supply for the LED tape, 5 V 4 A | 1 per 7 bays | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-power-supply) (backorder) | Only for the lights |
 
 ## Lights
 
 | Part | You need | Two bays | Get it | Notes |
 |---|---|---|---|---|
-| WS2812B LED tape, 5 V, 60 per meter, 10 mm wide | 158 mm per bay | 0.316 m | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-led-pack-2-bays) (not yet) | The shop's 2-bay LED pack is this tape plus the jack adapter and power wires; there is an add-a-bay pack too |
-| DC jack to screw terminals, 5.5 x 2.1 mm | 1 per LED supply | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-led-pack-2-bays) (not yet) | In the 2-bay LED pack |
-| Wire, about 30 cm | 2 | 2 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-led-pack-2-bays) (not yet) | 5 V and ground from the jack to the tape. In the 2-bay LED pack |
+| WS2812B LED tape, 5 V, 60 per meter, 10 mm wide | 158 mm per bay | 0.316 m | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-led-pack-2-bays) (backorder) | The shop's 2-bay LED pack is this tape plus the jack adapter and power wires; there is an add-a-bay pack too |
+| DC jack to screw terminals, 5.5 x 2.1 mm | 1 per LED supply | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-led-pack-2-bays) (backorder) | In the 2-bay LED pack |
+| Wire, about 30 cm | 2 | 2 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-led-pack-2-bays) (backorder) | 5 V and ground from the jack to the tape. In the 2-bay LED pack |
 
 ## Hardware
 
 | Part | You need | Two bays | Get it | Notes |
 |---|---|---|---|---|
-| M2.5 x 8 mm socket head screw | 8 | 8 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-hardware-pack) (not yet) | Hanger and back cover. In the hardware pack |
-| M2.5 x 6 mm socket head screw | 4 | 4 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-hardware-pack) (not yet) | Panel board to display. Do not use the 8 mm ones here: they can press on the display's circuit board |
-| M2.5 spacer washer, 1 mm thick | 4 | 4 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-hardware-pack) (not yet) | Between the display's posts and a Rev C panel board. The Rev E plan calls for 1.5 mm |
-| Cable tie, small | 6 | 6 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-hardware-pack) (not yet) | In the hardware pack |
+| M2.5 x 8 mm socket head screw | 8 | 8 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-hardware-pack) (backorder) | Hanger and back cover. In the hardware pack |
+| M2.5 x 6 mm socket head screw | 4 | 4 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-hardware-pack) (backorder) | Panel board to display. Do not use the 8 mm ones here: they can press on the display's circuit board |
+| M2.5 spacer washer, 1 mm thick | 4 | 4 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-hardware-pack) (backorder) | Between the display's posts and a Rev C panel board. The Rev E plan calls for 1.5 mm |
+| Cable tie, small | 6 | 6 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-hardware-pack) (backorder) | In the hardware pack |
 
 ## Printed
 
