@@ -1,7 +1,8 @@
 # NuVoxel Panel enclosure
 
 A printed, snap-together box for the **ws43 stack**: the Waveshare
-ESP32-P4-WIFI6-Touch-LCD-4.3 on the backbox-poe carrier. It hangs on the front
+ESP32-P4-WIFI6-Touch-LCD-4.3 on the backbox-poe carrier
+([nuvoxel/poe-backbox](https://github.com/nuvoxel/poe-backbox)). It hangs on the front
 of a Makera Z1 Pro base, or sits on the table stand. One parametric OpenSCAD
 source, `filla-panel-enclosure.scad`. Use `-D 'part="…"'` to pick a part.
 
