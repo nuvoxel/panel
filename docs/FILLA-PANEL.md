@@ -423,7 +423,7 @@ each interface's subnet. Nothing is forwarded between the two networks. Panel Wi
 the **panel's** network; nothing here ever changes the Z1's own Wi-Fi.
 
 **Panel Wi-Fi** (`CONFIG_FILLA_PANEL_WIFI`, default on): the ws43's ESP32-C6 through
-esp_hosted 2.12.13 + esp_wifi_remote over SDIO (the Media Keypad's setup: 4-bit, 40 MHz,
+esp_hosted 2.13.1 + esp_wifi_remote over SDIO (the Media Keypad's setup: 4-bit, 40 MHz,
 reset GPIO54 active-high). The hosted link to the C6 is brought up only when an SSID is
 configured (lazily, at the first `esp_wifi_init`); with no SSID the panel never starts Wi-Fi.
 The C6 runs the esp_hosted slave firmware the ws43 ships with, as on the Media Keypad;
