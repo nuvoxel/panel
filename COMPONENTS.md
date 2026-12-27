@@ -13,14 +13,14 @@ mmkeypad ships on the same ws43 hardware.
 | Short name | Cache directory | Version | Why |
 |---|---|---|---|
 | `lvgl` | `lvgl__lvgl` | 9.5.0 | UI |
-| `esp_lvgl_port` | `espressif__esp_lvgl_port` | 2.9.0 | LVGL task, DSI display + touch glue |
-| `esp_lcd_st7701` | `espressif__esp_lcd_st7701` | 2.0.2~2 | ws43 panel controller (MIPI-DSI) |
+| `esp_lvgl_port` | `espressif__esp_lvgl_port` | 2.9.3 | LVGL task, DSI display + touch glue |
+| `esp_lcd_st7701` | `espressif__esp_lcd_st7701` | 2.0.3 | ws43 panel controller (MIPI-DSI) |
 | `esp_lcd_touch` | `espressif__esp_lcd_touch` | 1.2.1 | touch base |
-| `esp_lcd_touch_gt911` | `espressif__esp_lcd_touch_gt911` | 1.2.1 | ws43 touch controller |
+| `esp_lcd_touch_gt911` | `espressif__esp_lcd_touch_gt911` | 1.2.2 | ws43 touch controller |
 | `led_strip` | `espressif__led_strip` | 2.5.5 | halo ring (RMT) |
 | `cmake_utilities` | `espressif__cmake_utilities` | 0.5.3 | needed by `esp_lcd_st7701`'s CMake |
-| `esp_hosted` | `espressif__esp_hosted` | 2.12.13 | panel Wi-Fi and the gamepad's Bluetooth through the ws43's ESP32-C6 (SDIO) |
-| `esp_wifi_remote` | `espressif__esp_wifi_remote` | 1.6.4 | `esp_wifi_*` API on the P4, forwarded to the C6 |
+| `esp_hosted` | `espressif__esp_hosted` | 2.13.1 | panel Wi-Fi and the gamepad's Bluetooth through the ws43's ESP32-C6 (SDIO) |
+| `esp_wifi_remote` | `espressif__esp_wifi_remote` | 1.6.5 | `esp_wifi_*` API on the P4, forwarded to the C6 |
 | `wifi_remote_over_eppp` | `espressif__wifi_remote_over_eppp` | 0.3.3 | dependency of `esp_wifi_remote` (unused transport) |
 | `eppp_link` | `espressif__eppp_link` | 1.1.6 | dependency of `wifi_remote_over_eppp` |
 
