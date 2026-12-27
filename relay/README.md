@@ -29,6 +29,11 @@ ESP-IDF can't tell an S3's two kinds of PSRAM apart. It has run on real ESP32, E
 the ESP32-S3 version of the Cheap Yellow Display (CYD). The ESP32-C3 version builds, but
 nobody has tried it on a board yet.
 
+The Relay needs no NuVoxel board. If you want a screen, wired Ethernet and power over
+one cable, build the [Panel](../README.md#hardware) instead. It runs on the
+[NuVoxel PoE backbox board](https://github.com/nuvoxel/poe-backbox), sold assembled in the
+[shop](https://shop.nuvoxel.com/products/nuvoxel-poe-panel-board).
+
 ## Install from the browser
 
 In Chrome or Edge on a computer, go to nuvoxel.com, Settings, ESP32 bridge

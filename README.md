@@ -5,8 +5,21 @@ machine, shows what it is doing, and bridges apps to it. The first machine it
 supports is the Makera Z1 (over USB), with a bridge that lets Makera's app and
 NuVoxel Machines reach the Z1 through the panel.
 
-Hardware: Waveshare ESP32-P4 4.3" (ws43) with the PoE back box. Target: ESP32-P4,
-ESP-IDF v5.5.5.
+Target: ESP32-P4, ESP-IDF v5.5.5.
+
+## Hardware
+
+| Part | NuVoxel shop | Design files |
+|---|---|---|
+| PoE panel board (the backbox): PoE, wired Ethernet and the halo light | [Buy](https://shop.nuvoxel.com/products/nuvoxel-poe-panel-board) | [nuvoxel/poe-backbox](https://github.com/nuvoxel/poe-backbox) |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (ws43) | [Buy](https://shop.nuvoxel.com/products/waveshare-esp32-p4-wifi6-touch-lcd-4-3) | Made by Waveshare |
+| Enclosure, table stand and Z1 mount | Print it | [hardware/](hardware/README.md) |
+
+Read the board's
+[known issues](https://github.com/nuvoxel/poe-backbox/blob/main/docs/KNOWN-ISSUES.md)
+before you power one.
+
+## Documentation
 
 * **docs/FILLA-PANEL.md**: how the panel works, its HTTP API, serial console,
   firmware updates and rollback.
