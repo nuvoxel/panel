@@ -16,5 +16,11 @@
     "hardware/stl/filla-panel-z1mount.stl",
     "hardware/cad/ws43stack-v21-lightguide.dxf"
   ],
+  "links": [
+    { "label": "PoE backbox board (design files)", "url": "https://github.com/nuvoxel/poe-backbox" },
+    { "label": "Buy the PoE panel board", "url": "https://shop.nuvoxel.com/products/nuvoxel-poe-panel-board" },
+    { "label": "Buy the Waveshare display", "url": "https://shop.nuvoxel.com/products/waveshare-esp32-p4-wifi6-touch-lcd-4-3" },
+    { "label": "NuVoxel Relay (no screen)", "url": "https://github.com/nuvoxel/panel/tree/main/relay" }
+  ],
   "youtube": { "channel": "https://www.youtube.com/@nuvoxel", "videos": [] }
 }
