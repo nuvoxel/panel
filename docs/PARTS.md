@@ -2,8 +2,9 @@
 
 Amounts are for one shelf of 1 to 12 bays. Each bay holds two spools.
 
-**Shop links:** the panel board and the display are on sale now. The other shop
-pages open once the boards have been tested, and show "not found" until then.
+**Shop links:** the panel board and the display are in stock. The other three boards
+show as sold out until they have been tested. Pages marked "not yet" are not open
+and show "not found", so buy those parts elsewhere from the description for now.
 
 The same list for two bays is in [parts.csv](parts.csv).
 
@@ -13,9 +14,9 @@ The same list for two bays is in [parts.csv](parts.csv).
 |---|---|---|---|---|
 | NuVoxel PoE panel board (backbox) | 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-poe-panel-board) | Design: https://github.com/nuvoxel/poe-backbox. Rev C is what the shop has now |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 | 1 | 1 | [Shop](https://shop.nuvoxel.com/products/waveshare-esp32-p4-wifi6-touch-lcd-4-3) | The standard version, without a camera |
-| NuVoxel J7 breakout r1.0 | 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-j7-breakout) (not yet) | Plugs onto J7 on the panel board |
-| NuVoxel bay board r1.0 | 1 per bay | 2 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-bay-board) (not yet) | NFC reader, two distance and two color sensors |
-| NuVoxel NFC loop board v1.5 | 1 per bay | 2 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-nfc-loop-board) (not yet) | Bare board, nothing to solder |
+| NuVoxel J7 breakout r1.0 | 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-j7-breakout) (sold out) | Plugs onto J7 on the panel board |
+| NuVoxel bay board r1.0 | 1 per bay | 2 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-bay-board) (sold out) | NFC reader, two distance and two color sensors |
+| NuVoxel NFC loop board v1.5 | 1 per bay | 2 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-nfc-loop-board) (sold out) | Bare board, nothing to solder |
 
 ## Cables and power
 
