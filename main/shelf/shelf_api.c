@@ -64,6 +64,7 @@ static esp_err_t h_get(httpd_req_t *req)
             cJSON_AddStringToObject(j, "state", state_word(k->state));
             cJSON_AddBoolToObject(j, "used", !k->off);
             if (k->label[0]) cJSON_AddStringToObject(j, "label", k->label);
+            cJSON_AddBoolToObject(j, "learned", k->learned);
             cJSON_AddBoolToObject(j, "taught", k->taught);
             cJSON_AddBoolToObject(j, "whiteTaught", k->white_taught);
             if (k->mm != SP_MM_NONE) cJSON_AddNumberToObject(j, "mm", k->mm); else cJSON_AddNullToObject(j, "mm");

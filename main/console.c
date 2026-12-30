@@ -40,6 +40,7 @@
 #include "update.h"
 #include "crash.h"
 #include "gamepad.h"
+#include "perf.h"
 
 static int cmd_info(int argc, char **argv)
 {
@@ -234,6 +235,7 @@ void console_start(void)
         { .command = "gamepad",  .help = "gamepad | gamepad pair | gamepad forget  (the Bluetooth pad)", .func = cmd_gamepad },
         { .command = "update",   .help = "update | update check | update install [unofficial]  (releases on GitHub)", .func = cmd_update },
         { .command = "crash",    .help = "crash | crash clear  (why the panel last restarted, stored crash)", .func = cmd_crash },
+        { .command = "perf",     .help = "perf  (how fast the screen draws, and what takes the processor)", .func = perf_cmd },
         { .command = "reboot",   .help = "reboot [force]  (restart the panel; never touches the machine)", .func = cmd_reboot },
     };
     for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) esp_console_cmd_register(&cmds[i]);

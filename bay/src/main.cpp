@@ -18,6 +18,7 @@ static bool     s_passing, s_last;
 static slot_sense_t s_slot[2];
 static uint16_t s_mm[2] = {SS_NONE, SS_NONE};
 static bool     s_state_due;
+static ss_cal_t s_learned;                 // from the controller, for a slot that was not taught
 static bool     s_busy = true;             // service() must not run now: set-up, or in the middle of something
 
 // Asked for over the bus, done in loop(): they take long, or use the reader.
@@ -75,6 +76,25 @@ static void send_state()
     can_send(SP_ID(SP_K_STATE, s_node), false, d, 8);
 }
 
+// ── what the slots go by ─────────────────────────────────────────────────────
+static bool sense_set(int i, bool keep)    // keep: the limits change, the spool in it did not
+{
+    slot_sense_t was = s_slot[i];
+    const ss_cal_t *k = &g_set.cal[i];
+    bool ok = ss_init(&s_slot[i], k->full_mm || k->empty_mm ? k : &s_learned);
+    if (keep) { s_slot[i].known = was.known; s_slot[i].occupied = was.occupied; }
+    return ok;
+}
+static void send_cal()
+{
+    uint8_t d[SP_CAL_LEN];
+    for (int i = 0; i < 2; i++) {
+        const uint16_t v[2] = {g_set.cal[i].empty_mm, g_set.cal[i].full_mm};
+        memcpy(d + i * 4, v, 4);
+    }
+    send_msg(SP_MSG_CAL, d, sizeof(d));
+}
+
 // ── the wire to the next board ───────────────────────────────────────────────
 static void pass(bool on)
 {
@@ -119,8 +139,9 @@ static void calibrate(uint8_t slot, uint8_t what)
         if (what == SP_CAL_FULL && mm == SS_NONE) { ack(SP_CMD_CALIBRATE, SP_E_SENSOR, slot); return; }
         (what == SP_CAL_FULL ? k->full_mm : k->empty_mm) = mm;
     }
-    bool apart = ss_init(&s_slot[slot], k);
+    bool apart = sense_set(slot, false);
     ack(SP_CMD_CALIBRATE, !settings_save() ? SP_E_FLASH : apart ? SP_OK : SP_E_ARG, slot);
+    send_cal();
 }
 
 static void command(const uint8_t *d, uint8_t n, bool mine)
@@ -135,7 +156,16 @@ static void command(const uint8_t *d, uint8_t n, bool mine)
     case SP_CMD_PASS: if (mine && n > 1) { pass(d[1]); ack(SP_CMD_PASS, SP_OK); } break;
     case SP_CMD_ENUM_END: pass(false); s_state_due = true; break;
     case SP_CMD_RESCAN: tags_rescan(); break;
-    case SP_CMD_RESEND: if (mine) tags_resend(nullptr); break;
+    case SP_CMD_RESEND: if (mine) { tags_resend(nullptr); send_cal(); } break;
+    case SP_CMD_DEFAULTS:
+        if (n > 4) {
+            uint16_t v[2];
+            memcpy(v, d + 1, 4);
+            if (v[0] == s_learned.empty_mm && v[1] == s_learned.full_mm) break;
+            s_learned = {v[0], v[1]};
+            for (int i = 0; i < 2; i++) sense_set(i, true);
+        }
+        break;
     case SP_CMD_READ: if (mine && n > 7) tags_resend(d + 1); break;
     case SP_CMD_CALIBRATE: if (mine && n > 2) calibrate(d[1], d[2]); break;
     case SP_CMD_COLOR: if (mine && n > 1 && d[1] < 2) s_do_color = (int8_t)d[1]; break;
@@ -259,7 +289,7 @@ void setup()
     can_begin();
     end_resistor();
     logf("NuVoxel Shelf bay board, firmware %d, id %08lX, reset %02X", SP_BAY_FW, (unsigned long)s_uid, s_reset);
-    for (int i = 0; i < 2; i++) ss_init(&s_slot[i], &g_set.cal[i]);
+    for (int i = 0; i < 2; i++) sense_set(i, false);
     sensors_begin();
     tags_begin();
     s_busy = false;

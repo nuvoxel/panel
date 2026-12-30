@@ -621,6 +621,7 @@ static bool bring_up(void)
     esp_hosted_coprocessor_fwver_t v = {0};
     bool have_ver = esp_hosted_get_coprocessor_fwversion(&v) == ESP_OK;
     bool ok = true;
+    panel_wifi_share_radio();
     if (!have_ver) {
         // Either the C6 is not answering at all, or its slave predates the version RPC.
         ESP_LOGW(TAG, "the C6 did not report its esp_hosted version");

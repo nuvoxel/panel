@@ -46,6 +46,7 @@ typedef struct {
     bool     located;            // its lights are on for somebody looking for it
     bool     plain;              // full, and its spool has no tag; its color is the one measured
     bool     measured;           // light[] is what its color sensor read of this spool
+    bool     learned;            // not taught: it goes by what the other slots were taught
     bool     white_taught;       // it has read white paper, so its readings can become a color
     uint32_t light[4];           // r, g, b, ir: lit minus unlit
 } shelf_slot_t;

@@ -108,6 +108,16 @@ static void t_sense(void)
     ss_cal_t bad = {.empty_mm = 30, .full_mm = 28}; CHECK(!ss_init(&s, &bad));
     ss_cal_t far = {.empty_mm = SS_NONE, .full_mm = 90}; CHECK(ss_init(&s, &far));
     feed(&s, 92, 5); CHECK(s.occupied); feed(&s, SS_NONE, 5); CHECK(!s.occupied);
+
+    // What other slots were taught, for one nobody taught.
+    ss_cal_t o, none[2] = {{0, 0}, {900, 0}}; CHECK(!ss_learn(none, 2, &o));
+    ss_cal_t open[4] = {{1610, 140}, {SS_NONE, 150}, {0, 0}, {1200, 130}};     // the wall is far: just behind the spool
+    CHECK(ss_learn(open, 4, &o) && o.full_mm == 140 && o.empty_mm == SS_NONE);
+    CHECK(ss_init(&s, &o)); feed(&s, 150, 5); CHECK(s.occupied); feed(&s, 400, 5); CHECK(!s.occupied);
+    ss_cal_t wrong[3] = {{1610, 900}, {1610, 140}, {1610, 145}};               // one taught with nothing in it
+    CHECK(ss_learn(wrong, 3, &o) && o.full_mm == 145);
+    ss_cal_t near[2] = {{190, 140}, {200, 140}}; CHECK(ss_learn(near, 2, &o) && o.empty_mm == 190);
+    CHECK(ss_init(&s, &o)); feed(&s, 185, 5); CHECK(!s.occupied); feed(&s, 142, 5); CHECK(s.occupied);
 }
 
 static const uint8_t A[4] = {1, 1, 1, 1}, B[4] = {2, 2, 2, 2}, A2[4] = {1, 1, 1, 9};

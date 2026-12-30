@@ -25,6 +25,9 @@ bool bsp_i2c_there(uint8_t address);        // something answers there on the bo
 // of the flush (ms). For GET /api/v1/mem ("display"): a slower render shows here.
 typedef struct { uint32_t frames, over16ms, over33ms; float avg_ms, max_ms; } bsp_render_stats_t;
 void bsp_render_stats(bsp_render_stats_t *out);
+#include <stdint.h>
+bool bsp_drawing_ok(void);                  // false: the pixel engine stopped once, and the processor draws
+const uint8_t *bsp_framebuffer(void);       // what the glass shows: portrait, BGR; NULL without a screen
 
 // 0 landscape, 1 portrait, 2 landscape flipped, 3 portrait flipped. Under the LVGL lock.
 void bsp_apply_orientation(uint8_t orient);

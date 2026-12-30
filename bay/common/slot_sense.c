@@ -41,3 +41,25 @@ bool ss_feed(slot_sense_t *s, uint16_t mm)
     s->run = 0;
     return true;
 }
+
+bool ss_learn(const ss_cal_t *taught, int n, ss_cal_t *out)
+{
+    int full = 0;
+    ss_cal_t o = {.empty_mm = SS_NONE};
+    for (int i = 0; i < n; i++) if (taught[i].full_mm) full++;
+    if (!full) return false;
+    // The middle one: as many below it as above, without sorting the caller's list.
+    for (int i = 0; i < n && !o.full_mm; i++) {
+        int less = 0, same = 0;
+        if (!taught[i].full_mm) continue;
+        for (int k = 0; k < n; k++) if (taught[k].full_mm) { less += taught[k].full_mm < taught[i].full_mm; same += taught[k].full_mm == taught[i].full_mm; }
+        if (less <= (full - 1) / 2 && less + same > (full - 1) / 2) o.full_mm = taught[i].full_mm;
+    }
+    // A wall just behind the spools matters. A far one does not: half way to it is no limit.
+    for (int i = 0; i < n; i++) {
+        uint16_t e = taught[i].empty_mm;
+        if (e >= o.full_mm + MIN_GAP && e < o.full_mm + 80 && e < o.empty_mm) o.empty_mm = e;
+    }
+    *out = o;
+    return true;
+}

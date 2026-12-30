@@ -10,7 +10,7 @@ extern "C" {
 
 #define SP_BITRATE        250000
 #define SP_VERSION        1          // a card with another protocol version is flashed, not talked to
-#define SP_BAY_FW         23          // the bay firmware's version: raise it with every change to the bay code
+#define SP_BAY_FW         24          // the bay firmware's version: raise it with every change to the bay code
 
 // ── Identifiers ──────────────────────────────────────────────────────────────
 // 11-bit: kind (6 bits) then node (5 bits). Node 0 is every card; 1-12 are the bays
@@ -59,6 +59,7 @@ enum {
     SP_CMD_CLONE      = 0x09,  // one, {force}: copy your firmware to the next card. The answer takes seconds
     SP_CMD_REBOOT     = 0x0A,
     SP_CMD_RESEND     = 0x0B,  // one: send every tag you hold again
+    SP_CMD_DEFAULTS   = 0x0D,  // {empty, full as u16 mm}: for slots nobody taught, from those somebody did
     SP_CMD_READ       = 0x0C,  // one, {the first 7 bytes of an id, or it and zeros}: read that tag again
 };
 enum { SP_CAL_EMPTY = 0, SP_CAL_FULL = 1, SP_CAL_CLEAR = 2 };
@@ -93,9 +94,11 @@ enum {
     SP_MSG_KEYS      = 0x04,   // down: {uid[4], more, keyA[16][6]}
     SP_MSG_COLOR     = 0x05,   // up: {slot, 0, r, g, b, ir as u32}: lit minus unlit
     SP_MSG_LOG       = 0x06,   // up: text
+    SP_MSG_CAL       = 0x08,   // up: what its slots were taught; with SP_CMD_RESEND and when it changes
     SP_MSG_TAG_SEEN  = 0x07,   // up: sp_tag_t header, as soon as a tag is there. SP_MSG_TAG follows
                                // once it was read, which takes long, and a locked one never is
 };
+#define SP_CAL_LEN        8                // SP_MSG_CAL: {empty, full as u16 mm} per slot, 0: not taught
 #define SP_KEYS_LEN       (4 + 1 + 96)
 #define SP_COLOR_LEN      (2 + 16)
 

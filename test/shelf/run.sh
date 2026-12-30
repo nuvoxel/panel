@@ -8,7 +8,7 @@ cd "$c/.."; now="$(cat $(find src lib common -type f | LC_ALL=C sort) platformio
 f="-std=gnu11 -Wall -Wextra -g -fsanitize=address,undefined"
 cc $f "$here/test_common.c" "$c/shelf_proto.c" "$c/anticoll.c" "$c/slot_sense.c" "$c/slot_map.c" -o "$out/common" &
 cc $f "$here/test_swd.c" "$c/swd.c" -o "$out/swd" &
-cc $f -Wno-unused-function -I"$here/stub" -I"$here/../../main/shelf" -I"$c" "$here/test_core.c" "$c/shelf_proto.c" "$c/slot_map.c" -o "$out/core" &
+cc $f -Wno-unused-function -I"$here/stub" -I"$here/../../main/shelf" -I"$c" "$here/test_core.c" "$c/shelf_proto.c" "$c/slot_map.c" "$c/slot_sense.c" -o "$out/core" &
 wait
 bad=0
 for t in common swd core; do "$out/$t" & done

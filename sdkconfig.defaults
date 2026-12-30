@@ -136,3 +136,8 @@ CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=4096
 
 # Other machines linked on nuvoxel.com can be chosen on the screen too (machine_view.c).
 CONFIG_FILLA_PANEL_MACHINES_SCREEN=y
+
+# Start faster: PSRAM's own test takes 0.8 s of every start.
+CONFIG_SPIRAM_MEMTEST=n
+# Say which packets did arrive when one is lost: over weak Wi-Fi only that one is sent again.
+CONFIG_LWIP_TCP_SACK_OUT=y

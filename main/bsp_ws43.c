@@ -35,6 +35,9 @@
 #include "nvs.h"
 #include <string.h>
 #include "driver/ledc.h"
+#include "driver/ppa.h"
+#include "esp_heap_caps.h"
+#include "esp_cache.h"
 #include "esp_ldo_regulator.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
@@ -51,6 +54,7 @@ static const char *TAG = "bsp";
 
 static i2c_master_bus_handle_t s_i2c;     // GT911 touch (+ ES8311/ES7210 codecs)
 static lv_display_t           *s_disp;
+static void                   *s_fb;        // the glass, 480x800 RGB888
 
 i2c_master_bus_handle_t bsp_i2c_bus(void) { return s_i2c; }
 
@@ -337,6 +341,114 @@ void bsp_render_stats(bsp_render_stats_t *out)
     out->max_ms = (float)s_render_max_us / 1000.0f;
 }
 
+// ── drawing ──────────────────────────────────────────────────────────────────
+// LVGL draws strips into internal RAM, and the P4's pixel engine (PPA) turns each one and
+// puts it straight into the glass's memory, while LVGL draws the next. Without this,
+// esp_lvgl_port turns each strip with the processor and copies it once more.
+//
+// The engine works in blocks of 32x16 and stops for good at some sizes that leave a small rest
+// (a strip of 430x5 did it; ESP-IDF's workaround, DIG-734 in ppa_srm.c, misses that one). So
+// everything redrawn is rounded out to whole blocks, which the screen is made of too.
+#define BLOCK_W 32
+#define BLOCK_H 16
+#define STRIP_LINES BLOCK_H                  // of 800 pixels; two of these are 75 KB of internal RAM
+_Static_assert(LCD_HEIGHT % BLOCK_W == 0 && LCD_WIDTH % BLOCK_H == 0, "the screen is not whole blocks");
+static ppa_client_handle_t s_ppa;
+static SemaphoreHandle_t   s_turned;
+static bool                s_ppa_off;        // it stopped answering once: the processor does it from then on
+static struct { const uint8_t *px; int x, y, w, h; lv_display_rotation_t r; } s_strip;   // the one being turned
+
+static bool IRAM_ATTR turned(ppa_client_handle_t c, ppa_event_data_t *e, void *user)
+{
+    (void)c; (void)e; (void)user;
+    BaseType_t woke = pdFALSE;
+    xSemaphoreGiveFromISR(s_turned, &woke);
+    return woke;
+}
+static void whole_blocks(lv_event_t *e)
+{
+    lv_area_t *a = lv_event_get_param(e);
+    if (!a) return;
+    a->x1 &= ~(BLOCK_W - 1); a->x2 |= BLOCK_W - 1;
+    a->y1 &= ~(BLOCK_H - 1); a->y2 |= BLOCK_H - 1;
+}
+static void turn_by_hand(void)
+{
+    const uint8_t *px = s_strip.px;
+    int w = s_strip.w, h = s_strip.h, tall = s_strip.r == LV_DISPLAY_ROTATION_90 || s_strip.r == LV_DISPLAY_ROTATION_270 ? w : h;
+    for (int j = 0; j < h; j++)
+        for (int i = 0; i < w; i++, px += 3) {
+            int x = i, y = j;
+            if (s_strip.r == LV_DISPLAY_ROTATION_90) { x = j; y = w - 1 - i; }
+            else if (s_strip.r == LV_DISPLAY_ROTATION_180) { x = w - 1 - i; y = h - 1 - j; }
+            else if (s_strip.r == LV_DISPLAY_ROTATION_270) { x = h - 1 - j; y = i; }
+            memcpy((uint8_t *)s_fb + ((s_strip.y + y) * LCD_WIDTH + s_strip.x + x) * 3, px, 3);
+        }
+    esp_cache_msync((uint8_t *)s_fb + s_strip.y * LCD_WIDTH * 3, (size_t)tall * LCD_WIDTH * 3, ESP_CACHE_MSYNC_FLAG_DIR_C2M | ESP_CACHE_MSYNC_FLAG_UNALIGNED);
+}
+static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *px)
+{
+    int w = lv_area_get_width(a), h = lv_area_get_height(a);
+    int hres = lv_display_get_horizontal_resolution(d), vres = lv_display_get_vertical_resolution(d);
+    lv_display_rotation_t r = lv_display_get_rotation(d);
+    int x = a->x1, y = a->y1;
+    switch (r) {
+    case LV_DISPLAY_ROTATION_90:  x = a->y1; y = hres - 1 - a->x2; break;
+    case LV_DISPLAY_ROTATION_180: x = hres - 1 - a->x2; y = vres - 1 - a->y2; break;
+    case LV_DISPLAY_ROTATION_270: x = vres - 1 - a->y2; y = a->x1; break;
+    default: break;
+    }
+    bool side = r == LV_DISPLAY_ROTATION_90 || r == LV_DISPLAY_ROTATION_270;
+    // The engine writes where it is told, on the glass or beside it.
+    if (x < 0 || y < 0 || x + (side ? h : w) > LCD_WIDTH || y + (side ? w : h) > LCD_HEIGHT) {
+        ESP_LOGE(TAG, "a strip beside the glass: %dx%d at %d,%d", w, h, x, y);
+        xSemaphoreGive(s_turned);
+        return;
+    }
+    s_strip.px = px; s_strip.x = x; s_strip.y = y; s_strip.w = w; s_strip.h = h; s_strip.r = r;
+    if (s_ppa_off || w % BLOCK_W || h % BLOCK_H) { turn_by_hand(); xSemaphoreGive(s_turned); return; }
+    ppa_srm_oper_config_t o = {
+        .in = {.buffer = px, .pic_w = (uint32_t)w, .pic_h = (uint32_t)h, .block_w = (uint32_t)w, .block_h = (uint32_t)h, .srm_cm = PPA_SRM_COLOR_MODE_RGB888},
+        .out = {.buffer = s_fb, .buffer_size = LCD_WIDTH * LCD_HEIGHT * 3, .pic_w = LCD_WIDTH, .pic_h = LCD_HEIGHT,
+                .block_offset_x = (uint32_t)x, .block_offset_y = (uint32_t)y, .srm_cm = PPA_SRM_COLOR_MODE_RGB888},
+        .rotation_angle = (ppa_srm_rotation_angle_t)r,      // both count quarter turns the same way
+        .scale_x = 1, .scale_y = 1,
+        .mode = PPA_TRANS_MODE_NON_BLOCKING,
+    };
+    if (ppa_do_scale_rotate_mirror(s_ppa, &o) != ESP_OK) { turn_by_hand(); xSemaphoreGive(s_turned); }
+}
+static void flush_wait(lv_display_t *d)
+{
+    (void)d;
+    if (xSemaphoreTake(s_turned, pdMS_TO_TICKS(500)) == pdTRUE) return;     // a strip takes about 1 ms
+    ESP_LOGE(TAG, "the pixel engine stopped at a strip of %dx%d at %d,%d; drawing without it", s_strip.w, s_strip.h, s_strip.x, s_strip.y);
+    s_ppa_off = true;
+    turn_by_hand();
+}
+
+// Under the LVGL lock. False: drawing stays as esp_lvgl_port does it.
+static bool draw_with_ppa(lv_display_t *d)
+{
+    const ppa_client_config_t c = {.oper_type = PPA_OPERATION_SRM, .max_pending_trans_num = 2};
+    const ppa_event_callbacks_t cb = {.on_trans_done = turned};
+    const uint32_t n = LCD_HEIGHT * STRIP_LINES * 3;
+    void *a = heap_caps_aligned_alloc(64, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA), *b = heap_caps_aligned_alloc(64, n, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+    s_turned = xSemaphoreCreateBinary();
+    if (!a || !b || !s_turned || ppa_register_client(&c, &s_ppa) != ESP_OK || ppa_client_register_event_callbacks(s_ppa, &cb) != ESP_OK) {
+        heap_caps_free(a); heap_caps_free(b);
+        ESP_LOGW(TAG, "no pixel engine; drawing without it");
+        return false;
+    }
+    // esp_lvgl_port may have sent a first strip its own way: let that one land.
+    vTaskDelay(pdMS_TO_TICKS(50));
+    lv_display_flush_ready(d);
+    lv_display_set_buffers(d, a, b, n, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(d, flush);
+    lv_display_set_flush_wait_cb(d, flush_wait);
+    lv_display_add_event_cb(d, whole_blocks, LV_EVENT_INVALIDATE_AREA, NULL);
+    return true;
+}
+
 // Which screen there is, by its touch chip: both GT911 and the GT9271 of larger screens give
 // their name at 0x8140. A screen that answered once is taken to be there from then on, so
 // that a touch chip that fails does not also turn the picture off.
@@ -370,6 +482,8 @@ static bool have_screen(void)
     return id[0] ? !strcmp(id, "911") : seen;
 }
 
+bool bsp_drawing_ok(void) { return !s_ppa_off; }
+const uint8_t *bsp_framebuffer(void) { return s_fb; }
 bool bsp_has_display(void) { return s_disp != NULL; }
 
 lv_display_t *bsp_display_start(void)
@@ -380,6 +494,7 @@ lv_display_t *bsp_display_start(void)
     bsp_set_backlight(0);                 // up after UI is drawn
 
     esp_lcd_panel_handle_t panel = dsi_panel_start();
+    ESP_ERROR_CHECK(esp_lcd_dpi_panel_get_frame_buffer(panel, 1, &s_fb));
     esp_lcd_touch_handle_t tp = touch_start();
 
     lvgl_port_cfg_t lvgl_cfg = ESP_LVGL_PORT_INIT_CONFIG();
@@ -391,10 +506,7 @@ lv_display_t *bsp_display_start(void)
     lvgl_port_display_cfg_t disp_cfg = {
         .panel_handle = panel,
         .control_handle = panel,
-        // DPI path: a SMALL partial draw buffer in INTERNAL DMA RAM (50 lines),
-        // single-buffered; DMA2D blits each dirty area into the PSRAM framebuffer.
-        // A full-screen PSRAM draw buffer here corrupts the heap adjacent to the
-        // FB (the same PSRAM-draw-buffer lesson as the crowpanel7 DSI path).
+        // Only until draw_with_ppa() below puts its own in place, and if it cannot.
         .buffer_size = LCD_WIDTH * 50,
         .double_buffer = false,
         .hres = LCD_WIDTH,
@@ -405,9 +517,9 @@ lv_display_t *bsp_display_start(void)
         .flags = {
             // RGB888: esp_lvgl_port refuses a DMA draw buffer for anything but
             // RGB565 ("DMA buffer can be used only in display color format
-            // RGB565"), so this path uses a plain internal-RAM buffer.
+            // RGB565"), so this path uses a plain buffer (it ends up in PSRAM).
             .buff_dma = false,
-            .buff_spiram = false,   // internal RAM (see buffer_size note)
+            .buff_spiram = false,
             .sw_rotate = true,      // LVGL rotates areas → supports landscape (driver Display Orientation)
             // DPI panels scan the framebuffer out natively 16 bits at a time, so
             // LVGL's RGB565 maps straight through — NO byte swap (that's an
@@ -418,14 +530,12 @@ lv_display_t *bsp_display_start(void)
     lvgl_port_display_dsi_cfg_t dsi_cfg = { .flags = { .avoid_tearing = false } };
     s_disp = lvgl_port_add_disp_dsi(&disp_cfg, &dsi_cfg);
     if (s_disp && lvgl_port_lock(0)) {
+        draw_with_ppa(s_disp);
+        lv_display_set_rotation(s_disp, orient_to_rot(FILLA_PANEL_ORIENTATION));   // before anything is drawn this way
         lv_display_add_event_cb(s_disp, render_evt, LV_EVENT_RENDER_START, NULL);
         lv_display_add_event_cb(s_disp, render_evt, LV_EVENT_REFR_READY, NULL);
         lvgl_port_unlock();
     }
-
-    // Apply the persisted orientation (driver/web Display Orientation, default
-    // portrait) now that the display exists — comes up landscape if so configured.
-    lv_display_set_rotation(s_disp, orient_to_rot(FILLA_PANEL_ORIENTATION));
 
     if (tp) {
         lvgl_port_touch_cfg_t touch_cfg = { .disp = s_disp, .handle = tp };

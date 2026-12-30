@@ -15,6 +15,10 @@ typedef struct { uint16_t near_mm, far_mm; bool occupied; uint8_t run; bool know
 // Returns false (and uses the default limit) if the two taught distances are too close
 // to tell apart, or the wrong way round.
 bool ss_init(slot_sense_t *s, const ss_cal_t *cal);
+// What a slot nobody taught can start from: the usual full distance of those somebody did (the
+// middle one, so that one taught wrongly does not count), and the nearest empty one when that is
+// near. False when none was taught full.
+bool ss_learn(const ss_cal_t *taught, int n, ss_cal_t *out);
 // One reading. True when `occupied` changed, or was decided for the first time.
 bool ss_feed(slot_sense_t *s, uint16_t mm);
 #ifdef __cplusplus

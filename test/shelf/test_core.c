@@ -27,7 +27,7 @@ int nvs_set_blob(nvs_handle_t h, const char *k, const void *d, size_t n)
 typedef struct { uint8_t uid[8], len; bool in, sent, waiting, seen; int slot; uint32_t asked; } ftag_t;
 static uint32_t paint[2][SP_CHAIN_MAX][2][4]; static bool no_color;
 typedef struct {
-    bool blank, other, passing; uint8_t fw, node, type; uint32_t id, boot, sec; ftag_t t[4]; bool occ[2]; int keysets; sp_rx_t rx; uint8_t buf[SP_KEYS_LEN];
+    bool blank, other, passing; uint8_t fw, node, type; uint32_t id, boot, sec; ftag_t t[4]; bool occ[2]; uint16_t cal[4], learned[2]; int keysets; sp_rx_t rx; uint8_t buf[SP_KEYS_LEN];
 } board_t;
 static board_t ch[2][SP_CHAIN_MAX];
 static int len_[2], drop, frames, programmed, cloned;
@@ -35,9 +35,11 @@ static bool sel[2], can, power = true, never_read;
 static int poor_reads;                                      // this many come without the first two sectors
 static bus_frame_t fq[4096]; static int fi, fo;
 
+// One in so many, at random: every so-many-th exactly would hit a long message each time it is sent.
+static bool lost(void) { static uint32_t x = 1; x = x * 1664525u + 1013904223u; frames++; return (x >> 16) % (uint32_t)drop == 0; }
 static void up(uint32_t id, bool ext, const uint8_t *d, int n)
 {
-    if (drop && ++frames % drop == 0) return;
+    if (drop && lost()) return;
     bus_frame_t f = {.id = id, .ext = ext, .len = (uint8_t)n};
     memcpy(f.d, d, (size_t)n);
     fq[fi++ % 4096] = f;
@@ -114,7 +116,7 @@ bool bus_present(int c) { return len_[c] > 0; }
 bool bus_send(uint32_t id, const uint8_t *d, int n)
 {
     if (!can) return false;
-    if (drop && ++frames % drop == 0) return true;
+    if (drop && lost()) return true;
     for (int c = 0; c < 2; c++) for (int i = 0; i < len_[c]; i++) {
         board_t *b = &ch[c][i];
         bool mine = b->node && SP_NODE(id) == b->node;
@@ -133,7 +135,8 @@ bool bus_send(uint32_t id, const uint8_t *d, int n)
             break;
         case SP_CMD_PASS: b->passing = d[1]; b_ack(b, SP_CMD_PASS, 0, 0); break;
         case SP_CMD_ENUM_END: b->passing = false; break;
-        case SP_CMD_RESCAN: case SP_CMD_RESEND: for (int k = 0; k < 4; k++) b->t[k].sent = b->t[k].waiting = b->t[k].seen = false; break;
+        case SP_CMD_DEFAULTS: memcpy(b->learned, d + 1, 4); break;
+        case SP_CMD_RESCAN: case SP_CMD_RESEND: if (d[0] == SP_CMD_RESEND) up_msg(b, SP_MSG_CAL, (const uint8_t *)b->cal, 8); for (int k = 0; k < 4; k++) b->t[k].sent = b->t[k].waiting = b->t[k].seen = false; break;
         case SP_CMD_READ: for (int k = 0; k < 4; k++) if (!memcmp(b->t[k].uid, d + 1, 7)) b->t[k].sent = b->t[k].waiting = b->t[k].seen = false; break;
         case SP_CMD_NO_KEYS: if (never_read) break; for (int k = 0; k < 4; k++) if (b->t[k].waiting && !b->t[k].sent && !memcmp(b->t[k].uid, d + 1, 4)) tag_msg(b, &b->t[k], 1); break;
         case SP_CMD_COLOR: {
@@ -245,6 +248,10 @@ int main(void)
     shelf(3, 0); ch[0][1].type = 9; ch[0][1].fw = 1; ch[0][2].fw = 0;
     boot(); run(5); CHECK(in_order()); CHECK(programmed + cloned == 0); CHECK(ch[0][1].fw == 1 && ch[0][2].fw == 0); CHECK(strstr(s_view->note, "Bay board"));
     shelf_do(SHELF_FLASH, 2, 0); run(60); CHECK(programmed + cloned == 0);
+    // Two slots were taught: the others go by them, on every board, and after a restart with none.
+    shelf(2, 1); ch[0][0].cal[0] = 1610; ch[0][0].cal[1] = 140; ch[0][0].cal[2] = 1500; ch[0][0].cal[3] = 150;
+    boot(); run(5); CHECK(ch[0][1].learned[1] == 140 && ch[1][0].learned[1] == 140 && ch[1][0].learned[0] == SP_MM_NONE); CHECK(slot(3)->learned);
+    len_[0] = 1; memset(ch[0][0].cal, 0, sizeof(ch[0][0].cal)); memset(ch[0][0].learned, 0, 4); len_[1] = 0; boot(); run(5); CHECK(ch[0][0].learned[1] == 140);
     // Something that is not ours is left alone, and said so. Those before it work.
     shelf(3, 0); ch[0][1].other = true; boot(); run(40); CHECK(s_n == 1); CHECK(programmed + cloned == 0); CHECK(strstr(s_view->note, "board 2 on chain A"));
     shelf_do(SHELF_FLASH, 2, 0); run(60); CHECK(in_order()); CHECK(cloned == 1);
@@ -329,10 +336,12 @@ int main(void)
     no_color = true; take(0, 0, 0); run(5); put_in(0, 0, 0, 0x53, 7); run(10); CHECK(!slot(1)->looked_up); run(20); CHECK(slot(1)->looked_up && !last_color.have); no_color = false;
     uint32_t dark[4] = {5, 5, 5, 5}; PAINT(0, dark); shelf_do(SHELF_WHITE, 1, 0); run(5); CHECK(!slot(1)->white_taught && strstr(s_view->note, "too dark"));
 
-    // A bad cable: one frame in 150 is lost, both ways. It still ends up right.
-    shelf(4, 3); drop = 150; boot(); run(60);
+    // A bad cable: one frame in 150 is lost, both ways. It still ends up right, every time.
+    for (int k = 0; k < 20; k++) {
+    drop = 0; shelf(4, 3); drop = 150; boot(); run(60);
     put_in(0, 0, 0, 0x11, 4); put_in(0, 3, 1, 0x22, 7); put_in(1, 2, 0, 0x33, 7); run(400);
     CHECK(in_order()); CHECK(!strcmp(slot(1)->name, "Spool 11")); CHECK(!strcmp(slot(8)->name, "Spool 22")); CHECK(!strcmp(slot(13)->name, "Spool 33"));
+    }
     printf("core: %d checks, %d failed\n", g_run, g_fail);
     return g_fail != 0;
 }

@@ -52,6 +52,7 @@ static void apply_hostname(const char *host)
 // The Panel's board calls (main/bsp.h), as this board does them.
 void bsp_set_backlight(uint8_t pct) { bsp_cyd_backlight(pct); }
 void bsp_apply_orientation(uint8_t orient) { bsp_cyd_flip(orient == 2); }
+bool bsp_drawing_ok(void) { return true; }
 void bsp_render_stats(bsp_render_stats_t *out) { memset(out, 0, sizeof(*out)); }
 
 void app_main(void)

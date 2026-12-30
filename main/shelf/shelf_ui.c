@@ -209,7 +209,7 @@ static void draw_card(void)
     put(s_c_title, t);
     if (s_setup) {
         n = s->mm == SP_MM_NONE ? snprintf(t, sizeof(t), "Distance now: nothing in range\n") : snprintf(t, sizeof(t), "Distance now: about %d mm\n", s->mm);
-        n += snprintf(t + n, sizeof(t) - n, "Empty and full: %s\nWhite: %s\n\n", s->taught ? "taught" : "not taught yet", s->white_taught ? "taught" : "not taught yet");
+        n += snprintf(t + n, sizeof(t) - n, "Empty and full: %s\nWhite: %s\n\n", s->taught ? "taught" : s->learned ? "as your other slots" : "not taught yet", s->white_taught ? "taught" : "not taught yet");
         snprintf(t + n, sizeof(t) - n, "Empty the slot, or put a spool in, and touch the button that says which. "
                                        "For white, hold a sheet of white paper where the spool would be.");
     } else {
@@ -234,7 +234,7 @@ static void draw_card(void)
     if (s->uid[0]) n += snprintf(t + n, sizeof(t) - n, "Tag %s\n", s->uid);
     if (b->online && !(b->flags & SP_S_NFC)) n += snprintf(t + n, sizeof(t) - n, "The tag reader does not work\n");
     else if (b->online && !(b->flags & SP_S_LOOP)) n += snprintf(t + n, sizeof(t) - n, "No loop board is plugged in\n");
-    if (b->online && !s->off && s->sensor && !s->taught) n += snprintf(t + n, sizeof(t) - n, "Not taught empty and full yet\n");
+    if (b->online && !s->off && s->sensor && !s->taught && !s->learned) n += snprintf(t + n, sizeof(t) - n, "Not taught empty and full yet\n");
     if (b->online && !s->off && !s->white_taught) snprintf(t + n, sizeof(t) - n, "Not taught white yet, so it cannot measure a color\n");
     if (s_printed) { n = (int)strlen(t); char said[96]; shelf_print_said(said, sizeof(said)); snprintf(t + n, sizeof(t) - n, "\n%s", said); }
     put(s_c_more, t);
@@ -544,7 +544,7 @@ void shelf_ui_bays_refresh(void)
         const shelf_slot_t *k = &v->slot[i * 2];
         int bad = k[0].sensor ? 2 : 1;
         char t[120], how[48];
-        bool taught = (k[0].taught || k[0].off) && (k[1].taught || k[1].off), ok = false;
+        bool taught = (k[0].taught || k[0].learned || k[0].off) && (k[1].taught || k[1].learned || k[1].off), ok = false;
         if (!b->online) strcpy(how, "Not answering");
         else if (!(b->flags & SP_S_NFC)) strcpy(how, "Tag reader not working");
         else if (!(b->flags & SP_S_LOOP)) strcpy(how, "No loop board");

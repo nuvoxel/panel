@@ -34,6 +34,7 @@ void panel_c6_lock(void)
 }
 
 void panel_c6_unlock(void) { xSemaphoreGive(s_c6); }
+static volatile bool s_shared;            // Bluetooth uses the radio too
 
 #if CONFIG_FILLA_PANEL_WIFI
 
@@ -152,8 +153,22 @@ static void apply(void)
     s_want = true;
     set_model(false, NULL);
     ESP_LOGI(TAG, "joining \"%s\"", ssid);
-    if (!s_started) { esp_wifi_start(); s_started = true; }   // STA_START -> connect
+    if (!s_started) {
+        // Asleep between beacons, every answer over Wi-Fi waits for the next one. This has mains power.
+        panel_c6_lock();
+        esp_err_t e = esp_wifi_set_ps(s_shared ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+        panel_c6_unlock();
+        if (e != ESP_OK) ESP_LOGW(TAG, "power saving: %s", esp_err_to_name(e));
+        esp_wifi_start();
+        s_started = true;
+    }   // STA_START -> connect
     else esp_wifi_connect();
+}
+
+void panel_wifi_share_radio(void)
+{
+    s_shared = true;
+    if (s_inited) esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
 }
 
 static void wifi_task(void *arg)
@@ -219,6 +234,7 @@ void panel_wifi_set_hostname(const char *host)
 #else  // !CONFIG_FILLA_PANEL_WIFI
 
 void panel_wifi_start(void) {}
+void panel_wifi_share_radio(void) {}
 bool panel_wifi_available(void) { return false; }
 esp_netif_t *panel_wifi_netif(void) { return NULL; }
 void panel_wifi_set_hostname(const char *host) { (void)host; }

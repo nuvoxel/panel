@@ -1,0 +1,5 @@
+# Bench only: which tasks take the processor, for the console's "perf" (main/perf.c). Build with
+#   idf.py -B build.perf -D SDKCONFIG=build.perf/sdkconfig \
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.perf" build
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y

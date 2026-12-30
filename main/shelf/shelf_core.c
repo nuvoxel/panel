@@ -2,6 +2,7 @@
 // through a queue (shelf_do).
 #include "shelf.h"
 #include "slot_map.h"
+#include "slot_sense.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -67,6 +68,7 @@ typedef struct {
     sp_state_t st;
     bool     have_st;
     slot_map_t map;
+    ss_cal_t cal[2];                              // what its slots were taught, as it says
     // Per slot. All but white is about the spool in it now, and forgotten when it leaves.
     uint32_t light[2][4], white[2][3];            // white[s][0] 0: not taught
     bool     measured[2], plain[2], plain_asked[2];
@@ -97,6 +99,7 @@ static SemaphoreHandle_t s_mx;
 static shelf_view_t *s_view;
 static QueueHandle_t s_cmds;
 static nvs_handle_t  s_nvs;
+static ss_cal_t      s_learned;                             // what slots nobody taught go by; kept, so that a new shelf starts with it too
 
 // Spools with no tag that were lately taken out, by color: one that comes back is not new.
 #define OUT_MAX 8
@@ -294,6 +297,7 @@ static void publish(void)
             o->sensor = c->have_st && c->st.sensors & SP_N_TOF(s);
             o->color_sensor = c->have_st && c->st.sensors & SP_N_COLOR(s);
             o->taught = c->st.sensors & SP_N_CAL(s);
+            o->learned = !o->taught && s_learned.full_mm;
             o->mm = c->have_st ? c->st.mm[s] : SP_MM_NONE;
             o->state = !c->online || !c->map.known[s] ? SL_OFFLINE : c->map.occ[s] ? SL_FULL : SL_EMPTY;
             o->off = c->off[s];
@@ -359,6 +363,27 @@ static void taught_white(card_t *c, int s, const uint32_t v[4])
     note(ok ? "Slot %d now knows how white looks" : "Slot %d could not save it", n);
 }
 
+// ── what slots nobody taught go by ───────────────────────────────────────────
+static void send_learned(uint8_t node)
+{
+    uint8_t d[4];
+    if (!s_learned.full_mm) return;
+    memcpy(d, &s_learned.empty_mm, 2);
+    memcpy(d + 2, &s_learned.full_mm, 2);
+    cmd(node, SP_CMD_DEFAULTS, d, 4);
+}
+static void learn(void)
+{
+    static ss_cal_t all[SLOTS_MAX];
+    ss_cal_t now;
+    for (int i = 0; i < s_n; i++) memcpy(&all[i * 2], s_card[i].cal, sizeof(s_card[i].cal));
+    if (!ss_learn(all, s_n * 2, &now) || !memcmp(&now, &s_learned, sizeof(now))) return;
+    s_learned = now;
+    if (nvs_set_blob(s_nvs, "learned", &now, sizeof(now)) == ESP_OK) nvs_commit(s_nvs);
+    ESP_LOGI(TAG, "a slot nobody taught now counts as full at about %u mm", now.full_mm);
+    send_learned(0);
+}
+
 static void on_msg(card_t *c, const sp_rx_t *r)
 {
     const uint8_t *d = r->buf;
@@ -394,6 +419,12 @@ static void on_msg(card_t *c, const sp_rx_t *r)
     }
     case SP_MSG_TAG_GONE:
         if (r->len == 9 && d[0] <= 8 && sm_gone(&c->map, d + 1, d[0], now)) card_save(c);
+        break;
+    case SP_MSG_CAL:
+        if (r->len != SP_CAL_LEN) break;
+        for (int s = 0; s < 2; s++) { memcpy(&c->cal[s].empty_mm, d + s * 4, 2); memcpy(&c->cal[s].full_mm, d + s * 4 + 2, 2); }
+        send_learned(c->node);
+        learn();
         break;
     case SP_MSG_NEED_KEYS:
         if (r->len == 5 && (!cloud_ready() || !cloud_ask_keys(c->node, d, d[4]))) cmd(c->node, SP_CMD_NO_KEYS, d, 4);
@@ -584,6 +615,7 @@ static void number_cards(void)
     cmd(0, SP_CMD_ENUM_END, NULL, 0);
     pump(50);
     cmd(0, SP_CMD_ENUM_END, NULL, 0);
+    send_learned(0);
     for (int i = 0; i < s_n; i++)
         if (s_card[i].resend && cmd(s_card[i].node, SP_CMD_RESEND, NULL, 0)) s_card[i].resend = false;
     memset(s_locate, 0, sizeof(s_locate));
@@ -884,6 +916,8 @@ static void task(void *arg)
     int up = 0;
     uint8_t here = 0;
     size_t hn = 1;
+    size_t ln = sizeof(s_learned);
+    if (nvs_get_blob(s_nvs, "learned", &s_learned, &ln) != ESP_OK || ln != sizeof(s_learned)) memset(&s_learned, 0, sizeof(s_learned));
     s_have = nvs_get_blob(s_nvs, "here", &here, &hn) == ESP_OK && here;
     while (!s_have) {                                       // a Panel without a shelf stays here
         up = bus_power() ? up + 1 : 0;
