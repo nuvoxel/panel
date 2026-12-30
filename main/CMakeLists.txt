@@ -10,7 +10,7 @@ if(CONFIG_FILLA_PANEL_ADAPTER_MAKERA_Z1)
 endif()
 
 if(CONFIG_FILLA_PANEL_SHELF)
-  set(SHELF_SRCS "shelf/shelf_core.c" "shelf/shelf_bus.c" "shelf/shelf_cloud.c" "shelf/shelf_leds.c" "shelf/shelf_ui.c" "shelf/shelf_api.c" "shelf/shelf_print.c" "shelf/shelf_logo.c"
+  set(SHELF_SRCS "shelf/shelf_core.c" "shelf/shelf_bus.c" "shelf/shelf_cloud.c" "shelf/shelf_leds.c" "shelf/shelf_ui.c" "shelf/shelf_api.c" "shelf/shelf_print.c" "shelf/shelf_logo.c" "shelf/shelf_tags.c" "shelf/tag_link.c" "shelf/tag_item.c"
     "../bay/common/shelf_proto.c" "../bay/common/slot_map.c" "../bay/common/slot_sense.c" "../bay/common/swd.c")
   set(SHELF_DIRS "shelf" "../bay/common")
   set(SHELF_BIN "shelf/bay.bin")          # the bay boards' firmware, made by ../bay/build.sh

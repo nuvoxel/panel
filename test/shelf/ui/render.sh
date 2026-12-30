@@ -9,5 +9,5 @@ if [ ! -f "$o/liblvgl.a" ]; then
     find "$lv/src" -name '*.c' | (cd "$o" && xargs -P 8 -n 24 cc $f -c)
     ar rcs "$o/liblvgl.a" "$o"/*.o
 fi
-cc $f -g "$here/ui_test.c" "$root/main/fonts/mmk_roboto.c" "$o/liblvgl.a" -lm -o "$o/ui"
+cc $f -g "$here/ui_test.c" "$m/tag_link.c" "$m/tag_item.c" "${IDF_PATH:-$HOME/esp/esp-idf}/components/json/cJSON/cJSON.c" -I"${IDF_PATH:-$HOME/esp/esp-idf}/components/json/cJSON" "$root/main/fonts/mmk_roboto.c" "$o/liblvgl.a" -lm -o "$o/ui"
 perl -e "alarm 60; exec @ARGV" "$o/ui" "$out"     # a failed assertion in LVGL loops for ever

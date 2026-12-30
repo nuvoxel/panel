@@ -1,0 +1,94 @@
+// What nuvoxel.com says of tags and spools (tag_item.c), and the steps of putting one on the other
+// (tag_link.c). How the shelf goes through them with real slots is in test_core.c.
+#include "check.h"
+#include "tag_link.h"
+#include "cJSON.h"
+#include <string.h>
+int g_fail, g_run;
+
+static spool_item_t got[LK_CHOICES_MAX];
+static int items(const char *j, int max) { cJSON *o = cJSON_Parse(j); int n = items_read(o, got, max); cJSON_Delete(o); return n; }
+static bool one(const char *j, spool_item_t *i) { cJSON *o = cJSON_Parse(j); bool ok = item_read(o, i); cJSON_Delete(o); return ok; }
+static int uids(const char *j, tag_uid_t *u, int max) { cJSON *o = cJSON_Parse(j); int n = uids_read(o, u, max); cJSON_Delete(o); return n; }
+static tag_use_t use(const char *j) { cJSON *o = cJSON_Parse(j); tag_use_t t = tag_use(o); cJSON_Delete(o); return t; }
+
+static void reading(void)
+{
+    spool_item_t i;
+    CHECK(one("{\"id\":\"0b1c-2\",\"name\":\"PLA Basic\",\"brand\":null,\"material\":\"PLA\",\"colorName\":\"Jade White\",\"colorHex\":\"#Ff8000\",\"percent\":63.6,\"where\":\"R1 Bay 1\",\"tags\":2,\"why\":\"here\"}", &i));
+    CHECK(!strcmp(i.name, "PLA Basic") && !i.brand[0] && i.has_color && i.r == 255 && i.g == 128 && !i.b && i.percent == 64 && i.tags == 2 && i.why == WHY_HERE && !strcmp(i.where, "R1 Bay 1"));
+    CHECK(one("{\"id\":\"a\",\"name\":7,\"colorHex\":\"#12345\",\"percent\":900,\"tags\":-3,\"where\":null,\"why\":\"x\"}", &i) && !strcmp(i.name, "Spool") && !i.has_color && i.percent == -1 && !i.tags && !i.why);
+    CHECK(one("{\"id\":\"a\",\"colorHex\":\"#12345g\"}", &i) && !i.has_color);
+    CHECK(!one("null", &i) && !one("{}", &i) && !one("{\"id\":\"\"}", &i) && !one("{\"id\":\"a\\\"b\"}", &i) && !one("{\"id\":\"0123456789012345678901234567890123456789\"}", &i));
+    CHECK(items("{\"items\":[{\"id\":\"a\"},5,{\"id\":\"b\",\"why\":\"here\"},{\"x\":1},{\"id\":\"c\"}]}", 24) == 3 && !strcmp(got[0].id, "b") && !strcmp(got[1].id, "a") && !strcmp(got[2].id, "c"));
+    CHECK(items("{\"items\":[{\"id\":\"a\"},{\"id\":\"b\"},{\"id\":\"c\"}]}", 2) == 2); CHECK(items("{\"items\":[]}", 24) == 0 && items("{\"items\":{}}", 24) == -1 && items("nonsense", 24) == -1);
+    CHECK(use("{\"tagUse\":\"free\"}") == TU_FREE && use("{\"tagUse\":\"linked\"}") == TU_LINKED && use("{\"tagUse\":\"changing_id\"}") == TU_CHANGING);
+    CHECK(use("{}") == TU_NONE && use("{\"tagUse\":null}") == TU_NONE && use("{\"tagUse\":\"new\"}") == TU_NONE && use("x") == TU_NONE);
+
+    tag_uid_t u[3];
+    CHECK(uids("{\"v\":1,\"uids\":[\"A1F42536\",\"04a1b2c3d4e5f6\",\"E004010012345678\",\"11223344\"]}", u, 3) == 3 && u[0].len == 4 && u[0].b[0] == 0xA1 && u[1].len == 7 && u[1].b[1] == 0xA1 && u[2].len == 8 && u[2].b[7] == 0x78);
+    CHECK(!uids("{\"v\":1}", u, 3) && !uids("{\"uids\":[\"A1F42536\"]}", u, 3) && !uids("{\"v\":1,\"uids\":[\"A1F4253\",\"A1:F4:25\",\"\",{},\"E00401001234567800\"]}", u, 3) && !uids("7", u, 3));
+
+    char t[6];
+    text_copy(t, sizeof(t), "abcd\303\251"); CHECK(!strcmp(t, "abcd")); text_copy(t, sizeof(t), "abc\303\251"); CHECK(!strcmp(t, "abc\303\251")); text_copy(t, sizeof(t), "a\nb"); CHECK(!strcmp(t, "a b")); text_copy(t, sizeof(t), NULL); CHECK(!t[0]);
+    CHECK(text_fits("PLA", "pla basic") && text_fits("Bambu Lab", "Bambu") && text_fits("", "PLA") && text_fits("PLA-CF", "PLA")); CHECK(!text_fits("PET", "PETG") && !text_fits("PLA", "PETG"));
+
+    // A tag from another filament: nothing it says counts. From another color of it: only the color does not.
+    spool_item_t on = {.brand = "Polymaker", .material = "PETG", .color = "Teal"};
+    spool_info_t f = {.nozzle_min = 190, .bed = 35, .brand = "Bambu Lab", .color = "Jade White", .code = "A00", .made = "May 1, 2024"}, was = f;
+    item_info(&on, "PLA", &f); CHECK(!f.nozzle_min && !f.bed && !strcmp(f.brand, "Polymaker") && !strcmp(f.color, "Teal") && !f.code[0] && !f.made[0]);
+    on = (spool_item_t){.brand = "Bambu Lab", .material = "PLA", .color = "Red"}; f = was; item_info(&on, "PLA Basic", &f); CHECK(f.nozzle_min == 190 && f.bed == 35 && !strcmp(f.color, "Red") && !f.code[0]);
+    on.color[0] = 0; f = was; item_info(&on, "PLA", &f); CHECK(!memcmp(&f, &was, sizeof(f)));
+}
+
+static lk_t L;
+static lk_see_t S;
+static lk_answer_t A;
+static uint32_t T = 1000;
+static bool next(int what) { lk_act_t a; memset(&A, 0, sizeof(A)); if (!lk_next(&L, &a) || (int)a.what != what) return false; A.to = a; return true; }
+static void see(const char *uid, int u, const char *item)
+{
+    S.here = true; S.n = 1;
+    S.in = (lk_tag_t){.use = (uint8_t)u, .known = true};
+    strcpy(S.in.uid, uid); strcpy(S.in.is.id, item);
+    S.tag[0] = S.in;
+}
+static void wait(uint32_t ms) { for (uint32_t t = 0; t < ms; t += 500) { T += 500; lk_tick(&L, &S, T); } }
+static void linked(void)                                    // to where the first side is on spool "a"
+{
+    see("11", TU_FREE, ""); lk_link(&L, 1, "11", "a", false, T); CHECK(next(LKA_LINK) && !A.to.move && !strcmp(A.to.item, "a"));
+    A.has_item = true; strcpy(A.item.id, "a"); strcpy(A.item.material, "PLA"); lk_answer(&L, &A, T); CHECK(L.v.state == LK_SIDE); see("11", TU_LINKED, "a");
+}
+
+static void steps(void)
+{
+    // No choices is an answer too. Without one, the reason; it goes by itself.
+    see("11", TU_FREE, ""); lk_offer(&L, 1, "11", T); CHECK(next(LKA_CHOICES)); CHECK(!next(LKA_CHOICES)); lk_answer(&L, &(lk_answer_t){.to = {.what = LKA_CHOICES, .seq = L.seq}}, T); CHECK(L.v.state == LK_CHOICES && !L.v.n);
+    lk_no(&L, T); CHECK(L.v.state == LK_IDLE);
+    static const lk_said_t bad[] = {LA_NOT_YET, LA_NO_ANSWER, LA_CHANGING, LA_NO_ITEM};
+    for (int i = 0; i < 4; i++) { lk_link(&L, 1, "11", "a", false, T); CHECK(next(LKA_LINK)); A.said = bad[i]; lk_answer(&L, &A, T); CHECK(L.v.state == LK_FAILED && L.v.why[0]); wait(LK_SAID_MS + 1000); CHECK(L.v.state == LK_IDLE); }
+    lk_offer(&L, 1, "11", T); CHECK(next(LKA_CHOICES)); wait(LK_WAIT_MS + 1000); CHECK(L.v.state == LK_IDLE);
+    // An answer to an earlier question is not taken for this one's.
+    lk_offer(&L, 1, "11", T); CHECK(next(LKA_CHOICES)); lk_answer_t old = A; lk_offer(&L, 2, "22", T); lk_answer(&L, &old, T); CHECK(L.v.state == LK_ASKING); lk_no(&L, T); CHECK(!next(LKA_CHOICES));
+
+    // It stays open about a minute, longer only for a tag being looked up.
+    linked(); wait(LK_SIDE_MS - 1000); CHECK(L.v.state == LK_SIDE); wait(1500); CHECK(L.v.state == LK_IDLE);
+    linked(); wait(LK_SIDE_MS - 5000); see("22", TU_FREE, ""); S.tag[0].known = false; wait(10000); CHECK(L.v.state == LK_SIDE); S.tag[0].known = true; wait(500); CHECK(L.v.state == LK_LINKING && next(LKA_LINK) && !strcmp(A.to.uid, "22") && !strcmp(A.to.item, "a"));
+    A.has_item = true; A.item = L.v.item; lk_answer(&L, &A, T); CHECK(L.v.state == LK_DONE); wait(LK_DONE_MS + 1000); CHECK(L.v.state == LK_IDLE);
+    // Lifted out a moment: nothing. For long: over.
+    linked(); S.here = false; wait(LK_AWAY_MS - 1000); CHECK(L.v.state == LK_SIDE); S.here = true; wait(1000); S.here = false; wait(LK_AWAY_MS - 1000); CHECK(L.v.state == LK_SIDE); wait(3000); CHECK(L.v.state == LK_IDLE);
+    // Its own tag from before, on the other side.
+    linked(); see("22", TU_LINKED, "a"); wait(500); CHECK(L.v.state == LK_DONE && !next(LKA_LINK)); lk_no(&L, T);
+    // One ID in two slots is never linked, nor one whose use is not known.
+    linked(); see("22", TU_FREE, ""); S.tag[0].twice = true; wait(5000); CHECK(L.v.state == LK_SIDE && !next(LKA_LINK)); see("22", TU_NONE, ""); wait(5000); CHECK(L.v.state == LK_SIDE); lk_no(&L, T);
+    // A tag that says it is another filament: asked first.
+    linked(); see("22", TU_FREE, ""); strcpy(S.tag[0].is.material, "PETG"); wait(500); CHECK(L.v.state == LK_SURE && !next(LKA_LINK)); lk_no(&L, T); wait(5000); CHECK(L.v.state == LK_SIDE); lk_no(&L, T);
+    linked(); wait(500); lk_yes(&L, T); CHECK(L.v.state == LK_SIDE); see("22", TU_FREE, ""); strcpy(S.tag[0].is.material, "PETG"); wait(500); lk_yes(&L, T); CHECK(next(LKA_LINK) && !A.to.move);
+    // The first tag turns out to be on another: moved only when told to.
+    see("11", TU_FREE, ""); lk_link(&L, 1, "11", "a", false, T); CHECK(next(LKA_LINK)); A.said = LA_ON_OTHER; A.has_item = true; strcpy(A.item.name, "B"); lk_answer(&L, &A, T); CHECK(L.v.state == LK_ON_OTHER && !strcmp(L.v.other.name, "B") && !next(LKA_LINK));
+    lk_yes(&L, T); CHECK(next(LKA_LINK) && A.to.move && !strcmp(A.to.item, "a"));
+    // Two spools in the slot while the list is open.
+    see("11", TU_FREE, ""); lk_offer(&L, 1, "11", T); S.clash = 1; wait(500); CHECK(L.v.state == LK_FAILED); S.clash = 0; lk_no(&L, T); lk_no(&L, T); lk_yes(&L, T); lk_pick(&L, "a", T); CHECK(L.v.state == LK_IDLE);
+}
+
+int main(void) { reading(); steps(); printf("link: %d checks, %d failed\n", g_run, g_fail); return g_fail != 0; }

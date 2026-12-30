@@ -43,7 +43,8 @@ before you power one.
 ## With a filament shelf
 
 [NuVoxel Shelf](hardware/shelf/README.md) is a rack that reads each spool's NFC tag, senses
-which slots are full and lights up the one you want. It plugs into the same Panel and needs
+which slots are full and lights up the one you want. A spool without a tag can have a sticker of
+your own: put it on, touch the slot and say which spool it is. It plugs into the same Panel and needs
 no other firmware. The bay boards' own firmware is in `bay/`; the Panel carries it and
 updates them.
 

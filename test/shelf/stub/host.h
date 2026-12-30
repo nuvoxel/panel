@@ -26,10 +26,10 @@ typedef void *SemaphoreHandle_t;
 #define xSemaphoreGive(m) (void)(m)
 #define vTaskDelay(t) (g_us += (t) * 1000)
 #define xTaskCreatePinnedToCore(...) (void)task
-typedef struct { size_t sz; int n; char d[16][32]; } q_t, *QueueHandle_t;
-static inline QueueHandle_t xQueueCreate(int n, size_t s) { (void)n; q_t *q = calloc(1, sizeof(*q)); q->sz = s; return q; }
+typedef struct { size_t sz; int n; char d[16][64]; } q_t, *QueueHandle_t;
+static inline QueueHandle_t xQueueCreate(int n, size_t s) { (void)n; q_t *q = calloc(1, sizeof(*q)); assert(s <= 64); q->sz = s; return q; }
 static inline int xQueueSend(QueueHandle_t q, const void *p, int t) { (void)t; if (q->n == 16) return 0; memcpy(q->d[q->n++], p, q->sz); return 1; }
-static inline int xQueueReceive(QueueHandle_t q, void *p, int t) { (void)t; if (!q->n) return 0; memcpy(p, q->d[0], q->sz); memmove(q->d, q->d + 1, sizeof(q->d) - 32); q->n--; return 1; }
+static inline int xQueueReceive(QueueHandle_t q, void *p, int t) { (void)t; if (!q->n) return 0; memcpy(p, q->d[0], q->sz); memmove(q->d, q->d + 1, sizeof(q->d) - 64); q->n--; return 1; }
 typedef int nvs_handle_t;
 #define NVS_READWRITE 0
 #define nvs_open(a, b, c) (*(c) = 1, ESP_OK)
