@@ -24,9 +24,11 @@ const char *c6_image_check(const uint8_t *img, size_t n, char ver[32])
     return NULL;
 }
 void c6_note_version(const char *v) { strlcpy(s_i.version, v, sizeof(s_i.version)); }
+const char *c6_version(void) { return s_i.version; }
 
 #if CONFIG_ESP_HOSTED_ENABLED || CONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE
 #include "esp_hosted.h"
+#include "fiq_report.h"
 #include "esp_hosted_ota.h"
 #include "ota.h"
 #include "panel_wifi.h"
@@ -102,7 +104,74 @@ bool c6_update_start(uint8_t *img, size_t n)
     free(j); free(img);
     return false;
 }
+
+// ── the one the Panel carries ────────────────────────────────────────────────
+#include "c6/c6_image.h"
+#include "esp_heap_caps.h"
+#include "esp_hosted_host_fw_ver.h"
+#include "esp_ota_ops.h"
+#include "miniz.h"
+#include "nvs.h"
+_Static_assert(C6_IMAGE_MAJOR == ESP_HOSTED_VERSION_MAJOR_1 && C6_IMAGE_MINOR == ESP_HOSTED_VERSION_MINOR_1 &&
+               C6_IMAGE_PATCH == ESP_HOSTED_VERSION_PATCH_1, "main/c6 is not the C6 firmware of this esp_hosted: run tools/build-c6.sh");
+extern const uint8_t c6_z[] asm("_binary_network_adapter_z_start"), c6_z_end[] asm("_binary_network_adapter_z_end");
+#define TRIES 2
+
+static uint8_t *unpack(void)
+{
+    uint8_t *img = heap_caps_malloc(C6_IMAGE_SIZE, MALLOC_CAP_SPIRAM);
+    tinfl_decompressor *d = heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM);
+    size_t in = (size_t)(c6_z_end - c6_z), out = C6_IMAGE_SIZE;
+    bool ok = false;
+    if (img && d) {
+        tinfl_init(d);
+        ok = tinfl_decompress(d, c6_z, &in, img, img, &out, TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF | TINFL_FLAG_COMPUTE_ADLER32) == TINFL_STATUS_DONE && out == C6_IMAGE_SIZE;
+    }
+    free(d);
+    if (!ok) { free(img); img = NULL; }
+    return img;
+}
+// Counts the tries for this version, so that a C6 that will not take it is not asked at every start.
+static bool may_try(void)
+{
+    nvs_handle_t h;
+    uint32_t ours = C6_IMAGE_MAJOR << 16 | C6_IMAGE_MINOR << 8 | C6_IMAGE_PATCH, was = 0;
+    uint8_t n = 0;
+    if (nvs_open("fp_c6", NVS_READWRITE, &h) != ESP_OK) return false;
+    nvs_get_u32(h, "ver", &was);
+    if (was == ours) nvs_get_u8(h, "tries", &n);
+    bool ok = n < TRIES;
+    if (ok) ok = nvs_set_u32(h, "ver", ours) == ESP_OK && nvs_set_u8(h, "tries", n + 1) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+static void auto_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(45000));                  // Wi-Fi, Bluetooth and the machine first
+    // The link to the C6 is only up when the Panel uses its Wi-Fi or Bluetooth.
+    while (!is_transport_tx_ready()) vTaskDelay(pdMS_TO_TICKS(10000));
+    c6_info_t i;
+    for (int k = 0; k < 3; k++) { c6_info(&i); if (i.version[0]) break; vTaskDelay(pdMS_TO_TICKS(3000)); }
+    if (!c6_is_older(i.version, C6_IMAGE_MAJOR, C6_IMAGE_MINOR, C6_IMAGE_PATCH)) { ESP_LOGI(TAG, "the C6 runs %s: up to date", i.version); fiq_report_caps_changed(); vTaskDelete(NULL); }
+    // Not while the Panel's own firmware is on trial, nor during a job or another update.
+    char why[96];
+    esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+    while ((esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY) ||
+           ota_in_progress() || ota_gate(why, sizeof(why))) vTaskDelay(pdMS_TO_TICKS(10000));
+    if (!may_try()) say("The C6 would not take its new firmware.");
+    else {
+        uint8_t *img = unpack();
+        char ver[32];
+        const char *bad = img ? c6_image_check(img, C6_IMAGE_SIZE, ver) : "The C6 firmware in this image is damaged.";
+        if (bad) { free(img); say(bad); }
+        else c6_update_start(img, C6_IMAGE_SIZE);
+    }
+    vTaskDelete(NULL);
+}
+void c6_update_auto(void) { xTaskCreate(auto_task, "c6_auto", 4096, NULL, 2, NULL); }   // internal stack: it writes NVS
 #else
+void c6_update_auto(void) {}
 void c6_info(c6_info_t *o) { *o = s_i; }
 bool c6_update_start(uint8_t *img, size_t n) { (void)n; free(img); return false; }
 #endif

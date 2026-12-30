@@ -27,7 +27,7 @@ int nvs_set_blob(nvs_handle_t h, const char *k, const void *d, size_t n)
 typedef struct { uint8_t uid[8], len; bool in, sent, waiting, seen; int slot; uint32_t asked; } ftag_t;
 static uint32_t paint[2][SP_CHAIN_MAX][2][4]; static bool no_color;
 typedef struct {
-    bool blank, other, passing; uint8_t fw, node; uint32_t id, boot, sec; ftag_t t[4]; bool occ[2]; int keysets; sp_rx_t rx; uint8_t buf[SP_KEYS_LEN];
+    bool blank, other, passing; uint8_t fw, node, type; uint32_t id, boot, sec; ftag_t t[4]; bool occ[2]; int keysets; sp_rx_t rx; uint8_t buf[SP_KEYS_LEN];
 } board_t;
 static board_t ch[2][SP_CHAIN_MAX];
 static int len_[2], drop, frames, programmed, cloned;
@@ -129,7 +129,7 @@ bool bus_send(uint32_t id, const uint8_t *d, int n)
         case SP_CMD_ENUM_BEGIN: b->node = 0; b->passing = false; break;
         case SP_CMD_ASSIGN:
             if ((b->node && b->node != d[1]) || !dio_low(c, i)) break;
-            b->node = d[1]; b_ack(b, SP_CMD_ASSIGN, 0, i + 1 < len_[c]);
+            b->node = d[1]; b_ack(b, SP_CMD_ASSIGN, 0, SP_ASSIGN_ARG(b->type, i + 1 < len_[c]));
             break;
         case SP_CMD_PASS: b->passing = d[1]; b_ack(b, SP_CMD_PASS, 0, 0); break;
         case SP_CMD_ENUM_END: b->passing = false; break;
@@ -240,6 +240,11 @@ int main(void)
     // All out of date.
     shelf(3, 0); for (int i = 0; i < 3; i++) ch[0][i].fw = 0;
     boot(); run(5); CHECK(in_order()); CHECK(programmed == 1 && cloned == 2);
+    // Boards of a kind this Panel has no firmware for are counted, never written to, whatever
+    // version they say; nor is a bay board behind one, which only it could program.
+    shelf(3, 0); ch[0][1].type = 9; ch[0][1].fw = 1; ch[0][2].fw = 0;
+    boot(); run(5); CHECK(in_order()); CHECK(programmed + cloned == 0); CHECK(ch[0][1].fw == 1 && ch[0][2].fw == 0); CHECK(strstr(s_view->note, "Bay board"));
+    shelf_do(SHELF_FLASH, 2, 0); run(60); CHECK(programmed + cloned == 0);
     // Something that is not ours is left alone, and said so. Those before it work.
     shelf(3, 0); ch[0][1].other = true; boot(); run(40); CHECK(s_n == 1); CHECK(programmed + cloned == 0); CHECK(strstr(s_view->note, "board 2 on chain A"));
     shelf_do(SHELF_FLASH, 2, 0); run(60); CHECK(in_order()); CHECK(cloned == 1);

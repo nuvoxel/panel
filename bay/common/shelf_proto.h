@@ -10,7 +10,7 @@ extern "C" {
 
 #define SP_BITRATE        250000
 #define SP_VERSION        1          // a card with another protocol version is flashed, not talked to
-#define SP_BAY_FW         22          // the bay firmware's version: raise it with every change to the bay code
+#define SP_BAY_FW         23          // the bay firmware's version: raise it with every change to the bay code
 
 // ── Identifiers ──────────────────────────────────────────────────────────────
 // 11-bit: kind (6 bits) then node (5 bits). Node 0 is every card; 1-12 are the bays
@@ -37,6 +37,14 @@ typedef struct { uint32_t uid; uint8_t proto, fw, flags, reset; } sp_hello_t;
 #define SP_HELLO_F_NEXT   0x01       // something is plugged into its BUS OUT
 void sp_hello_pack(const sp_hello_t *h, uint8_t d[8]);
 void sp_hello_unpack(const uint8_t d[8], sp_hello_t *h);
+
+// What kind of board it is, in its answer to SP_CMD_ASSIGN: bit 0 says something is plugged
+// in after it, the rest is its type. A new board gets the next number, never one used before,
+// and a line in the table of shelf_core.c with the firmware the Panel carries for it.
+enum { SP_TYPE_BAY = 0 };
+#define SP_ASSIGN_ARG(type, next) ((uint8_t)((type) << 1 | ((next) ? 1 : 0)))
+#define SP_ASSIGN_NEXT(arg)       ((arg) & 1)
+#define SP_ASSIGN_TYPE(arg)       ((uint8_t)((arg) >> 1))
 
 // ── Commands ─────────────────────────────────────────────────────────────────
 enum {

@@ -49,6 +49,7 @@ static esp_err_t h_get(httpd_req_t *req)
         cJSON_AddStringToObject(j, "chain", b->node > SP_CHAIN_MAX ? "B" : "A");
         cJSON_AddNumberToObject(j, "position", (b->node - 1) % SP_CHAIN_MAX + 1);
         cJSON_AddBoolToObject(j, "online", b->online);
+        cJSON_AddStringToObject(j, "type", shelf_board_name(b->type));
         cJSON_AddNumberToObject(j, "firmware", b->fw);
         cJSON_AddBoolToObject(j, "reader", b->flags & SP_S_NFC);
         cJSON_AddBoolToObject(j, "loop", b->flags & SP_S_LOOP);
@@ -257,6 +258,7 @@ void shelf_caps(cJSON *caps)
         cJSON_AddNumberToObject(o, "position", (b->node - 1) % SP_CHAIN_MAX + 1);
         cJSON_AddBoolToObject(o, "online", b->online);
         if (!b->online) continue;                 // what is on it is not known now
+        cJSON_AddStringToObject(o, "type", shelf_board_name(b->type));
         cJSON_AddNumberToObject(o, "firmware", b->fw);
         cJSON_AddBoolToObject(o, "reader", b->flags & SP_S_NFC);
         cJSON_AddBoolToObject(o, "antenna", b->flags & SP_S_LOOP);

@@ -6,6 +6,9 @@
 #include "sdkconfig.h"
 #include "usb_kind.h"
 
+// The P4 Panel's. The Relay's USB is a link of its own (relay/main/relay_usb.c).
+#define USB_PORT (CONFIG_FILLA_PANEL_Z1_LINK_USB && CONFIG_IDF_TARGET_ESP32P4)
+
 #define USB_DEVS 4              // through a hub; the hub itself is not counted
 
 typedef struct {
@@ -23,7 +26,7 @@ uint32_t usb_port_version(void);                  // changes with the list
 struct cJSON;
 void     usb_port_caps(struct cJSON *caps);       // for nuvoxel.com
 
-#if CONFIG_FILLA_PANEL_Z1_LINK_USB
+#if USB_PORT
 #include "usb/usb_host.h"
 // ── for drivers. attach, detach and tick run on the port's task ──
 typedef struct {

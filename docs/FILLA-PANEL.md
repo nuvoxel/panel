@@ -890,7 +890,9 @@ FillaPanel, the fix is the keypad's: update the C6 to an esp_hosted 2.12.x slave
 Bluetooth (ESP32-C6 `network_adapter.bin`, SDIO, BT over SDIO, NimBLE HCI) — over USB to
 the C6, or host-driven as `c6_ota.c` does. That is a separate, deliberate step:
 `POST /api/v1/c6` with the image as the body (`main/c6_update.c`), refused unless the machine
-is idle; `GET /api/v1/c6` says what the C6 runs. Nothing updates it by itself.
+is idle; `GET /api/v1/c6` says what the C6 runs. The Panel's firmware carries the matching C6 firmware
+(`main/c6/`, made by `tools/build-c6.sh`) and brings an older C6 up to it by itself, about a
+minute after a start and only while the machine is idle.
 
 **Untested:** all of it on hardware — the factory C6's Bluetooth, pairing and bonding with a
 real Xbox Series or 8BitDo pad, their actual Report Maps and advertising (a pad that puts

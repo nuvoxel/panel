@@ -37,6 +37,7 @@
 #include "esp_flash.h"
 #include "esp_ota_ops.h"
 #include "panel_wifi.h"
+#include "c6_update.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "mqtt_client.h"
@@ -282,6 +283,7 @@ static cJSON *capabilities(void)
     cJSON_AddNumberToObject(hw, "psramMB", (double)((heap_caps_get_total_size(MALLOC_CAP_SPIRAM) + (1 << 19)) >> 20));
     cJSON_AddBoolToObject(hw, "ethernet", m.eth_up);
     cJSON_AddBoolToObject(hw, "wifi", panel_wifi_available());
+    if (c6_version()[0]) cJSON_AddStringToObject(hw, "wifiFirmware", c6_version());
     cJSON *scr = cJSON_AddObjectToObject(caps, "display"), *tch = cJSON_AddObjectToObject(caps, "touch");
     cJSON_AddBoolToObject(scr, "detected", bsp_has_display());
     if (bsp_has_display()) { cJSON_AddNumberToObject(scr, "width", LCD_HEIGHT); cJSON_AddNumberToObject(scr, "height", LCD_WIDTH); }
@@ -818,7 +820,12 @@ static void cloud_task(void *arg)
     (void)arg;
     uint32_t seen = UINT32_MAX;
     int64_t last_status = 0, last_tel = 0, last_reg = 0;
-    static EXT_RAM_BSS_ATTR char caps_sent[8192];   // panel, hardware, shelf, machine, gamepad and printer
+#if CONFIG_FILLA_PANEL_SHELF
+    static EXT_RAM_BSS_ATTR char caps_sent[8192];
+#else
+    static EXT_RAM_BSS_ATTR char caps_sent[3072];
+#endif
+      // panel, hardware, shelf, machine, gamepad and printer
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(250));
         panel_model_t m;

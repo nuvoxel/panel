@@ -4,7 +4,7 @@
 #include "cJSON.h"
 #include "esp_log.h"
 
-#if CONFIG_FILLA_PANEL_Z1_LINK_USB
+#if USB_PORT
 #include "esp_attr.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"

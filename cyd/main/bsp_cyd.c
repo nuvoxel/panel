@@ -140,3 +140,6 @@ lv_display_t *bsp_cyd_start(void)
     ESP_LOGI(TAG, "screen up, touch %s", s_touch ? "up" : "missing");
     return s_disp;
 }
+
+bool bsp_has_display(void) { return true; }          // this board always comes with one
+const char *bsp_touch_chip(void) { return ""; }

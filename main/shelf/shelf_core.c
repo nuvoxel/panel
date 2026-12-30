@@ -18,6 +18,19 @@
 static const char *TAG = "shelf";
 extern const uint8_t BAY_IMAGE[] asm("_binary_bay_bin_start"), BAY_IMAGE_END[] asm("_binary_bay_bin_end");
 
+// The boards this firmware carries the firmware of. Whenever the boards are counted, each that
+// runs another version than the one here is given this one.
+typedef struct { uint8_t type, fw; const char *name; const uint8_t *image, *end; } board_fw_t;
+static const board_fw_t BOARDS[] = {
+    {SP_TYPE_BAY, SP_BAY_FW, "bay", BAY_IMAGE, BAY_IMAGE_END},
+};
+static const board_fw_t *board_fw(uint8_t type)             // NULL: a board newer than this firmware
+{
+    for (size_t i = 0; i < sizeof(BOARDS) / sizeof(BOARDS[0]); i++) if (BOARDS[i].type == type) return &BOARDS[i];
+    return NULL;
+}
+const char *shelf_board_name(uint8_t type) { const board_fw_t *b = board_fw(type); return b ? b->name : "unknown"; }
+
 #define OFFLINE_MS   8000            // a card says how it is every second; reading a tag can hold it up
 #define MISMATCH_MS  25000
 #define POOR_MAX     5               // reads without the parts that name a spool, before it is sent as it is
@@ -47,7 +60,7 @@ typedef struct {
 
 typedef struct {
     uint32_t id, heard, mismatch;
-    uint8_t  node, fw;
+    uint8_t  node, fw, type;                      // type: SP_TYPE_*
     bool     online, resend;
     bool     off[2];
     char     label[2][16];
@@ -274,7 +287,7 @@ static void publish(void)
     v->bays = s_n;
     for (int i = 0; i < s_n; i++) {
         const card_t *c = &s_card[i];
-        v->bay[i] = (shelf_bay_t){.online = c->online, .node = c->node, .fw = c->fw, .flags = c->st.flags, .id = c->id,
+        v->bay[i] = (shelf_bay_t){.online = c->online, .node = c->node, .fw = c->fw, .type = c->type, .flags = c->st.flags, .id = c->id,
                                   .tags = c->st.tags, .unplaced = sm_unplaced(&c->map) != NULL};
         for (int s = 0; s < 2; s++) {
             shelf_slot_t *o = &v->slot[i * 2 + s];
@@ -557,10 +570,11 @@ static void number_cards(void)
             if (k->id != s_ack.id) { memset(k, 0, sizeof(*k)); k->id = s_ack.id; k->resend = true; card_load(k); }
             k->node = node;
             k->fw = s_ack.fw;
+            k->type = SP_ASSIGN_TYPE(s_ack.arg);
             k->online = true;
             k->heard = now_ms();
             s_on_chain[c]++;
-            if (!s_ack.arg) break;                          // nothing after it
+            if (!SP_ASSIGN_NEXT(s_ack.arg)) break;                          // nothing after it
             if (i + 1 == SP_CHAIN_MAX || !ask(node, node, SP_CMD_PASS, &on, 1, 3, 500)) break;
         }
         bus_select(c, false);
@@ -577,13 +591,21 @@ static void number_cards(void)
 }
 
 // Program the board at a position (from 0) on a chain: the first one from here, any other
-// from the one before it. NULL when done.
+// from the one before it, which copies its own: so that must be the same type and up to date.
+// NULL when done.
 static const char *program(int chain, int pos, bool force, bool *not_blank)
 {
     *not_blank = false;
+    const card_t *first = &s_card[chain ? s_on_chain[0] : 0];
+    bool known = pos < s_on_chain[chain];                   // else it has not said what it is
+    uint8_t type = known ? first[pos].type : pos ? first[pos - 1].type : SP_TYPE_BAY;
+    const board_fw_t *b = board_fw(type);
+    if (!b) return "this Panel does not know this kind of board: update the Panel";
+    if (pos && first[pos - 1].type != type) return "the board before it is of another kind and cannot program it";
+    if (pos && first[pos - 1].fw != b->fw) return "the board before it needs its own update first";
     note("Programming bay board %d on chain %c", pos + 1, 'A' + chain);
     publish();
-    if (pos == 0) return bus_program(chain, BAY_IMAGE, (uint32_t)(BAY_IMAGE_END - BAY_IMAGE), force, not_blank);
+    if (pos == 0) return bus_program(chain, b->image, (uint32_t)(b->end - b->image), force, not_blank);
     uint8_t before = (uint8_t)(chain * SP_CHAIN_MAX + pos), f = force;
     if (!ask(before, before, SP_CMD_CLONE, &f, 1, 1, 90000)) return "the board before it did not finish";
     *not_blank = s_ack.result == SP_E_NOT_BLANK;
@@ -623,12 +645,14 @@ static void enumerate(void)
         publish();
         int chain = -1, pos = 0;
         bool force = false, not_blank;
-        for (int i = 0; i < s_n && chain < 0; i++)          // in order: each is updated from the one before
-            if (s_card[i].fw != SP_BAY_FW && !tried(s_card[i].id)) {
+        for (int i = 0; i < s_n && chain < 0; i++) {        // in order: each is updated from the one before
+            const board_fw_t *b = board_fw(s_card[i].type);
+            if ((!b || s_card[i].fw != b->fw) && !tried(s_card[i].id)) {
                 chain = i >= s_on_chain[0];
                 pos = chain ? i - s_on_chain[0] : i;
                 force = true;
             }
+        }
         static uint32_t gone[2];                            // when a silent board was last tried
         for (int c = 0; c < 2 && chain < 0; c++)
             if (s_tail[c] && s_on_chain[c] < SP_CHAIN_MAX && (!gone[c] || now_ms() - gone[c] > 5000)) { chain = c; pos = s_on_chain[c]; gone[c] = now_ms(); }

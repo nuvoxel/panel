@@ -52,7 +52,7 @@ typedef struct {
 
 typedef struct {
     bool     online;
-    uint8_t  node, fw, flags;    // flags: SP_S_*
+    uint8_t  node, fw, type, flags;    // type: SP_TYPE_*, flags: SP_S_*
     uint32_t id;
     uint8_t  tags;               // tags answering
     bool     unplaced;           // one of them could be in either slot
@@ -71,6 +71,7 @@ typedef struct {
 void     shelf_start(void);
 bool     shelf_present(void);
 uint32_t shelf_version(void);
+const char *shelf_board_name(uint8_t type);             // "bay"
 void     shelf_view(shelf_view_t *out);
 
 typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHELF_RESCAN, SHELF_ENUMERATE, SHELF_FLASH, SHELF_USE, SHELF_NAME, SHELF_REMOVE } shelf_cmd_t;

@@ -130,7 +130,7 @@ static void command(const uint8_t *d, uint8_t n, bool mine)
     case SP_CMD_ASSIGN:
         if (n < 2 || (s_node && s_node != d[1]) || d[1] < 1 || d[1] > SP_NODES || digitalRead(PIN_ID_IN) != LOW) break;
         s_node = d[1];
-        ack(SP_CMD_ASSIGN, SP_OK, next_there());
+        ack(SP_CMD_ASSIGN, SP_OK, SP_ASSIGN_ARG(SP_TYPE_BAY, next_there()));
         break;
     case SP_CMD_PASS: if (mine && n > 1) { pass(d[1]); ack(SP_CMD_PASS, SP_OK); } break;
     case SP_CMD_ENUM_END: pass(false); s_state_due = true; break;

@@ -2,9 +2,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "sdkconfig.h"
+#include "usb_port.h"
 
-#if CONFIG_FILLA_PANEL_Z1_LINK_USB
+#if USB_PORT
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"

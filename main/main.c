@@ -20,6 +20,7 @@
 #include "panel_model.h"
 #include "machine_adapter.h"
 #include "usb_port.h"
+#include "c6_update.h"
 #include "fiq_report.h"
 #include "ui_demo.h"
 #include "panel_id.h"
@@ -149,6 +150,7 @@ void app_main(void)
     spoolman_start();     // a Spoolman on this network, for nuvoxel.com to sync with
     gateway_start();      // other machines on the network, status only (and Zebra labels)
 #endif
+    c6_update_auto();     // the C6's firmware comes with the Panel's
     console_start();
 #if CONFIG_FILLA_PANEL_SHELF && !CONFIG_FILLA_PANEL_UI_DEMO
     shelf_api_start();

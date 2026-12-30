@@ -80,7 +80,7 @@ void usb_scanner_code(const char *code)
     xQueueSend(s_q, c, 0);
 }
 
-#if CONFIG_FILLA_PANEL_Z1_LINK_USB
+#if USB_PORT
 // ── the scanner ──────────────────────────────────────────────────────────────
 static usb_transfer_t *s_in;
 static volatile bool s_run, s_back;               // s_back: the transfer is ours again

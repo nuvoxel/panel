@@ -25,6 +25,9 @@ This firmware includes or derives from:
   (github.com/nuvoxel/scan), Copyright (c) 2025-2026 NuVoxel, MIT License.
 * The distance sensor's set-up values (bay/src/sensors.cpp) are from GP2AP03VT00F_Arduino
   (github.com/xorbit/GP2AP03VT00F_Arduino), MIT License.
+* The ESP32-C6's firmware (main/c6/network_adapter.z) is the co-processor example of Espressif's
+  esp_hosted 2.13.1, unchanged, Copyright Espressif Systems, Apache License 2.0, with ESP-IDF's
+  Wi-Fi and Bluetooth libraries. tools/build-c6.sh makes it.
 * nv_update (github.com/nuvoxel/nv-update), Apache License 2.0, built in as a
   component.
 

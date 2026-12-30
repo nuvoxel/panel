@@ -16,6 +16,10 @@ if(CONFIG_FILLA_PANEL_SHELF)
   set(SHELF_BIN "shelf/bay.bin")          # the bay boards' firmware, made by ../bay/build.sh
 endif()
 
+if(CONFIG_ESP_HOSTED_ENABLED)
+  set(C6_BIN "c6/network_adapter.z")      # the C6's firmware, made by ../tools/build-c6.sh
+endif()
+
 idf_component_register(
     SRCS "main.c" "bsp_ws43.c" "eth.c" "halo.c" "ui.c" "gateway.c" "spoolman.c" "spoolman_rules.c" "zebra_hs.c" "lp.c" "gw_bambu.c" "bambu_status.c" "bambu_slot.c" "ruida_proto.c" "prusa_status.c" "flashforge_status.c" "http_once.c" "gw_sdcp.c" "sdcp_proto.c" "ui_demo.c" "nuvoxel_logo.c" "fp_icons.c"
          "fonts/mmk_roboto.c" "fonts/mmk_lucide.c"
@@ -24,7 +28,7 @@ idf_component_register(
          "gamepad.c" "gp_ble.c" "gp_hid.c" "rgp.c"
          ${ADAPTER_SRCS} ${SHELF_SRCS}
     INCLUDE_DIRS "." ${ADAPTER_DIRS} ${SHELF_DIRS}
-    EMBED_FILES ${SHELF_BIN}
+    EMBED_FILES ${SHELF_BIN} ${C6_BIN}
     # Bambu Lab's CAs (from ha-bambulab; BBL CA matches what the H2D presents)
     EMBED_TXTFILES "certs/bambu_ca.pem"
     REQUIRES nvs_flash esp_netif esp_event lwip esp_timer esp_eth
