@@ -20,7 +20,7 @@ idf_component_register(
     SRCS "main.c" "bsp_ws43.c" "eth.c" "halo.c" "ui.c" "gateway.c" "spoolman.c" "spoolman_rules.c" "zebra_hs.c" "lp.c" "gw_bambu.c" "bambu_status.c" "bambu_slot.c" "ruida_proto.c" "prusa_status.c" "flashforge_status.c" "http_once.c" "gw_sdcp.c" "sdcp_proto.c" "ui_demo.c" "nuvoxel_logo.c" "fp_icons.c"
          "fonts/mmk_roboto.c" "fonts/mmk_lucide.c"
          "panel_model.c" "gcode_scan.c" "fiq_report.c"
-         "panel_id.c" "usb_port.c" "usb_kind.c" "usb_printer.c" "usb_scanner.c" "machine_choice.c" "machine_view.c" "netcfg.c" "prefs.c" "ota.c" "update.c" "webapi.c" "panel_wifi.c" "mdns_lite.c" "console.c" "logbuf.c" "memstat.c" "psram_task.c" "screenshot.c" "crash.c"
+         "panel_id.c" "usb_port.c" "usb_kind.c" "usb_printer.c" "usb_scanner.c" "machine_choice.c" "machine_view.c" "netcfg.c" "prefs.c" "ota.c" "update.c" "webapi.c" "panel_wifi.c" "c6_update.c" "mdns_lite.c" "console.c" "logbuf.c" "memstat.c" "psram_task.c" "screenshot.c" "crash.c"
          "gamepad.c" "gp_ble.c" "gp_hid.c" "rgp.c"
          ${ADAPTER_SRCS} ${SHELF_SRCS}
     INCLUDE_DIRS "." ${ADAPTER_DIRS} ${SHELF_DIRS}

@@ -41,6 +41,7 @@
 #include "store/config/ble_store_config.h"
 #include "gp_hid.h"
 #include "panel_wifi.h"
+#include "c6_update.h"
 #include "lp.h"
 
 static const char *TAG = "gp_ble";
@@ -623,9 +624,13 @@ static bool bring_up(void)
     if (!have_ver) {
         // Either the C6 is not answering at all, or its slave predates the version RPC.
         ESP_LOGW(TAG, "the C6 did not report its esp_hosted version");
+        c6_note_version("");
     } else {
         ESP_LOGI(TAG, "C6 co-processor: esp_hosted %lu.%lu.%lu", (unsigned long)v.major1,
                  (unsigned long)v.minor1, (unsigned long)v.patch1);
+        char ver[32];
+        snprintf(ver, sizeof(ver), "%lu.%lu.%lu", (unsigned long)v.major1, (unsigned long)v.minor1, (unsigned long)v.patch1);
+        c6_note_version(ver);
     }
     // esp_hosted >= 2.5.2 slaves keep the controller off until the host enables it;
     // older ones run it from boot and have no RPC for it (it would time out).
