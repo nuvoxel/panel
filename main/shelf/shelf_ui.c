@@ -23,7 +23,7 @@
 #define C_BLUE   lv_color_hex(0x2F6BFF)
 #define C_WARN   lv_color_hex(0xFFB020)
 
-enum { B_CLOSE, B_SETUP, B_BACK, B_EMPTY, B_FULL, B_WHITE, B_FORGET, B_USE, B_PRINT, B_N };
+enum { B_CLOSE, B_SETUP, B_BACK, B_EMPTY, B_FULL, B_WHITE, B_FORGET, B_USE, B_PRINT, B_SPOOL, B_SIDE, B_OFF, B_N };
 typedef struct { lv_obj_t *box, *color, *num, *mat, *name, *info; } tile_t;
 static lv_font_t *F_XS, *F_S, *F_M, *F_L, *F_XL;
 static lv_obj_t *s_title, *s_net, *s_grid, *s_big, *s_sub;
@@ -40,6 +40,16 @@ static void draw_code(void);
 static lv_obj_t *s_pick, *s_p_note, *s_p_btn[SHELF_PRINTERS];   // the printers to choose from, over the card
 static shelf_printer_t s_printer[SHELF_PRINTERS];
 static char s_last[40];                           // the one used last: first and blue
+static lk_view_t *s_l;                            // putting a tag on a spool, as it stands
+static void make_link(lv_obj_t *card);
+static void ask_off(void);
+static void hide_link(void);
+static bool new_tag(const shelf_slot_t *s) { return s->tagged && s->use == TU_FREE && !s->clash && !s->name[0] && !s->material[0]; }
+// Why its tag cannot be used, "" when it can.
+static const char *tag_wrong(const shelf_slot_t *s)
+{
+    return !s->tagged ? "" : s->clash == CLASH_TWO_SPOOLS ? "Tags of two spools are read here" : s->clash == CLASH_TWO_SLOTS ? "This tag is read in two slots at once" : s->use == TU_CHANGING ? LK_CHANGING_ID : "";
+}
 static bool s_setup;                              // the card shows how to teach the slot, not its spool
 static shelf_view_t *s_v;
 static const char *sn(int slot) { return s_v->slot[slot - 1].at; }
@@ -273,7 +283,7 @@ static void draw_card(void)
         n = snprintf(t, sizeof(t), "%s\n",
             s->state == SL_OFFLINE ? (b->online ? "Its distance sensor does not work" : "Its bay board does not answer") :
             s->off ? "Not used" : s->state == SL_EMPTY ? "Empty" : !s->tagged ? (b->unplaced ? "A spool. Its tag could be either slot's" : s->plain ? "A spool with no tag" : "A spool, no tag read yet") :
-            s->name[0] ? full_name(s) : s->looked_up ? "A tag nuvoxel.com does not know" : s_n.cloud ? "Looking its tag up" : "Its name needs nuvoxel.com");
+            s->name[0] ? full_name(s) : tag_wrong(s)[0] ? tag_wrong(s) : new_tag(s) ? "New tag. It is not on one of your spools yet" : s->looked_up ? "A tag nuvoxel.com does not know" : s_n.cloud ? "Looking its tag up" : "Its name needs nuvoxel.com");
         if (s->material[0]) n += snprintf(t + n, sizeof(t) - n, "%s\n", s->material);
         info_text(&s->info, true, t + n, sizeof(t) - n);
     }
@@ -290,6 +300,7 @@ static void draw_card(void)
     n = 0;
     t[0] = 0;
     if (s->uid[0]) n += snprintf(t + n, sizeof(t) - n, "Tag %s\n", s->uid);
+    if (s->name[0] && tag_wrong(s)[0]) n += snprintf(t + n, sizeof(t) - n, "%s\n", tag_wrong(s));
     if (b->online && !(b->flags & SP_S_NFC)) n += snprintf(t + n, sizeof(t) - n, "The tag reader does not work\n");
     else if (b->online && !(b->flags & SP_S_LOOP)) n += snprintf(t + n, sizeof(t) - n, "No loop board is plugged in\n");
     if (b->online && !s->off && s->sensor && !s->taught && !s->learned) n += snprintf(t + n, sizeof(t) - n, "Not taught empty and full yet\n");
@@ -298,6 +309,12 @@ static void draw_card(void)
     put(s_c_more, t);
     show(s_c_more, !s_setup);
     for (int i = 0; i < B_N; i++) show(s_c_btn[i], i == B_CLOSE || (i == B_SETUP ? !s_setup : i == B_PRINT ? !s_setup && s->state == SL_FULL && (s->material[0] || s->name[0]) && s_n.cloud : s_setup));
+    bool tag = !s_setup && s->state == SL_FULL && s->tagged && s_n.cloud;
+    bool print = !lv_obj_has_flag(s_c_btn[B_PRINT], LV_OBJ_FLAG_HIDDEN);
+    show(s_c_btn[B_SPOOL], tag && s->use == TU_FREE && !s->clash);
+    lv_obj_set_x(s_c_btn[B_SPOOL], print ? 236 : 118);
+    show(s_c_btn[B_SIDE], tag && s->use == TU_LINKED && s->item[0] && !s->clash);
+    show(s_c_btn[B_OFF], tag && s->use == TU_LINKED && s->item[0]);
     show(s_c_color, picture);
     spool_color(s_c_color, s);
     show(s_card, true);
@@ -313,9 +330,15 @@ static void open_card(int slot, bool setup)
     lv_textarea_set_text(s_c_name, s_v->slot[slot - 1].label);
     lv_obj_move_foreground(s_card);                              // over the settings too
     shelf_do(SHELF_LOCATE, s_open, 30);
+    hide_link();
     draw_card();
 }
-static void on_tile(lv_event_t *e) { open_card((int)(intptr_t)lv_event_get_user_data(e), false); }
+static void on_tile(lv_event_t *e)
+{
+    int n = (int)(intptr_t)lv_event_get_user_data(e);
+    open_card(n, false);
+    if (s_n.cloud && n <= s_v->bays * 2 && s_v->slot[n - 1].state == SL_FULL && new_tag(&s_v->slot[n - 1])) shelf_do(SHELF_OFFER, n, 0);
+}
 
 static void named(const char *t) { if (s_open) shelf_name(s_open, t); }
 static void on_name(lv_event_t *e) { (void)e; keyboard(s_c_name, named); }
@@ -392,6 +415,9 @@ static void on_button(lv_event_t *e)
     case B_USE:   shelf_do(SHELF_USE, s_open, s_open <= s_v->bays * 2 && s_v->slot[s_open - 1].off); break;
     case B_WHITE: shelf_do(SHELF_WHITE, s_open, 0); break;
     case B_PRINT: if (s_open && s_open <= s_v->bays * 2) ask_printer(s_card, &s_v->slot[s_open - 1]); break;
+    case B_SPOOL: shelf_do(SHELF_OFFER, s_open, 0); break;
+    case B_SIDE:  shelf_do(SHELF_SIDE, s_open, 0); break;
+    case B_OFF:   ask_off(); break;
     case B_SETUP: s_setup = true; draw_card(); break;
     case B_BACK:  s_setup = false; draw_card(); break;
     }
@@ -421,8 +447,11 @@ static void make_card(lv_obj_t *scr)
     lv_obj_add_event_cb(s_c_name, on_name, LV_EVENT_CLICKED, NULL);
 #define B(id, x, y, w, t, c) s_c_btn[id] = button_at(s_card, x, y, w, y > 100 ? 64 : 48, t, c, on_button, id)
     B(B_USE, 440, 66, 130, "In use", C_LINE);
-    B(B_SETUP, 24, 296, 130, "Set up", C_LINE);
-    B(B_PRINT, 166, 296, 150, "Print label", C_LINE);
+    B(B_SETUP, 24, 296, 84, "Set up", C_LINE);
+    B(B_PRINT, 118, 296, 108, "Print label", C_LINE);
+    B(B_SPOOL, 118, 296, 210, "Which spool is this?", C_BLUE);
+    B(B_SIDE, 236, 296, 168, "Add the other side", C_LINE);
+    B(B_OFF, 414, 296, 160, "Take this tag off", C_LINE);
     B(B_EMPTY, 24, 296, 122, "Teach empty", C_LINE);
     B(B_FULL, 154, 296, 104, "Teach full", C_LINE);
     B(B_WHITE, 266, 296, 122, "Teach white", C_LINE);
@@ -431,7 +460,164 @@ static void make_card(lv_obj_t *scr)
     B(B_CLOSE, 584, 296, 130, "Close", C_BLUE);
 #undef B
     make_pick(s_card);
+    make_link(s_card);
     show(s_card, false);
+}
+
+// ── putting a tag on a spool (tag_link.h), over the card ─────────────────────
+#define ROW_H 68
+typedef struct { lv_obj_t *box, *color, *name, *more, *why; } choice_t;
+static lv_obj_t *s_link, *s_l_title, *s_l_text, *s_l_note, *s_l_color, *s_l_list, *s_l_yes, *s_l_no;
+static choice_t s_choice[LK_CHOICES_MAX];
+static char s_l_ids[LK_CHOICES_MAX][40];                    // what the rows are, as they were drawn
+static uint32_t s_l_seen;
+static bool s_l_off;                                        // it asks whether to take the tag off
+
+static void item_color(lv_obj_t *o, const spool_item_t *i)
+{
+    shelf_slot_t s = {.has_color = i->has_color, .r = i->r, .g = i->g, .b = i->b};
+    spool_color(o, &s);
+}
+static void on_choice(lv_event_t *e) { shelf_link_pick(s_l_ids[(int)(intptr_t)lv_event_get_user_data(e)]); }
+static void draw_choices(void)
+{
+    for (int i = 0; i < LK_CHOICES_MAX; i++) {
+        choice_t *c = &s_choice[i];
+        if (i >= s_l->n) { if (c->box) show(c->box, false); continue; }
+        const spool_item_t *it = &s_l->choice[i];
+        if (!c->box) {                                      // most have few spools without a tag
+            c->box = box(s_l_list, 0, i * (ROW_H + 8), 690, ROW_H, C_LINE, 10);
+            lv_obj_add_flag(c->box, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_opa(c->box, LV_OPA_70, LV_STATE_PRESSED);
+            lv_obj_set_style_border_color(c->box, C_BLUE, 0);
+            lv_obj_add_event_cb(c->box, on_choice, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+            c->color = spool(c->box, 10, 8, 50);
+            c->name = text(c->box, 76, 8, 0, F_M, C_TEXT);
+            c->more = text(c->box, 76, 39, 390, F_S, C_DIM);
+            c->why = text(c->box, 476, 39, 196, F_S, C_DIM);
+            lv_obj_set_style_text_align(c->why, LV_TEXT_ALIGN_RIGHT, 0);
+            lv_obj_set_size(c->name, 596, lv_font_get_line_height(F_M));
+            lv_label_set_long_mode(c->name, LV_LABEL_LONG_DOT);
+        }
+        snprintf(s_l_ids[i], sizeof(s_l_ids[i]), "%s", it->id);
+        char left[16] = "", t[96];
+        if (it->percent >= 0) snprintf(left, sizeof(left), "%d%% left", it->percent);
+        snprintf(t, sizeof(t), "%s%s%s", it->where, it->where[0] && left[0] ? " \u00b7 " : "", left);
+        if (!t[0]) snprintf(t, sizeof(t), "%s", it->color[0] ? it->color : it->material);
+        put(c->name, it->name);
+        put(c->more, t);
+        put(c->why, it->why == WHY_HERE ? "Recorded here" : it->why == WHY_TAG ? "Matches the tag" : it->why == WHY_COLOR ? "Close in color" : "");
+        lv_obj_set_style_text_color(c->why, it->why == WHY_HERE ? C_TEXT : C_DIM, 0);
+        lv_obj_set_style_border_width(c->box, it->why == WHY_HERE ? 2 : 0, 0);
+        item_color(c->color, it);
+        show(c->box, true);
+    }
+}
+static void draw_link(void)
+{
+    const lk_view_t *l = s_l;
+    lk_state_t st = s_l_off ? LK_IDLE : l->state;
+    if (st == LK_IDLE && !s_l_off) { show(s_link, false); return; }
+    char t[256] = "", title[48] = "";
+    const char *yes = NULL, *no = "Close";
+    const spool_item_t *of = &l->item;
+    spool_item_t off = {0};
+    if (s_l_off) {
+        const shelf_slot_t *s = &s_v->slot[s_open - 1];
+        off = (spool_item_t){.has_color = s->has_color, .r = s->r, .g = s->g, .b = s->b};
+        of = &off;
+        strcpy(title, "Take this tag off?");
+        snprintf(t, sizeof(t), "The tag is on %s. The spool stays on nuvoxel.com, and the tag can be put on another one.", full_name(s));
+        yes = "Take it off"; no = "Keep it";
+    }
+    bool list = st == LK_CHOICES && l->n;
+    switch (st) {
+    case LK_IDLE: break;
+    case LK_ASKING:  strcpy(title, "Which spool is this?"); strcpy(t, "Getting your spools from nuvoxel.com"); no = "Not now"; break;
+    case LK_CHOICES:
+        strcpy(title, "Which spool is this?"); no = "Not now";
+        if (!l->n) strcpy(t, "None of your spools is on nuvoxel.com yet. Add this one there, then touch the slot again.");
+        break;
+    case LK_LINKING: strcpy(title, "Saving"); snprintf(t, sizeof(t), "%s", l->item.name); no = NULL; break;
+    case LK_ON_OTHER:
+        strcpy(title, "Move this tag?"); of = &l->other; yes = "Move it here"; no = "No";
+        snprintf(t, sizeof(t), "This tag is on %s. Move it here?%s%s", l->other.name, l->item.name[0] ? "\n\nIt will then be on " : "", l->item.name);
+        break;
+    case LK_SURE:
+        strcpy(title, "The same spool?"); of = &l->other; yes = "Yes, add it"; no = "No";
+        snprintf(t, sizeof(t), "This tag says %s. Add it to %s all the same?", l->other.name[0] ? l->other.name : "it is another filament", l->item.name);
+        break;
+    case LK_SIDE:
+        strcpy(title, "Turn it around"); no = "Skip";
+        snprintf(t, sizeof(t), "%s\n\nTurn it around to add the other side. Put a tag there first if it has none.", l->item.name);
+        break;
+    case LK_DONE:    strcpy(title, "Done"); snprintf(t, sizeof(t), "%s\n\nBoth sides are on it.", l->item.name); break;
+    case LK_FAILED:  strcpy(title, "That did not work"); snprintf(t, sizeof(t), "%s.", l->why); break;
+    }
+    put(s_l_title, title);
+    put(s_l_text, t);
+    put(s_l_note, st == LK_SIDE ? l->why : "");
+    bool picture = !list && (s_l_off || (st == LK_LINKING && l->item.name[0]) || st == LK_ON_OTHER || st == LK_SURE || st == LK_SIDE || st == LK_DONE);
+    show(s_l_color, picture);
+    item_color(s_l_color, of);
+    lv_obj_set_x(s_l_text, picture ? 198 : 24);
+    lv_obj_set_width(s_l_text, picture ? 516 : 690);
+    show(s_l_text, !list);
+    show(s_l_list, list);
+    if (st == LK_CHOICES) draw_choices();
+    show(s_l_yes, yes != NULL);
+    if (yes) button_put(s_l_yes, yes);
+    show(s_l_no, no != NULL);
+    if (no) button_put(s_l_no, no);
+    // Beside the title when the list needs the rest.
+    lv_obj_set_pos(s_l_no, 584, list ? 12 : 296);
+    lv_obj_set_height(s_l_no, list ? 48 : 64);
+    show(s_link, true);
+}
+static void hide_link(void) { s_l_off = false; show(s_link, false); if (s_l->state != LK_IDLE) shelf_do(SHELF_NO, 0, 0); }
+static void ask_off(void) { if (s_open < 1 || s_open > s_v->bays * 2) return; s_l_off = true; draw_link(); }
+static void on_link(lv_event_t *e)
+{
+    bool yes = lv_event_get_user_data(e) != NULL;
+    if (s_l_off) {
+        s_l_off = false;
+        if (yes) shelf_do(SHELF_UNLINK, s_open, 0);
+        draw_link();
+    } else shelf_do(yes ? SHELF_YES : SHELF_NO, 0, 0);
+}
+static void link_tick(void)
+{
+    if (shelf_link_version() == s_l_seen) return;
+    lk_state_t was = s_l->state;
+    s_l_seen = shelf_link_version();
+    shelf_link_view(s_l);
+    if (s_l->state != LK_IDLE) {
+        s_l_off = false;
+        lv_display_trigger_activity(NULL);
+        // Its card is under it: opened now if this was not started here, or the spool went to the slot beside it.
+        if (s_l->slot && s_l->slot != s_open && s_l->slot <= s_v->bays * 2) { keyboard(NULL, NULL); s_open = s_l->slot; s_setup = s_printed = false; lv_obj_move_foreground(s_card); }
+        show(s_pick, false);
+        s_setup = false;
+        draw_card();
+    }
+    if (s_l->state == LK_CHOICES && was != LK_CHOICES) lv_obj_scroll_to_y(s_l_list, 0, LV_ANIM_OFF);
+    draw_link();
+}
+static void make_link(lv_obj_t *card)
+{
+    s_l = calloc(1, sizeof(*s_l));
+    s_link = box(card, 0, 0, W - 64, 376, C_TILE, 16);
+    lv_obj_add_flag(s_link, LV_OBJ_FLAG_CLICKABLE);
+    s_l_title = text(s_link, 24, 16, 540, F_L, C_TEXT);
+    s_l_color = spool(s_link, 24, 76, 150);
+    s_l_text = text(s_link, 24, 76, 0, F_M, C_TEXT);
+    s_l_note = text(s_link, 198, 252, 516, F_S, C_WARN);
+    s_l_list = box(s_link, 24, 72, 706, 300, C_TILE, 0);
+    lv_obj_add_flag(s_l_list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(s_l_list, LV_DIR_VER);
+    s_l_yes = button_at(s_link, 410, 296, 162, 64, "", C_BLUE, on_link, 1);
+    s_l_no = button_at(s_link, 584, 296, 130, 64, "", C_LINE, on_link, 0);
+    show(s_link, false);
 }
 
 // ── a barcode was scanned ────────────────────────────────────────────────────
@@ -807,9 +993,10 @@ static void draw(void)
         lv_obj_set_style_border_color(k->box, s->located ? C_BLUE : off ? C_WARN : is_full ? C_TILE : C_LINE, 0);
         show(k->color, is_full);
         spool_color(k->color, s);
-        put_mat(k->mat, off ? (b->online ? "No sensor" : "Offline") : !is_full ? "" : s->material[0] ? s->material : s->tagged && !s->looked_up && s_n.cloud ? "Reading" : "Spool");
+        put_mat(k->mat, off ? (b->online ? "No sensor" : "Offline") : !is_full ? "" : s->material[0] ? s->material : s->tagged && !s->looked_up && s_n.cloud ? "Reading" : s_lay.mini && new_tag(s) ? "New tag" : "Spool");
         bool logo = s_all && i < CARD_LOGO && tile_logo(i, s);
-        put(k->name, s->off && !off ? "Not used" : !is_full ? "" : s->name[0] ? logo ? s->name : full_name(s) : !s->tagged ? (b->unplaced ? "Which slot is its tag in?" : s->plain ? "No tag" : "No tag read") : s->looked_up ? "Unknown tag" : s->uid);
+        const char *clash = s->clash == CLASH_TWO_SPOOLS ? "Two spools' tags" : s->clash ? "Tag is in two slots" : NULL;
+        put(k->name, is_full && clash ? clash : s->off && !off ? "Not used" : !is_full ? "" : s->name[0] ? logo ? s->name : full_name(s) : !s->tagged ? (b->unplaced ? "Which slot is its tag in?" : s->plain ? "No tag" : "No tag read") : new_tag(s) ? "New tag" : s->use == TU_CHANGING ? "Tag can't be used" : s->looked_up ? "Unknown tag" : s->uid);
         if (k->info) { if (is_full) info_text(&s->info, s_all, t, sizeof(t)); else t[0] = 0; put(k->info, t); }
         lv_obj_set_style_text_color(k->mat, off ? C_WARN : C_TEXT, 0);
     }
@@ -852,6 +1039,7 @@ static void tick(lv_timer_t *t)
         if (!lv_obj_has_flag(s_pick, LV_OBJ_FLAG_HIDDEN)) draw_pick();
         if (s_printed) draw_card();
     }
+    link_tick();
     if (shelf_version() == s_seen && !memcmp(&n, &s_n, sizeof(n))) {
         if (chips_changed()) draw();
         return;

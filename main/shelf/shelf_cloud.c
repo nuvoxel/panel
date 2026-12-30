@@ -145,7 +145,7 @@ static void scan(const job_t *j, cloud_result_t *r)
     cJSON_free(body);
     r->ok = o != NULL;
     const char *s;
-    if ((s = cJSON_GetStringValue(cJSON_GetObjectItem(o, "itemName")))) strlcpy(r->name, s, sizeof(r->name));
+    if ((s = cJSON_GetStringValue(cJSON_GetObjectItem(o, "itemName")))) text_copy(r->name, sizeof(r->name), s);
     if ((s = cJSON_GetStringValue(cJSON_GetObjectItem(o, "material")))) strlcpy(r->material, s, sizeof(r->material));
     if ((s = cJSON_GetStringValue(cJSON_GetObjectItem(o, "colorHex")))) {
         if (*s == '#') s++;
@@ -158,7 +158,19 @@ static void scan(const job_t *j, cloud_result_t *r)
             r->b = (uint8_t)(nibble(s[4]) << 4 | nibble(s[5]));
         }
     }
-    tag_info(cJSON_GetObjectItem(o, "nfcParsedData"), &r->info);
+    const cJSON *parsed = cJSON_GetObjectItem(o, "nfcParsedData");
+    tag_info(parsed, &r->info);
+    r->use = tag_use(o);
+    spool_item_t *on = heap_caps_malloc(sizeof(*on), MALLOC_CAP_SPIRAM);
+    if (on && r->use == TU_LINKED && item_read(cJSON_GetObjectItem(o, "item"), on)) {
+        const char *m = cJSON_GetStringValue(cJSON_GetObjectItem(parsed, "material"));
+        strlcpy(r->item, on->id, sizeof(r->item));
+        item_info(on, m ? m : "", &r->info);
+        if (!r->name[0]) strlcpy(r->name, on->name, sizeof(r->name));
+        if (!r->material[0]) strlcpy(r->material, on->material, sizeof(r->material));
+        if (!r->has_color && on->has_color) { r->has_color = true; r->r = on->r; r->g = on->g; r->b = on->b; }
+    }
+    free(on);
     // What the catalog calls them, for a tag that does not say.
     if (!r->info.brand[0] && (s = cJSON_GetStringValue(cJSON_GetObjectItem(o, "brand")))) strlcpy(r->info.brand, s, sizeof(r->info.brand));
     if (!r->info.color[0] && (s = cJSON_GetStringValue(cJSON_GetObjectItem(o, "colorName")))) strlcpy(r->info.color, s, sizeof(r->info.color));

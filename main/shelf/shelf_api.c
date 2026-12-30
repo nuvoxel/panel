@@ -1,11 +1,14 @@
 // The shelf over HTTP and on the serial console, beside the Panel's own (webapi.c, console.c).
 //
 //   GET  /api/v1/shelf     what is in it, and how each board is
-//   POST /api/v1/shelf     {"do": "locate"|"teach"|"white"|"color"|"rescan"|"find"|"program"|"name"|"use", ...}
+//   POST /api/v1/shelf     {"do": "locate"|"teach"|"white"|"color"|"rescan"|"find"|"program"|"name"|"use"|"link"|"unlink", ...}
 //                          locate: slot, seconds. teach: slot, as ("empty"|"full"|"nothing").
 //                          white: slot, with white paper in it. color: slot. program: chain ("A"|"B"), bay (from 1).
 //                          name: slot, as (the name, "" for none). use: slot, as ("yes"|"no").
 //                          identify: board (its id) or slot, seconds: blinks that board's white lights.
+//                          link: slot, item (a spool's id on nuvoxel.com), move (true: also from another spool).
+//                          Then the spool's other side can be added, as on the screen. unlink: slot. How it
+//                          went is in "link" of the GET.
 //                          Needs the admin token if one is set.
 //   shelf ...              the same on the console; "shelf" alone lists it
 #include "shelf.h"
@@ -31,6 +34,24 @@ static shelf_view_t *view(void)
     return v;
 }
 static const char *state_word(slot_state_t s) { return s == SL_FULL ? "full" : s == SL_EMPTY ? "empty" : "offline"; }
+
+// Putting a tag on a spool, while that is going on.
+static void add_link(cJSON *o)
+{
+    lk_view_t *l = heap_caps_malloc(sizeof(*l), MALLOC_CAP_SPIRAM);
+    if (!l) return;
+    shelf_link_view(l);
+    if (l->state != LK_IDLE) {
+        cJSON *j = cJSON_AddObjectToObject(o, "link");
+        cJSON_AddStringToObject(j, "step", lk_state_word(l->state));
+        cJSON_AddNumberToObject(j, "slot", l->slot);
+        if (l->uid[0]) cJSON_AddStringToObject(j, "tag", l->uid);
+        if (l->item.name[0]) cJSON_AddStringToObject(j, "spool", l->item.name);
+        if (l->state == LK_ON_OTHER) cJSON_AddStringToObject(j, "onSpool", l->other.name);
+        if (l->why[0]) cJSON_AddStringToObject(j, "message", l->why);
+    }
+    free(l);
+}
 
 static esp_err_t h_get(httpd_req_t *req)
 {
@@ -83,6 +104,9 @@ static esp_err_t h_get(httpd_req_t *req)
             if (k->plain) cJSON_AddBoolToObject(j, "noTag", true);
             if (!k->tagged) continue;
             cJSON_AddStringToObject(j, "tag", k->uid);
+            if (tag_use_word(k->use)) cJSON_AddStringToObject(j, "tagUse", tag_use_word(k->use));
+            if (k->item[0]) cJSON_AddStringToObject(j, "itemId", k->item);
+            if (k->clash) cJSON_AddStringToObject(j, "tagProblem", k->clash == CLASH_TWO_SPOOLS ? "two_spools" : "in_two_slots");
             cJSON_AddStringToObject(j, "name", k->name);
             cJSON_AddStringToObject(j, "material", k->material);
             const spool_info_t *f = &k->info;
@@ -96,6 +120,7 @@ static esp_err_t h_get(httpd_req_t *req)
         }
     }
     free(v);
+    add_link(o);
     char *s = cJSON_PrintUnformatted(o);
     cJSON_Delete(o);
     httpd_resp_set_type(req, "application/json");
@@ -130,7 +155,7 @@ static const char *identify(const char *board, int seconds)
 }
 
 // From nuvoxel.com. layout: {v: 1, name, cols, rows, bays: [{board, col, row, names: [left, right]}]}, cols 0
-// when the shelf is in no rack. locate: {board, seconds}.
+// when the shelf is in no rack. locate: {board, seconds}. tags: {v: 1, uids: [...]}, tags whose spool changed.
 void shelf_message(const char *what, const cJSON *o)
 {
     if (!strcmp(what, "locate")) {
@@ -138,6 +163,12 @@ void shelf_message(const char *what, const cJSON *o)
         const cJSON *s = cJSON_GetObjectItem(o, "seconds");
         const char *why = b ? identify(b, cJSON_IsNumber(s) ? s->valueint : 15) : "no board named";
         if (why) ESP_LOGW("shelf", "locate: %s", why);
+        return;
+    }
+    if (!strcmp(what, "tags")) {
+        tag_uid_t *u = heap_caps_malloc(sizeof(*u) * TAG_UIDS_MAX, MALLOC_CAP_SPIRAM);
+        if (u) shelf_tags_changed(u, uids_read(o, u, TAG_UIDS_MAX));
+        free(u);
         return;
     }
     const cJSON *v = cJSON_GetObjectItem(o, "v"), *cols = cJSON_GetObjectItem(o, "cols"), *rows = cJSON_GetObjectItem(o, "rows"), *b;
@@ -165,6 +196,24 @@ void shelf_message(const char *what, const cJSON *o)
     } else if (cols->valueint) { free(m); return; }         // not one this can show
     shelf_set_rack(m);
     free(m);
+}
+
+// Put the tag in a slot on a spool, or (item NULL) take it off the one it is on. NULL: under way.
+static const char *link(int slot, const char *item, bool move)
+{
+    shelf_view_t *v = view();
+    if (!v) return "Busy. Try again.";
+    const shelf_slot_t k = slot >= 1 && slot <= v->bays * 2 ? v->slot[slot - 1] : (shelf_slot_t){0};
+    bool there = slot >= 1 && slot <= v->bays * 2;
+    free(v);
+    if (!there) return "Which one? Give its number.";
+    if (!k.tagged) return "No tag is read in this slot.";
+    if (!item) return !k.item[0] ? "This tag is not on a spool." : shelf_do(SHELF_UNLINK, slot, 0) ? NULL : "Busy. Try again.";
+    if (!item_id_ok(item)) return "Which spool? Give its id on nuvoxel.com.";
+    if (k.use == TU_CHANGING) return "This tag changes its ID, so it can't be used.";
+    if (k.use == TU_NONE) return "nuvoxel.com has not said yet what this tag is on.";
+    if (k.clash) return k.clash == CLASH_TWO_SPOOLS ? "Tags of two spools are read in this slot." : "This tag is read in two slots at once.";
+    return shelf_link(slot, item, move) ? NULL : "Busy. Try again.";
 }
 
 // NULL when it was passed on, else what is wrong with it.
@@ -212,7 +261,10 @@ static esp_err_t h_post(httpd_req_t *req)
     const char *as = cJSON_GetStringValue(cJSON_GetObjectItem(o, "as")), *chain = cJSON_GetStringValue(cJSON_GetObjectItem(o, "chain"));
     const cJSON *slot = cJSON_GetObjectItem(o, what && !strcmp(what, "program") ? "bay" : "slot"), *sec = cJSON_GetObjectItem(o, "seconds");
     const char *board = cJSON_GetStringValue(cJSON_GetObjectItem(o, "board"));
-    const char *why = what && !strcmp(what, "identify") && board ? identify(board, cJSON_IsNumber(sec) ? sec->valueint : 15)
+    bool on = what && !strcmp(what, "link"), off = what && !strcmp(what, "unlink");
+    const char *item = cJSON_GetStringValue(cJSON_GetObjectItem(o, "item"));
+    const char *why = on || off ? link(cJSON_IsNumber(slot) ? slot->valueint : 0, off ? NULL : item ? item : "", cJSON_IsTrue(cJSON_GetObjectItem(o, "move")))
+                    : what && !strcmp(what, "identify") && board ? identify(board, cJSON_IsNumber(sec) ? sec->valueint : 15)
                     : what ? run(what, cJSON_IsNumber(slot) ? slot->valueint : 0, cJSON_IsNumber(sec) ? sec->valueint : 30, as ? as : "", chain ? chain : "")
                            : "Send {\"do\": ...}.";
     cJSON_Delete(o);
@@ -239,9 +291,9 @@ static int cmd_shelf(int argc, char **argv)
     if (argc > 1) {
         bool prog = !strcmp(argv[1], "program");
         const char *a = argc > 2 ? argv[2] : "", *b = argc > 3 ? argv[3] : "";
-        const char *why = prog ? run("program", atoi(b), 0, "", a) : run(argv[1], atoi(a), *b ? atoi(b) : 30, b, "");
+        const char *why = !strcmp(argv[1], "link") ? link(atoi(a), b, argc > 4 && !strcmp(argv[4], "move")) : !strcmp(argv[1], "unlink") ? link(atoi(a), NULL, false) : prog ? run("program", atoi(b), 0, "", a) : run(argv[1], atoi(a), *b ? atoi(b) : 30, b, "");
         printf("%s\n", why ? why : "ok (see \"shelf\" for the outcome)");
-        if (why) printf("usage: shelf | locate <slot> [seconds] | identify <slot> [seconds] | teach <slot> empty|full|nothing | white <slot> | color <slot> | name <slot> <name> | use <slot> yes|no | rescan | find | program A|B <bay>\n");
+        if (why) printf("usage: shelf | locate <slot> [seconds] | identify <slot> [seconds] | teach <slot> empty|full|nothing | white <slot> | color <slot> | name <slot> <name> | use <slot> yes|no | link <slot> <item id> [move] | unlink <slot> | rescan | find | program A|B <bay>\n");
         return why != NULL;
     }
     shelf_view_t *v = view();

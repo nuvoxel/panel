@@ -5,6 +5,7 @@
 //                 them, matches tags to slots
 //   shelf_bus.c   the wires: CAN, the two chains' data lines, the shared clock
 //   shelf_cloud.c asks nuvoxel.com for tag keys, and what a tag is
+//   shelf_tags.c  asks it which spool a tag of one's own is on (tag_link.c: the steps; tag_item.c: its answers)
 //   shelf_logo.c  the logos of the brands on the screen
 //   shelf_leds.c  the tape under the spools
 //   shelf_ui.c    the screen            shelf_api.c  HTTP and serial console
@@ -13,20 +14,13 @@
 #include <stdint.h>
 #include "rack_layout.h"
 #include "shelf_proto.h"
+#include "tag_link.h"
 
 #define BAYS_MAX   SP_NODES
 #define SLOTS_MAX  (BAYS_MAX * 2)
 
-// What a tag says about its filament. 0 or "": it does not say.
-typedef struct {
-    uint16_t nozzle_min, nozzle_max, bed;    // degrees C
-    uint16_t dry, dry_hours;
-    uint16_t grams, meters;                  // of filament, when new
-    uint16_t diameter;                       // hundredths of a mm
-    char     brand[24];
-    char     color[24];                      // its name
-    char     code[10], made[14];             // the maker's color code; the day it was made, "May 17, 2024"
-} spool_info_t;
+// Why nothing is offered for a tag, though it is read.
+typedef enum { CLASH_NONE = 0, CLASH_TWO_SPOOLS, CLASH_TWO_SLOTS } tag_clash_t;     // tags of two spools in one slot; one ID in two
 
 typedef enum { SL_OFFLINE = 0, SL_EMPTY, SL_FULL } slot_state_t;
 
@@ -39,6 +33,8 @@ typedef struct {
     bool     tagged;             // we know which tag is in it
     char     uid[17];
     bool     looked_up;          // nuvoxel.com has answered for the tag
+    uint8_t  use, clash;         // tag_use_t: is the tag on one of the owner's spools; tag_clash_t
+    char     item[40];           // that spool, on nuvoxel.com
     char     name[48], material[20];
     spool_info_t info;
     bool     has_color;
@@ -82,7 +78,8 @@ uint32_t shelf_version(void);
 const char *shelf_board_name(uint8_t type);             // "bay"
 void     shelf_view(shelf_view_t *out);
 
-typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHELF_RESCAN, SHELF_ENUMERATE, SHELF_FLASH, SHELF_USE, SHELF_NAME, SHELF_REMOVE, SHELF_ACROSS, SHELF_BLINK } shelf_cmd_t;
+typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHELF_RESCAN, SHELF_ENUMERATE, SHELF_FLASH, SHELF_USE, SHELF_NAME, SHELF_REMOVE, SHELF_ACROSS, SHELF_BLINK,
+               SHELF_OFFER, SHELF_SIDE, SHELF_UNLINK, SHELF_YES, SHELF_NO, SHELF_LINK, SHELF_PICK } shelf_cmd_t;
 // slot from 1. arg: LOCATE seconds (0: off); CALIBRATE SP_CAL_*; FLASH chain (0 A, 1 B), slot being the
 // position on it from 1. WHITE: read the white paper that is in the slot now. Queued; the outcome is in view.note.
 // REMOVE: forget that there was a shelf, when its power is off.
@@ -90,6 +87,13 @@ typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHEL
 // tell which board it is.
 // ACROSS: arg slots in a row, an even number.
 // USE: arg 0, the slot is not used; 1, it is.
+// Its tag (tag_link.h): OFFER which spool is it on; SIDE add the spool's other side; UNLINK take it off. YES and
+// NO answer what shelf_link_view shows. LINK and PICK: shelf_link, shelf_link_pick.
+bool shelf_link(int slot, const char *item, bool move); // put the slot's tag on this spool
+bool shelf_link_pick(const char *item);                 // one of the choices shown
+void     shelf_link_view(lk_view_t *out);               // which step it is at. Large: not on a stack
+uint32_t shelf_link_version(void);                      // changes with it
+void shelf_tags_changed(const tag_uid_t *uid, int n);   // forget what is known of these, and look them up again
 bool shelf_blink_board(uint32_t board, int seconds);    // by its id; false: not on this shelf
 void shelf_set_rack(const rack_map_t *m);               // kept across a restart. Zeroed: not in one
 bool shelf_do(shelf_cmd_t cmd, int slot, int arg);
@@ -128,6 +132,8 @@ typedef struct {
     // keys
     uint8_t node, more, keys[96];
     // scan
+    uint8_t use;                 // tag_use_t
+    char    item[40];            // the owner's spool it is on, "" none
     char    name[48], material[20];
     spool_info_t info;
     bool    has_color;
@@ -141,6 +147,10 @@ typedef struct { bool have; uint32_t light[4], white[3]; } cloud_color_t;   // w
 bool cloud_ask_scan(const sp_tag_t *t, const uint8_t *data, int n, const cloud_color_t *color, uint32_t card, uint8_t slot);
 bool cloud_result(cloud_result_t *out);                 // false when none is waiting
 
+// ── shelf_tags.c ───────────────────────────────────────────────────────────────────
+bool tags_ask(const lk_act_t *a);                       // false: busy. Both only from the shelf's task
+lk_answer_t *tags_answer(void);                         // NULL when none is waiting. free() it
+
 // ── shelf_logo.c ───────────────────────────────────────────────────────────────────
 #define SHELF_LOGO_W 148
 #define SHELF_LOGO_H 40
@@ -153,7 +163,7 @@ uint32_t shelf_logo(const char *brand, bool ask, uint32_t have, uint8_t *px);
 void leds_start(void);
 void shelf_api_start(void);                             // the console commands
 struct cJSON;
-void shelf_message(const char *what, const struct cJSON *o);   // "layout" or "locate", from nuvoxel.com
+void shelf_message(const char *what, const struct cJSON *o);   // "layout", "locate" or "tags", from nuvoxel.com
 char *shelf_slots_json(bool again);                     // what is in which slot, NULL nothing new (fiq_report.c)
 void shelf_caps(struct cJSON *caps);                    // what nuvoxel.com is told (fiq_report.c)
 void shelf_api_register(void *httpd);                   // webapi.c

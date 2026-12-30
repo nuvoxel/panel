@@ -41,6 +41,8 @@ const char *shelf_board_name(uint8_t type) { const board_fw_t *b = board_fw(type
 #define RETRY_MS     30000
 #define COLOR_MS     15000           // a card reading a tag gets to its color sensor late
 #define UNTAGGED_MS  30000           // full this long with no tag read: it has none
+#define ECHO_MS      30000           // nuvoxel.com says so soon after we linked a tag that its link changed: it is our own
+#define STRAY_MS     5000            // a tag in no slot answers this long: it is not only carried past
 #define SATURATED    262000          // the sensor counts to 18 bits
 
 // A tag we have met. Kept after its spool leaves, so that moving a spool from one slot to
@@ -58,6 +60,11 @@ typedef struct {
     uint8_t  r, g, b;
     uint32_t seen, retry;
     uint8_t  poor;                                // reads that missed what names it
+    uint8_t  use;                                 // tag_use_t
+    char     item[40];                            // the owner's spool it is on
+    bool     again;                               // known, and to be looked up once more
+    bool     stale;                               // what was asked no longer counts: its link changed since
+    uint32_t linked;                              // when we linked it, 0 not since the start
 } tag_t;
 
 typedef struct {
@@ -69,6 +76,8 @@ typedef struct {
     sp_state_t st;
     bool     have_st;
     slot_map_t map;
+    tag_uid_t side[SM_TAGS];                      // tags on the other side of a spool whose own is in a slot
+    int      sides;
     ss_cal_t cal[2];                              // what its slots were taught, as it says
     // Per slot. All but white is about the spool in it now, and forgotten when it leaves.
     uint32_t light[2][4], white[2][3];            // white[s][0] 0: not taught
@@ -82,6 +91,9 @@ typedef struct { uint8_t len, uid[8]; char name[48], material[20]; uint8_t has_c
 
 // Beside it, under a key of its own, so that what older firmware kept still counts.
 typedef struct { uint8_t len, uid[8]; spool_info_t info; } kept_info_t;
+
+// The same, for the owner's spool a tag is on.
+typedef struct { uint8_t len, uid[8], use; char item[40]; } kept_link_t;
 
 // What the owner set for a card's slots.
 typedef struct { char label[2][16]; uint8_t off[2]; } kept_set_t;
@@ -106,7 +118,18 @@ static ss_cal_t      s_learned;                             // what slots nobody
 #define OUT_MAX 8
 static struct { uint16_t part[3]; uint8_t rgb[4]; bool used; } s_out[OUT_MAX];
 static int s_out_next;
-typedef struct { uint8_t cmd; int16_t slot, arg; char text[16]; } ask_t;
+typedef struct { uint8_t cmd; int16_t slot, arg; char text[40]; } ask_t;
+
+// Putting a tag on a spool (tag_link.h), and the slot it is about.
+static lk_t       *s_lk;
+static lk_view_t  *s_lk_view;                     // what others see of it (s_mx)
+static volatile uint32_t s_lk_version;
+static struct { uint32_t board, began; uint8_t side; bool beside; } s_at;    // beside: the slot next to it was empty
+static bool        s_links;                       // nuvoxel.com says whether tags are on a spool
+static tag_uid_t  *s_changed;                     // said by nuvoxel.com and not taken yet (s_mx)
+static int         s_changed_n;
+#define CHANGED_MAX (TAG_UIDS_MAX * 4)
+static bool        s_changed_all;                 // more than that
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000) | 1; }
 
@@ -183,10 +206,43 @@ static void rack_take(void)
 bool shelf_name(int slot, const char *name)
 {
     ask_t a = {.cmd = SHELF_NAME, .slot = (int16_t)slot};
-    size_t n = strlen(name);
-    if (n >= sizeof(a.text)) for (n = sizeof(a.text) - 1; n && (name[n] & 0xC0) == 0x80; n--) {}    // not in the middle of a letter
-    for (size_t i = 0; i < n; i++) a.text[i] = (unsigned char)name[i] < ' ' ? ' ' : name[i];
+    text_copy(a.text, sizeof(((card_t *)0)->label[0]), name);
     return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
+}
+
+bool shelf_link(int slot, const char *item, bool move)
+{
+    ask_t a = {.cmd = SHELF_LINK, .slot = (int16_t)slot, .arg = move};
+    if (!item_id_ok(item)) return false;
+    text_copy(a.text, sizeof(a.text), item);
+    return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
+}
+bool shelf_link_pick(const char *item)
+{
+    ask_t a = {.cmd = SHELF_PICK};
+    text_copy(a.text, sizeof(a.text), item);
+    return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
+}
+uint32_t shelf_link_version(void) { return s_lk_version; }
+void shelf_link_view(lk_view_t *out)
+{
+    if (!s_lk_view) { memset(out, 0, sizeof(*out)); return; }
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    *out = *s_lk_view;
+    xSemaphoreGive(s_mx);
+}
+void shelf_tags_changed(const tag_uid_t *uid, int n)
+{
+    if (!s_changed) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    for (int i = 0; i < n; i++) {
+        bool there = false;
+        for (int k = 0; k < s_changed_n && !there; k++) there = !memcmp(&s_changed[k], &uid[i], sizeof(*uid));
+        if (there) continue;
+        if (s_changed_n == CHANGED_MAX) { s_changed_all = true; break; }
+        s_changed[s_changed_n++] = uid[i];
+    }
+    xSemaphoreGive(s_mx);
 }
 
 // ── tags ─────────────────────────────────────────────────────────────────────
@@ -202,6 +258,7 @@ static bool tag_on_shelf(const tag_t *t)
         for (int k = 0; k < SM_TAGS; k++) {
             const sm_tag_t *m = &s_card[i].map.tag[k];
             if (m->used && m->len == t->t.uid_len && !memcmp(m->uid, t->t.uid, m->len)) return true;
+            if (k < s_card[i].sides && s_card[i].side[k].len == t->t.uid_len && !memcmp(s_card[i].side[k].b, t->t.uid, t->t.uid_len)) return true;
         }
     return false;
 }
@@ -227,6 +284,7 @@ static void card_key(const card_t *c, char k[12]) { snprintf(k, 12, "c%08lx", (u
 static void info_key(const card_t *c, char k[12]) { snprintf(k, 12, "i%08lx", (unsigned long)c->id); }
 static void white_key(const card_t *c, char k[12]) { snprintf(k, 12, "w%08lx", (unsigned long)c->id); }
 
+static void link_key(const card_t *c, char k[12]) { snprintf(k, 12, "l%08lx", (unsigned long)c->id); }
 static void set_key(const card_t *c, char k[12]) { snprintf(k, 12, "s%08lx", (unsigned long)c->id); }
 
 static void card_load(card_t *c)
@@ -254,6 +312,10 @@ static void card_load(card_t *c)
     size_t fn = sizeof(f);
     info_key(c, key);
     bool have_info = nvs_get_blob(s_nvs, key, f, &fn) == ESP_OK && fn == sizeof(f);
+    kept_link_t l[2];
+    size_t ln = sizeof(l);
+    link_key(c, key);
+    bool have_link = nvs_get_blob(s_nvs, key, l, &ln) == ESP_OK && ln == sizeof(l);      // not from older firmware
     for (int s = 0; s < 2; s++) {
         if (k[s].plain) {
             c->plain[s] = true;
@@ -277,13 +339,32 @@ static void card_load(card_t *c)
         }
         t->name[sizeof(t->name) - 1] = t->material[sizeof(t->material) - 1] = 0;
         t->has_color = k[s].has_color; t->r = k[s].r; t->g = k[s].g; t->b = k[s].b;
+        if (have_link && l[s].len == k[s].len && !memcmp(l[s].uid, k[s].uid, l[s].len) && l[s].use <= TU_CHANGING) {
+            t->use = l[s].use;
+            l[s].item[sizeof(l[s].item) - 1] = 0;
+            text_copy(t->item, sizeof(t->item), l[s].item);
+        }
     }
+}
+
+// Writes a record of a card's, if it is another one than is there.
+static void keep(const char *key, const void *d, size_t size)
+{
+    uint8_t was[sizeof(kept_slot_t) * 2 + sizeof(kept_info_t) * 2];
+    size_t n = sizeof(was);
+    assert(size <= sizeof(was));
+    bool there = nvs_get_blob(s_nvs, key, was, &n) == ESP_OK && n == size;
+    if (!there) memset(was, 0, size);
+    if (!memcmp(was, d, size)) return;                      // none, and nothing to say: the same
+    if (nvs_set_blob(s_nvs, key, d, size) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) ESP_LOGW(TAG, "could not save %s", key);
 }
 
 static void card_save(const card_t *c)
 {
     kept_slot_t k[2], was[2];
     kept_info_t f[2], fwas[2];
+    kept_link_t l[2];
+    memset(l, 0, sizeof(l));
     memset(k, 0, sizeof(k));
     memset(f, 0, sizeof(f));
     for (int s = 0; s < 2; s++) {
@@ -306,11 +387,19 @@ static void card_save(const card_t *c)
         f[s].len = len;
         memcpy(f[s].uid, uid, len);
         f[s].info = t->info;
+        if (t->use) {
+            l[s].len = len;
+            memcpy(l[s].uid, uid, len);
+            l[s].use = t->use;
+            strlcpy(l[s].item, t->item, sizeof(l[s].item));
+        }
         strlcpy(k[s].name, t->name, sizeof(k[s].name));
         strlcpy(k[s].material, t->material, sizeof(k[s].material));
         k[s].has_color = t->has_color; k[s].r = t->r; k[s].g = t->g; k[s].b = t->b;
     }
     char key[12];
+    link_key(c, key);
+    keep(key, l, sizeof(l));
     size_t fn = sizeof(fwas);
     info_key(c, key);
     if (!(nvs_get_blob(s_nvs, key, fwas, &fn) == ESP_OK && fn == sizeof(fwas) && !memcmp(fwas, f, sizeof(f))) &&
@@ -319,6 +408,249 @@ static void card_save(const card_t *c)
     card_key(c, key);
     if (nvs_get_blob(s_nvs, key, was, &n) == ESP_OK && n == sizeof(was) && !memcmp(was, k, sizeof(k))) return;
     if (nvs_set_blob(s_nvs, key, k, sizeof(k)) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) ESP_LOGW(TAG, "could not save card %08lx", (unsigned long)c->id);
+}
+
+// ── a tag's link to a spool ──────────────────────────────────────────────────
+static void read_again(tag_t *t, uint32_t now)              // its data is gone since nuvoxel.com had it
+{
+    t->read = false;
+    t->retry = 0;
+    t->poor = 0;
+    t->seen = now - UNREAD_MS;                              // within a second
+}
+static bool map_tag(card_t *c, const uint8_t *uid, uint8_t len, uint32_t now)
+{
+    for (int i = 0; i < c->sides; i++) if (c->side[i].len == len && !memcmp(c->side[i].b, uid, len)) return false;
+    return sm_tag(&c->map, uid, len, now);
+}
+static bool map_gone(card_t *c, const uint8_t *uid, uint8_t len, uint32_t now)
+{
+    for (int i = 0; i < c->sides; i++) if (c->side[i].len == len && !memcmp(c->side[i].b, uid, len)) { c->side[i] = c->side[--c->sides]; return false; }
+    return sm_gone(&c->map, uid, len, now);
+}
+// A spool with a tag on each side can answer twice. The second is not a spool of its own that could be in
+// either slot: it stands aside for as long as the first is in one.
+static bool other_side_of(const card_t *c, const tag_t *t)
+{
+    if (!t || t->use != TU_LINKED || !t->item[0]) return false;
+    for (int s = 0; s < 2; s++) {
+        const sm_tag_t *m = sm_in(&c->map, s);
+        const tag_t *o = m ? tag_find(m->uid, m->len) : NULL;
+        if (o && o != t && o->use == TU_LINKED && !strcmp(o->item, t->item)) return true;
+    }
+    return false;
+}
+static void other_sides(card_t *c, uint32_t now)
+{
+    bool changed = false;
+    for (int i = c->sides - 1; i >= 0; i--) {
+        tag_uid_t u = c->side[i];
+        if (other_side_of(c, tag_find(u.b, u.len))) continue;
+        c->side[i] = c->side[--c->sides];
+        changed |= sm_tag(&c->map, u.b, u.len, now);
+    }
+    for (int k = 0; k < SM_TAGS && c->sides < SM_TAGS; k++) {
+        sm_tag_t m = c->map.tag[k];
+        if (!m.used || !m.present || m.slot >= 0 || !other_side_of(c, tag_find(m.uid, m.len))) continue;
+        changed |= sm_gone(&c->map, m.uid, m.len, now);
+        tag_uid_t *u = &c->side[c->sides++];
+        *u = (tag_uid_t){.len = m.len};
+        memcpy(u->b, m.uid, m.len);
+    }
+    if (changed) card_save(c);
+}
+
+static void uid_text(const uint8_t *uid, int len, char out[17]) { out[0] = 0; for (int k = 0; k < len; k++) snprintf(out + k * 2, 3, "%02X", uid[k]); }
+static bool uid_bytes(const char *s, tag_uid_t *u)
+{
+    size_t n = strlen(s);
+    if (!n || n > 16 || n % 2) return false;
+    *u = (tag_uid_t){.len = (uint8_t)(n / 2)};
+    for (size_t i = 0; i < n / 2; i++) { unsigned v; if (sscanf(s + i * 2, "%2x", &v) != 1) return false; u->b[i] = (uint8_t)v; }
+    return true;
+}
+
+static bool empty_slot(const card_t *c, int s) { return c->map.known[s] && !c->map.occ[s]; }
+// The slot, not this one, that has the same tag in it now.
+static bool in_two_slots(const card_t *c, int s, const uint8_t *uid, uint8_t len)
+{
+    for (int i = 0; i < s_n * 2; i++) {
+        const card_t *o = &s_card[i / 2];
+        if ((o == c && i % 2 == s) || !o->online || o->off[i % 2]) continue;
+        const sm_tag_t *m = sm_in(&o->map, i % 2);
+        if (m && m->present && m->len == len && !memcmp(m->uid, uid, len)) return true;
+    }
+    return false;
+}
+static tag_clash_t clash_in(const card_t *c, int s, uint32_t now)
+{
+    const sm_tag_t *m = sm_in(&c->map, s);
+    const tag_t *t = m && m->present && c->online && !c->off[s] ? tag_find(m->uid, m->len) : NULL;
+    if (!t) return CLASH_NONE;
+    if (in_two_slots(c, s, m->uid, m->len)) return CLASH_TWO_SLOTS;
+    if (!empty_slot(c, 1 - s)) return CLASH_NONE;           // another tag may be the other slot's
+    for (int k = 0; k < SM_TAGS; k++) {
+        const sm_tag_t *n = &c->map.tag[k];
+        if (!n->used || !n->present || n->slot >= 0 || now - n->seen < STRAY_MS) continue;
+        const tag_t *o = tag_find(n->uid, n->len);
+        if (!o || !o->done || !t->done || o->use != t->use) continue;
+        if (t->use == TU_LINKED ? t->item[0] && o->item[0] && strcmp(t->item, o->item) != 0
+                                : t->use == TU_FREE && !(text_fits(t->info.brand, o->info.brand) && text_fits(t->material, o->material))) return CLASH_TWO_SPOOLS;
+    }
+    return CLASH_NONE;
+}
+
+static void tag_is(const tag_t *t, spool_item_t *i)
+{
+    *i = (spool_item_t){.has_color = t->has_color, .r = t->r, .g = t->g, .b = t->b, .percent = -1};
+    text_copy(i->id, sizeof(i->id), t->item);
+    text_copy(i->name, sizeof(i->name), t->name[0] ? t->name : t->material);
+    text_copy(i->brand, sizeof(i->brand), t->info.brand);
+    text_copy(i->material, sizeof(i->material), t->material);
+    text_copy(i->color, sizeof(i->color), t->info.color);
+}
+static void tag_put_on(tag_t *t, const spool_item_t *i, uint32_t now)      // it is on this spool now
+{
+    item_info(i, t->material, &t->info);
+    if (i->has_color || !text_fits(t->material, i->material)) { t->has_color = i->has_color; t->r = i->r; t->g = i->g; t->b = i->b; }
+    text_copy(t->name, sizeof(t->name), i->name);
+    text_copy(t->material, sizeof(t->material), i->material);
+    text_copy(t->item, sizeof(t->item), i->id);
+    t->use = TU_LINKED;
+    t->done = true;
+    t->again = false;
+    t->stale = t->asked;                                    // an answer on its way is from before
+    t->linked = now;
+}
+static void tag_forget(tag_t *t, uint32_t now)
+{
+    if (t->done && t->linked && now - t->linked < ECHO_MS) t->again = true;    // go on showing it meanwhile
+    else {
+        t->done = t->again = t->has_color = false;
+        memset(t->name, 0, sizeof(t->name));
+        memset(t->material, 0, sizeof(t->material));
+        memset(t->item, 0, sizeof(t->item));
+        memset(&t->info, 0, sizeof(t->info));
+        t->use = TU_NONE;
+    }
+    free(t->data);
+    t->data = NULL;
+    t->n = 0;
+    t->stale = t->asked;
+    read_again(t, now);
+}
+static void save_all(void) { for (int i = 0; i < s_n; i++) card_save(&s_card[i]); }
+
+static void take_changed(void)
+{
+    static tag_uid_t *u;
+    if (!s_changed_n && !s_changed_all) return;
+    if (!u && !(u = heap_caps_malloc(sizeof(*u) * CHANGED_MAX, MALLOC_CAP_SPIRAM))) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    int n = s_changed_n;
+    bool all = s_changed_all;
+    memcpy(u, s_changed, sizeof(u[0]) * (size_t)n);
+    s_changed_n = 0;
+    s_changed_all = false;
+    xSemaphoreGive(s_mx);
+    uint32_t now = now_ms();
+    int known = 0;
+    for (int i = 0; i < TAGS; i++) {
+        tag_t *t = &s_tags[i];
+        bool it = t->used && all;
+        for (int k = 0; t->used && !it && k < n; k++) it = u[k].len == t->t.uid_len && !memcmp(u[k].b, t->t.uid, u[k].len);
+        if (it) { tag_forget(t, now); known++; }
+    }
+    ESP_LOGI(TAG, "the links of %d tags changed, %d of them known here", n, known);
+    if (known) save_all();
+}
+
+static card_t *link_card(void) { for (int i = 0; i < s_n; i++) if (s_card[i].id == s_at.board) return &s_card[i]; return NULL; }
+static void link_at(const card_t *c, int s)                  // what follows is about this slot
+{
+    s_at.board = c->id;
+    s_at.side = (uint8_t)s;
+    s_at.began = now_ms();
+    s_at.beside = empty_slot(c, 1 - s) && !c->off[1 - s];
+}
+static void link_see(lk_see_t *o, uint32_t now)
+{
+    memset(o, 0, sizeof(*o));
+    card_t *c = link_card();
+    lk_slot(s_lk, c ? (int)(c - s_card) * 2 + s_at.side + 1 : 0);
+    if (!c || !c->online) return;
+    int s = s_at.side;
+    #define SINCE(t, from) ((t) && (int32_t)((t) - (from)) >= 0)
+    // Turned around, it went into the slot beside it: that was empty, and was filled once this one no longer was full.
+    if (s_lk->v.state == LK_SIDE && s_at.beside && empty_slot(c, s) && c->map.occ[1 - s] && !c->off[1 - s] && SINCE(c->map.filled[1 - s], c->map.emptied[s] - 1500)) {
+        s_at.side = (uint8_t)(s = 1 - s);
+        lk_slot(s_lk, (int)(c - s_card) * 2 + s + 1);
+    }
+    o->here = c->map.known[s] && c->map.occ[s] && !c->off[s];
+    if (!o->here) return;
+    o->clash = clash_in(c, s, now);
+    const sm_tag_t *in = sm_in(&c->map, s);
+    uint32_t out = c->map.emptied[s];
+    bool lifted = SINCE(out, s_at.began) && !SINCE(c->map.filled[1 - s], s_at.began) && !SINCE(c->map.emptied[1 - s], s_at.began);
+    for (int k = 0; k < SM_TAGS && o->n < LK_TAGS; k++) {
+        const sm_tag_t *m = &c->map.tag[k];
+        const tag_t *t = m->used ? tag_find(m->uid, m->len) : NULL;
+        if (!t) continue;
+        // One in no slot is this spool's if there is no other it could be on, or it came with this one.
+        bool ours = m == in || (m->slot < 0 && m->present && now - m->seen >= STRAY_MS && (empty_slot(c, 1 - s) || (lifted && SINCE(m->seen, out))));
+        if (!ours) continue;
+        lk_tag_t *g = m == in ? &o->in : &o->tag[o->n];
+        uid_text(m->uid, m->len, g->uid);
+        g->use = t->use;
+        g->known = t->done && !t->again;
+        g->twice = in_two_slots(c, s, m->uid, m->len);
+        tag_is(t, &g->is);
+        if (m == in) { if (!m->present) continue; o->tag[o->n] = *g; }
+        o->n++;
+    }
+    #undef SINCE
+}
+static void link_answered(const lk_answer_t *a)
+{
+    uint32_t now = now_ms();
+    tag_uid_t u;
+    tag_t *t = a->to.what == LKA_LINK && uid_bytes(a->to.uid, &u) ? tag_find(u.b, u.len) : NULL;
+    if (t) {
+        spool_item_t *i = heap_caps_calloc(1, sizeof(*i), MALLOC_CAP_SPIRAM);
+        if (i && a->has_item) *i = a->item;
+        if (a->said == LA_OK && !a->to.item[0]) { t->linked = 0; tag_forget(t, now); }        // its contents say what it was
+        else if (i && a->has_item && (a->said == LA_OK || a->said == LA_ON_OTHER)) tag_put_on(t, i, now);
+        else if (a->said == LA_CHANGING) t->use = TU_CHANGING;
+        free(i);
+        save_all();
+    }
+    lk_answer(s_lk, a, now);
+}
+static void link_run(void)
+{
+    static lk_see_t *see;
+    uint32_t now = now_ms();
+    if (!s_lk || (!see && !(see = heap_caps_calloc(1, sizeof(*see), MALLOC_CAP_SPIRAM)))) return;
+    for (lk_answer_t *a; (a = tags_answer());) { link_answered(a); free(a); }
+    for (int i = 0; i < s_n; i++) other_sides(&s_card[i], now);
+    if (s_lk->v.state != LK_IDLE) { link_see(see, now); lk_tick(s_lk, see, now); }
+    static lk_act_t act;
+    while (lk_next(s_lk, &act)) {
+        act.board = s_at.board;
+        act.side = s_at.side;
+        if (cloud_ready() && tags_ask(&act)) continue;
+        lk_answer_t *a = heap_caps_calloc(1, sizeof(*a), MALLOC_CAP_SPIRAM);
+        if (!a) break;
+        a->to = act;
+        a->said = LA_NO_ANSWER;
+        lk_answer(s_lk, a, now);
+        free(a);
+    }
+    if (s_lk->version == s_lk_version) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    *s_lk_view = s_lk->v;
+    s_lk_version = s_lk->version;
+    xSemaphoreGive(s_mx);
 }
 
 // ── the picture others see ───────────────────────────────────────────────────
@@ -372,8 +704,11 @@ static void publish(void)
             }
             if (!t) continue;
             o->tagged = true;
-            for (int k = 0; k < m->len; k++) snprintf(o->uid + k * 2, 3, "%02X", m->uid[k]);
+            uid_text(m->uid, m->len, o->uid);
             o->looked_up = t->done;
+            o->use = t->use;
+            o->clash = clash_in(c, s, now);
+            strlcpy(o->item, t->item, sizeof(o->item));
             strlcpy(o->name, t->name, sizeof(o->name));
             strlcpy(o->material, t->material, sizeof(o->material));
             o->info = t->info;
@@ -453,14 +788,14 @@ static void on_msg(card_t *c, const sp_rx_t *r)
         t->seen = now;
         t->t = h;
         t->read = true;
-        if (!t->done && !t->asked) {
+        if ((!t->done || t->again) && !t->asked) {
             free(t->data);
             t->n = r->len - SP_TAG_HDR;
             t->data = t->n ? heap_caps_malloc((size_t)t->n, MALLOC_CAP_SPIRAM) : NULL;
             if (t->data) memcpy(t->data, d + SP_TAG_HDR, (size_t)t->n); else t->n = 0;
             t->retry = 0;
         }
-        if (sm_tag(&c->map, h.uid, h.uid_len, now)) card_save(c);
+        if (map_tag(c, h.uid, h.uid_len, now)) card_save(c);
         break;
     }
     case SP_MSG_TAG_SEEN: {                                 // enough to show it, with or without nuvoxel.com
@@ -470,11 +805,11 @@ static void on_msg(card_t *c, const sp_rx_t *r)
         if (!t) break;
         t->seen = now;
         if (!t->read && !t->done) t->t = h;
-        if (sm_tag(&c->map, h.uid, h.uid_len, now)) card_save(c);
+        if (map_tag(c, h.uid, h.uid_len, now)) card_save(c);
         break;
     }
     case SP_MSG_TAG_GONE:
-        if (r->len == 9 && d[0] <= 8 && sm_gone(&c->map, d + 1, d[0], now)) card_save(c);
+        if (r->len == 9 && d[0] <= 8 && map_gone(c, d + 1, d[0], now)) card_save(c);
         break;
     case SP_MSG_CAL:
         if (r->len != SP_CAL_LEN) break;
@@ -761,6 +1096,31 @@ static void enumerate(void)
 }
 
 // ── asked for from outside ───────────────────────────────────────────────────
+static void link_ask(const ask_t *a, const card_t *c, int s)
+{
+    uint32_t now = now_ms();
+    const sm_tag_t *m = sm_in(&c->map, s);
+    const tag_t *t = m && !c->off[s] ? tag_find(m->uid, m->len) : NULL;
+    tag_clash_t clash = clash_in(c, s, now);
+    char uid[17];
+    link_at(c, s);
+    const char *why = !t ? "No tag is read in this slot" : clash == CLASH_TWO_SPOOLS ? "Tags of two spools are read here. Move one of them, and try again" :
+                      clash == CLASH_TWO_SLOTS ? "This tag is read in two slots at once" : t->use == TU_CHANGING ? LK_CHANGING_ID :
+                      t->use == TU_NONE ? "nuvoxel.com has not said yet what this tag is on" :
+                      a->cmd != SHELF_OFFER && a->cmd != SHELF_LINK && !t->item[0] ? "This tag is not on a spool" : NULL;
+    // Whatever else is read, a tag can always be taken off the spool it is on.
+    if (why && !(a->cmd == SHELF_UNLINK && t && t->item[0])) { lk_fail(s_lk, a->slot, why, now); return; }
+    uid_text(m->uid, m->len, uid);
+    if (a->cmd == SHELF_OFFER) lk_offer(s_lk, a->slot, uid, now);
+    else if (a->cmd == SHELF_LINK) lk_link(s_lk, a->slot, uid, a->text, a->arg, now);
+    else if (a->cmd == SHELF_UNLINK) lk_link(s_lk, a->slot, uid, "", false, now);
+    else {
+        spool_item_t i;
+        tag_is(t, &i);
+        lk_side(s_lk, a->slot, uid, &i, now);
+    }
+}
+
 static void do_ask(const ask_t *a)
 {
     if (a->cmd == SHELF_ENUMERATE) { s_want_enum = true; return; }
@@ -780,10 +1140,14 @@ static void do_ask(const ask_t *a)
         if (why) note("Bay board %d on chain %c: %s", a->slot, 'A' + a->arg, why);
         return;
     }
+    if (a->cmd == SHELF_YES) { lk_yes(s_lk, now_ms()); return; }
+    if (a->cmd == SHELF_NO) { lk_no(s_lk, now_ms()); return; }
+    if (a->cmd == SHELF_PICK) { lk_pick(s_lk, a->text, now_ms()); return; }
     int i = (a->slot - 1) / 2;
     uint8_t s = (uint8_t)((a->slot - 1) % 2);
     if (a->slot < 1 || i >= s_n) { note("There is no slot %d", a->slot); return; }
     uint8_t node = s_card[i].node;
+    if (a->cmd >= SHELF_OFFER && a->cmd <= SHELF_LINK) { link_ask(a, &s_card[i], s); return; }
     if (a->cmd == SHELF_USE || a->cmd == SHELF_NAME) {
         card_t *c = &s_card[i];
         if (a->cmd == SHELF_NAME) memcpy(c->label[s], a->text, sizeof(c->label[s]));
@@ -854,6 +1218,11 @@ static void on_cloud(cloud_result_t *r)
     tag_t *t = tag_find(r->uid, r->len);
     if (!t) return;
     t->asked = false;
+    if (t->stale) {
+        t->stale = false;
+        if (!t->done || t->again) read_again(t, now_ms());
+        return;
+    }
     if (!r->ok) { t->retry = now_ms() + RETRY_MS; return; }
     t->done = true;
     free(t->data);
@@ -863,7 +1232,15 @@ static void on_cloud(cloud_result_t *r)
     strlcpy(t->material, r->material, sizeof(t->material));
     t->info = r->info;
     t->has_color = r->has_color; t->r = r->r; t->g = r->g; t->b = r->b;
-    for (int i = 0; i < s_n; i++) card_save(&s_card[i]);
+    t->again = false;
+    t->use = r->use;
+    strlcpy(t->item, r->item, sizeof(t->item));
+    if (r->use && !s_links) {                               // it did not use to say, or older firmware did not keep it
+        s_links = true;
+        for (int i = 0; i < TAGS; i++)
+            if (s_tags[i].used && s_tags[i].done && !s_tags[i].use && !s_tags[i].asked) { s_tags[i].again = true; read_again(&s_tags[i], now_ms()); }
+    }
+    save_all();
 }
 
 // How much of a tag's data its message takes up, from where that starts. 0: there is none.
@@ -922,7 +1299,7 @@ static void every_second(void)
         if (c->online && now - c->heard > OFFLINE_MS) { c->online = false; ESP_LOGW(TAG, "bay %d stopped answering", i + 1); }
         if (sm_tick(&c->map, now)) card_save(c);
         // A message lost on the way: what the card counts and what we know stay different.
-        int have = 0;
+        int have = c->sides;
         for (int k = 0; k < SM_TAGS; k++) have += c->map.tag[k].used && c->map.tag[k].present;
         for (int s = 0; s < 2; s++) {
             look_at_untagged(c, s, ready, have);
@@ -931,7 +1308,7 @@ static void every_second(void)
         for (int k = 0; k < SM_TAGS; k++) {
             const sm_tag_t *m = &c->map.tag[k];
             tag_t *t = c->online && m->used && m->present ? tag_find(m->uid, m->len) : NULL;
-            if (!t || t->read || t->done || now - t->seen < UNREAD_MS) continue;
+            if (!t || t->read || (t->done && !t->again) || now - t->seen < UNREAD_MS) continue;
             t->seen = now;
             uint8_t id[7] = {0};
             memcpy(id, m->uid, m->len < 7 ? m->len : 7);
@@ -941,6 +1318,7 @@ static void every_second(void)
         else if (!c->mismatch) c->mismatch = now;
         else if (now - c->mismatch > MISMATCH_MS) {
             c->mismatch = 0;
+            c->sides = 0;
             for (int k = 0; k < SM_TAGS; k++) {
                 sm_tag_t m = c->map.tag[k];
                 if (m.used && m.present) sm_gone(&c->map, m.uid, m.len, now);
@@ -950,7 +1328,7 @@ static void every_second(void)
     }
     for (int i = 0; ready && i < TAGS; i++) {
         tag_t *t = &s_tags[i];
-        if (!t->used || !t->read || t->done || t->asked || (t->retry && (int32_t)(t->retry - now) > 0) || !tag_on_shelf(t)) continue;
+        if (!t->used || !t->read || (t->done && !t->again) || t->asked || (t->retry && (int32_t)(t->retry - now) > 0) || !tag_on_shelf(t)) continue;
         // With the color of the slot it is in. A tag whose slot is not known goes without,
         // after a wait: moving a spool may still settle it.
         cloud_color_t col = {0};
@@ -969,6 +1347,7 @@ static void every_second(void)
             t->seen = now - UNREAD_MS + POOR_MS;
             continue;
         }
+        if (t->again && !named(t)) { t->again = false; continue; }      // what is known says more
         t->asked = cloud_ask_scan(&t->t, t->data, t->n, &col, 0, 0);
     }
     // Boards that cannot say hello: blank, or on a chain where nothing was found.
@@ -1026,7 +1405,9 @@ static void task(void *arg)
         while (cloud_result(&r)) on_cloud(&r);
         while (xQueueReceive(s_cmds, &a, 0) == pdTRUE) do_ask(&a);
         if (s_want_enum) enumerate();
+        take_changed();
         if (now_ms() - second > 1000) { second = now_ms(); every_second(); }
+        link_run();
         publish();
     }
 }
@@ -1037,8 +1418,11 @@ void shelf_start(void)
     s_cmds = xQueueCreate(8, sizeof(ask_t));
     s_view = heap_caps_calloc(1, sizeof(*s_view), MALLOC_CAP_SPIRAM);
     s_tags = heap_caps_calloc(TAGS, sizeof(tag_t), MALLOC_CAP_SPIRAM);
+    s_lk = heap_caps_calloc(1, sizeof(*s_lk), MALLOC_CAP_SPIRAM);
+    s_lk_view = heap_caps_calloc(1, sizeof(*s_lk_view), MALLOC_CAP_SPIRAM);
+    s_changed = heap_caps_calloc(CHANGED_MAX, sizeof(*s_changed), MALLOC_CAP_SPIRAM);
     uint8_t *b = heap_caps_malloc((SP_NODES + 1) * SP_MSG_MAX, MALLOC_CAP_SPIRAM);
-    assert(s_view && s_tags && b);
+    assert(s_view && s_tags && s_lk && s_lk_view && s_changed && b);
     for (int i = 0; i <= SP_NODES; i++) s_rx[i] = (sp_rx_t){.buf = b + i * SP_MSG_MAX, .cap = SP_MSG_MAX};
     ESP_ERROR_CHECK(nvs_open("shelf", NVS_READWRITE, &s_nvs));
     rack_load();

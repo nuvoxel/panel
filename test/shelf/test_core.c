@@ -2,13 +2,14 @@
 // and out-of-date boards, restarts, lost frames, tags and slots.
 #include "check.h"
 #include "../../main/shelf/shelf_core.c"
+#include "cJSON.h"
 int g_fail, g_run;
 int64_t g_us;
 const uint8_t BAY_IMAGE[4] = {1, 2, 3, 4}, BAY_IMAGE_END[1];
 
 // ── flash that remembers ─────────────────────────────────────────────────────
 static struct { char k[16]; size_t n; uint8_t d[1024]; } kv[64];
-static int writes;
+static int writes, link_writes;
 int nvs_get_blob(nvs_handle_t h, const char *k, void *d, size_t *n)
 {
     (void)h;
@@ -17,7 +18,7 @@ int nvs_get_blob(nvs_handle_t h, const char *k, void *d, size_t *n)
 }
 int nvs_set_blob(nvs_handle_t h, const char *k, const void *d, size_t n)
 {
-    (void)h; writes++;
+    (void)h; writes++; link_writes += k[0] == 'l' && k[1] != 'e';
     assert(n <= sizeof(kv[0].d));
     for (int i = 0; i < 64; i++) if (!kv[i].k[0] || !strcmp(kv[i].k, k)) { strcpy(kv[i].k, k); memcpy(kv[i].d, d, n); kv[i].n = n; return 0; }
     return 1;
@@ -179,6 +180,7 @@ static bool online = true; static int posts, fail_posts; static cloud_result_t c
 void cloud_start(void) {}
 bool cloud_ready(void) { return online; }
 bool cloud_ask_keys(uint8_t node, const uint8_t uid[4], uint8_t set) { (void)set; cloud_result_t r = {.kind = CR_KEYS, .ok = true, .node = node, .len = 4}; memcpy(r.uid, uid, 4); memset(r.keys, 0xAB, 96); cq[ci++ % 64] = r; return true; }
+static void site_says(cloud_result_t *r);
 static cloud_color_t last_color; static int plain_posts;
 bool cloud_ask_scan(const sp_tag_t *t, const uint8_t *d, int n, const cloud_color_t *col, uint32_t card, uint8_t slot)
 {
@@ -193,9 +195,46 @@ bool cloud_ask_scan(const sp_tag_t *t, const uint8_t *d, int n, const cloud_colo
     if (t->type == SP_TAG_MIFARE_CLASSIC && !drop) CHECK(t->units == 16 && n == 768);
     cloud_result_t r = {.kind = CR_SCAN, .ok = !fail_posts || !fail_posts--, .len = t->uid_len, .has_color = true, .r = t->uid[0]};
     memcpy(r.uid, t->uid, 8); snprintf(r.name, sizeof(r.name), "Spool %02X", t->uid[0]); strcpy(r.material, "PLA"); r.info.nozzle_min = 190; r.info.bed = 35; strcpy(r.info.code, "A00-R0"); strcpy(r.info.brand, "Bambu Lab");
+    site_says(&r);
     cq[ci++ % 64] = r;
     return true;
 }
+// Its tags' links to spools: what the site is to be, by the tag's first byte. No answer yet while hold is set.
+static bool links, hold; static struct { uint8_t first; char item[8]; } on[16];
+static uint8_t changing, nameless; static int choices, linked, gave = 3; static lk_act_t last; static lk_answer_t *held;
+static const char *on_item(uint8_t f) { for (int i = 0; i < 16; i++) if (on[i].item[0] && on[i].first == f) return on[i].item; return ""; }
+static void set_on(uint8_t f, const char *item)
+{
+    for (int i = 0; i < 16; i++) if (on[i].item[0] && on[i].first == f) on[i].item[0] = 0;
+    for (int i = 0; i < 16 && item[0]; i++) if (!on[i].item[0]) { on[i].first = f; strcpy(on[i].item, item); return; }
+}
+static spool_item_t item_of(const char *id) { spool_item_t i = {.has_color = true, .g = (uint8_t)id[0], .percent = 50}; strcpy(i.id, id); snprintf(i.name, sizeof(i.name), "Own %s", id); strcpy(i.brand, "Polymaker"); strcpy(i.material, "PETG"); return i; }
+static void site_says(cloud_result_t *r)
+{
+    uint8_t f = r->uid[0];
+    if (f >= nameless && nameless) { memset(r->name, 0, sizeof(r->name)); memset(r->material, 0, sizeof(r->material)); memset(&r->info, 0, sizeof(r->info)); r->has_color = false; }
+    if (!links || !r->ok) return;
+    r->use = f == changing ? TU_CHANGING : on_item(f)[0] ? TU_LINKED : TU_FREE;
+    if (r->use != TU_LINKED) return;
+    spool_item_t i = item_of(on_item(f));
+    strcpy(r->item, i.id); strcpy(r->name, i.name); strcpy(r->material, i.material); strcpy(r->info.brand, i.brand); r->has_color = true; r->g = i.g;
+}
+bool tags_ask(const lk_act_t *a)
+{
+    CHECK(!held);
+    lk_answer_t *o = held = calloc(1, sizeof(*o));
+    unsigned f = 0; sscanf(a->uid, "%2x", &f);
+    o->to = last = *a;
+    if (a->what == LKA_CHOICES) { choices++; for (o->n = 0; o->n < gave; o->n++) o->list[o->n] = item_of((const char *[]){"a1", "b2", "c3"}[o->n]); return true; }
+    linked++;
+    const char *was = on_item((uint8_t)f);
+    if (a->item[0] && was[0] && strcmp(was, a->item) && !a->move) { o->said = LA_ON_OTHER; o->has_item = true; o->item = item_of(was); return true; }
+    set_on((uint8_t)f, a->item);
+    if (a->item[0]) { o->has_item = true; o->item = item_of(a->item); }
+    return true;
+}
+lk_answer_t *tags_answer(void) { lk_answer_t *a = hold ? NULL : held; if (a) held = NULL; return a; }
+
 bool cloud_result(cloud_result_t *o) { if (co == ci) return false; *o = cq[co++ % 64]; return true; }
 
 // ── running it ───────────────────────────────────────────────────────────────
@@ -208,13 +247,16 @@ static void run(int s)                                  // the body of task(), f
         while (cloud_result(&r)) on_cloud(&r);
         while (xQueueReceive(s_cmds, &a, 0)) do_ask(&a);
         if (s_want_enum) enumerate();
+        take_changed();
         if (now_ms() - second > 1000) { second = now_ms(); every_second(); }
+        link_run();
         publish();
     }
 }
 static void boot(void)
 {
     s_n = 0; s_tried_n = 0; s_enum_at = 0; memset(s_card, 0, sizeof(s_card)); memset(s_on_chain, 0, sizeof(s_on_chain));
+    s_links = false;
     if (s_tags) memset(s_tags, 0, TAGS * sizeof(tag_t));
     shelf_start(); can = s_power = true;
     pump(1500); enumerate();
@@ -231,6 +273,104 @@ static void put_in(int c, int i, int slot, uint8_t first, int len)
 static void take(int c, int i, int slot)
 { board_t *b = &ch[c][i]; b->occ[slot] = false; for (int k = 0; k < 4; k++) if (b->t[k].len && b->t[k].slot == slot) b->t[k].in = false; }
 static const shelf_slot_t *slot(int n) { static shelf_view_t v; shelf_view(&v); return &v.slot[n - 1]; }
+
+static const lk_view_t *lk(void) { static lk_view_t v; shelf_link_view(&v); return &v; }
+static void changed(const char *json)                   // as the message from nuvoxel.com is taken in
+{
+    tag_uid_t u[TAG_UIDS_MAX];
+    cJSON *o = cJSON_Parse(json);
+    shelf_tags_changed(u, uids_read(o, u, TAG_UIDS_MAX));
+    cJSON_Delete(o);
+}
+
+static void own_tags(void)
+{
+    // nuvoxel.com does not say yet what tags are on: nothing is offered, nothing asked, nothing kept.
+    shelf(2, 0); nameless = 0x90; links = false; boot(); run(5); put_in(0, 0, 0, 0x91, 7); run(20);
+    CHECK(slot(1)->looked_up && slot(1)->use == TU_NONE && !slot(1)->name[0]); CHECK(!link_writes);
+    shelf_do(SHELF_OFFER, 1, 0); run(2); CHECK(lk()->state == LK_FAILED && !choices); shelf_do(SHELF_NO, 0, 0); run(1); CHECK(lk()->state == LK_IDLE);
+    // It does now: known from the next tag it answers for, also for the ones asked about before.
+    links = true; put_in(0, 1, 1, 0x31, 4); run(40); CHECK(slot(4)->use == TU_FREE && !strcmp(slot(4)->name, "Spool 31")); CHECK(slot(1)->use == TU_FREE && !slot(1)->name[0]);
+
+    // Which spool is it? The one picked, at once.
+    shelf_do(SHELF_OFFER, 1, 0); run(1); CHECK(choices == 1 && last.board == ch[0][0].id && last.side == 0 && !strcmp(last.uid, "91020304000000")); CHECK(lk()->state == LK_CHOICES && lk()->n == 3 && lk()->slot == 1);
+    int p = posts; shelf_link_pick("zz"); run(1); CHECK(lk()->state == LK_CHOICES); shelf_link_pick("b2"); run(1);
+    CHECK(slot(1)->use == TU_LINKED && !strcmp(slot(1)->name, "Own b2") && !strcmp(slot(1)->material, "PETG") && !strcmp(slot(1)->info.brand, "Polymaker") && slot(1)->has_color && slot(1)->g == 'b');
+    CHECK(lk()->state == LK_SIDE && posts == p);
+    // Turned around: the slot is empty for a while, then another new tag is on the same spool.
+    take(0, 0, 0); run(12); CHECK(slot(1)->state == SL_EMPTY && lk()->state == LK_SIDE); put_in(0, 0, 0, 0x92, 7); run(14); CHECK(!strcmp(on_item(0x92), "b2") && linked == 2); run(8);
+    CHECK(lk()->state == LK_IDLE && !strcmp(slot(1)->name, "Own b2") && !strcmp(slot(1)->uid, "92020304000000")); CHECK(!slot(1)->clash);
+    // Kept over a restart, without asking again.
+    p = posts; boot(); run(30); CHECK(posts == p && !strcmp(slot(1)->name, "Own b2") && slot(1)->use == TU_LINKED && !strcmp(slot(1)->item, "b2") && slot(1)->g == 'b' && !strcmp(slot(1)->info.brand, "Polymaker"));
+
+    // Both its tags answer at once: one spool, not a second whose slot is not known. The other slot is still its own.
+    ch[0][0].t[1] = (ftag_t){.uid = {0x91, 2, 3, 4}, .len = 7, .in = true, .slot = 0}; run(30);
+    CHECK(!s_view->bay[0].unplaced && !slot(1)->clash && s_card[0].sides == 1); put_in(0, 0, 1, 0x93, 7); run(40);
+    CHECK(!strcmp(slot(2)->uid, "93020304000000") && !strcmp(slot(1)->name, "Own b2") && slot(2)->use == TU_FREE);
+    take(0, 0, 0); run(10); CHECK(slot(1)->state == SL_EMPTY && !s_card[0].sides && !strcmp(slot(2)->uid, "93020304000000"));
+
+    // The spool goes into the slot beside it to be turned. One put there while it stays is not its.
+    take(0, 0, 1); run(5); put_in(0, 0, 0, 0x92, 7); run(20); linked = 0; shelf_do(SHELF_SIDE, 1, 0); run(2); CHECK(lk()->state == LK_SIDE);
+    put_in(0, 0, 1, 0x94, 7); run(20); CHECK(!linked && !on_item(0x94)[0] && lk()->state == LK_SIDE); run(70); CHECK(lk()->state == LK_IDLE && !linked);
+    take(0, 0, 1); run(5); shelf_do(SHELF_SIDE, 1, 0); run(2); take(0, 0, 0); run(4); put_in(0, 0, 1, 0x95, 7); run(12); CHECK(!strcmp(on_item(0x95), "b2") && !strcmp(slot(2)->name, "Own b2"));
+    run(10); CHECK(lk()->state == LK_IDLE);
+
+    // Two tags on one spool that is not turned: the second answers too, and is its.
+    take(0, 0, 1); run(5); put_in(0, 0, 0, 0x96, 7); run(20); shelf_do(SHELF_OFFER, 1, 0); run(1); shelf_link_pick("a1"); run(1); CHECK(lk()->state == LK_SIDE);
+    ch[0][0].t[1] = (ftag_t){.uid = {0x97, 2, 3, 4}, .len = 7, .in = true, .slot = 0}; run(25); CHECK(!strcmp(on_item(0x97), "a1") && !strcmp(on_item(0x96), "a1")); run(5); CHECK(!s_view->bay[0].unplaced);
+
+    // The other side is on another spool: asked, and no is no.
+    take(0, 0, 0); run(5); put_in(0, 0, 0, 0x96, 7); run(10); shelf_do(SHELF_SIDE, 1, 0); run(1); take(0, 0, 0); run(3); put_in(0, 0, 0, 0x91, 7); run(12);
+    CHECK(lk()->state == LK_ON_OTHER && !strcmp(lk()->other.name, "Own b2") && !strcmp(lk()->item.name, "Own a1") && !strcmp(on_item(0x91), "b2"));
+    shelf_do(SHELF_NO, 0, 0); run(5); CHECK(lk()->state == LK_SIDE && !strcmp(on_item(0x91), "b2")); shelf_do(SHELF_NO, 0, 0); run(1); CHECK(lk()->state == LK_IDLE);
+    // Yes is yes.
+    take(0, 0, 0); run(5); put_in(0, 0, 0, 0x96, 7); run(10); shelf_do(SHELF_SIDE, 1, 0); run(1); take(0, 0, 0); run(3); put_in(0, 0, 0, 0x91, 7); run(12);
+    CHECK(lk()->state == LK_ON_OTHER); shelf_do(SHELF_YES, 0, 0); run(2); CHECK(!strcmp(on_item(0x91), "a1") && last.move && !strcmp(slot(1)->name, "Own a1"));
+    // One that another shelf linked since: the answer says so, and then it is asked.
+    run(10); take(0, 0, 0); run(5); put_in(0, 0, 0, 0x98, 7); run(20); set_on(0x98, "c3"); shelf_link(1, "a1", false); run(1); CHECK(lk()->state == LK_ON_OTHER && !strcmp(slot(1)->name, "Own c3"));
+    shelf_do(SHELF_NO, 0, 0); run(1); CHECK(lk()->state == LK_IDLE && !strcmp(on_item(0x98), "c3"));
+
+    // Taken off: it is a new tag again.
+    shelf_do(SHELF_UNLINK, 1, 0); run(20); CHECK(!on_item(0x98)[0] && slot(1)->use == TU_FREE && !slot(1)->name[0] && !slot(1)->item[0] && lk()->state == LK_IDLE);
+    // An ID that changes: refused, with the reason. As the other side too.
+    take(0, 0, 0); run(5); changing = 0x08; nameless = 1; put_in(0, 0, 0, 0x08, 4); run(20); CHECK(slot(1)->use == TU_CHANGING); shelf_do(SHELF_OFFER, 1, 0); run(1); CHECK(lk()->state == LK_FAILED && !strcmp(lk()->why, LK_CHANGING_ID));
+    run(30); CHECK(lk()->state == LK_IDLE); nameless = 0x90; take(0, 0, 0); run(5); put_in(0, 0, 0, 0x91, 7); run(10); shelf_do(SHELF_SIDE, 1, 0); run(1); take(0, 0, 0); run(3); linked = 0; nameless = 1; put_in(0, 0, 0, 0x08, 4); run(14);
+    CHECK(lk()->state == LK_SIDE && !strcmp(lk()->why, LK_CHANGING_ID) && !linked);
+    // Gone for long: it closes.
+    take(0, 0, 0); run(40); CHECK(lk()->state == LK_IDLE); nameless = 0x90;
+
+    // Tags of two spools on one slot, and one tag in two slots: said, and nothing offered.
+    set_on(0x99, "c3"); put_in(0, 0, 0, 0x91, 7); run(10); ch[0][0].t[1] = (ftag_t){.uid = {0x99, 2, 3, 4}, .len = 7, .in = true, .slot = 0}; run(20); CHECK(slot(1)->clash == CLASH_TWO_SPOOLS);
+    int asked = choices; shelf_do(SHELF_OFFER, 1, 0); run(1); CHECK(lk()->state == LK_FAILED && choices == asked); shelf_do(SHELF_NO, 0, 0);
+    take(0, 0, 0); run(5); put_in(0, 0, 0, 0x9A, 7); run(20); put_in(0, 1, 0, 0x9A, 7); run(20); CHECK(slot(1)->clash == CLASH_TWO_SLOTS && slot(3)->clash == CLASH_TWO_SLOTS); linked = 0; shelf_link(1, "a1", false); run(1); CHECK(!linked && lk()->state == LK_FAILED);
+    take(0, 1, 0); run(10); CHECK(!slot(1)->clash); shelf_do(SHELF_NO, 0, 0);
+
+    // The spool is swapped while the list is open: what is picked is never put on the tag that left.
+    run(1); shelf_do(SHELF_OFFER, 1, 0); run(1); asked = choices; take(0, 0, 0); run(3); put_in(0, 0, 0, 0x9B, 7); run(12); CHECK(choices == asked + 1 && lk()->state == LK_CHOICES && !strcmp(lk()->uid, "9B020304000000"));
+    // Nobody answers for a while, then it closes; a late answer changes only the tag.
+    hold = true; shelf_link_pick("c3"); run(1); CHECK(lk()->state == LK_LINKING && slot(1)->use == TU_FREE); shelf_do(SHELF_NO, 0, 0); run(1); CHECK(lk()->state == LK_IDLE); hold = false; run(1); CHECK(lk()->state == LK_IDLE && !strcmp(slot(1)->name, "Own c3"));
+
+    // Its link was changed elsewhere: looked up again, and not known in between, nor after a restart then.
+    set_on(0x9B, "a1"); run(31); p = posts; online = false; changed("{\"v\":1,\"uids\":[\"9B020304000000\"]}"); run(5); CHECK(!slot(1)->name[0] && !slot(1)->looked_up);
+    boot(); run(10); CHECK(slot(1)->tagged && !slot(1)->name[0]); online = true; run(40); CHECK(!strcmp(slot(1)->name, "Own a1") && posts == p + 1);
+    // Just linked here: that is only our own link coming back. The name stays while it is looked up.
+    shelf_link(1, "b2", true); run(2); p = posts; changed("{\"v\":1,\"uids\":[\"9b020304000000\"]}"); run(1); CHECK(!strcmp(slot(1)->name, "Own b2")); run(20); CHECK(posts == p + 1 && !strcmp(slot(1)->name, "Own b2")); shelf_do(SHELF_NO, 0, 0);
+    // While an answer from before is on its way: that one does not count.
+    run(31); tag_t *t = tag_find((uint8_t[7]){0x9B, 2, 3, 4}, 7); t->asked = true; set_on(0x9B, "c3"); changed("{\"v\":1,\"uids\":[\"9B020304000000\"]}"); run(1);
+    cloud_result_t old = {.kind = CR_SCAN, .ok = true, .len = 7, .uid = {0x9B, 2, 3, 4}, .use = TU_LINKED, .item = "b2", .name = "Own b2"}; cq[ci++ % 64] = old; run(1); CHECK(strcmp(slot(1)->name, "Own b2") != 0); run(20); CHECK(!strcmp(slot(1)->name, "Own c3"));
+    // Garbage, and more than there can be.
+    changed("{\"v\":2,\"uids\":[\"9B020304000000\"]}"); changed("[]"); changed("{\"v\":1,\"uids\":7}"); changed("{\"v\":1,\"uids\":[null,3,\"\",\"zz\",\"9B0203040000001122334455\",\"9B0\"]}"); run(3); CHECK(!strcmp(slot(1)->name, "Own c3"));
+    for (int k = 0; k < 10; k++) { tag_uid_t u[TAG_UIDS_MAX]; for (int i = 0; i < TAG_UIDS_MAX; i++) u[i] = (tag_uid_t){.len = 7, .b = {(uint8_t)k, (uint8_t)i}}; shelf_tags_changed(u, TAG_UIDS_MAX); }
+    run(30); CHECK(!strcmp(slot(1)->name, "Own c3"));
+
+    // What older firmware kept is read as before, and a record that is not this tag's is not taken for it.
+    char key[12]; link_key(&s_card[0], key); for (int i = 0; i < 64; i++) if (!strcmp(kv[i].k, key)) kv[i].n = 1; links = false; boot(); run(10); CHECK(!strcmp(slot(1)->name, "Own c3") && slot(1)->use == TU_NONE);
+
+    // All of a large shelf at once.
+    links = true; shelf(12, 12); boot(); run(5); for (int c = 0; c < 2; c++) for (int i = 0; i < 12; i++) { ch[c][i].occ[0] = true; ch[c][i].t[0] = (ftag_t){.uid = {0x90, (uint8_t)(c * 12 + i)}, .len = 7, .in = true}; } run(40);
+    int free_ = 0; for (int i = 0; i < 24; i++) free_ += slot(i * 2 + 1)->use == TU_FREE; CHECK(free_ == 24); shelf_link(47, "a1", false); run(2); CHECK(!strcmp(slot(47)->name, "Own a1") && slot(45)->use == TU_FREE); shelf_do(SHELF_NO, 0, 0); run(1);
+    links = false; nameless = 0; free(held); held = NULL;
+}
 
 int main(void)
 {
@@ -354,6 +494,8 @@ int main(void)
     // A dead color sensor holds a tag up, but not for good. Paper in the dark teaches nothing.
     no_color = true; take(0, 0, 0); run(5); put_in(0, 0, 0, 0x53, 7); run(10); CHECK(!slot(1)->looked_up); run(20); CHECK(slot(1)->looked_up && !last_color.have); no_color = false;
     uint32_t dark[4] = {5, 5, 5, 5}; PAINT(0, dark); shelf_do(SHELF_WHITE, 1, 0); run(5); CHECK(!slot(1)->white_taught && strstr(s_view->note, "too dark"));
+
+    own_tags();
 
     // A bad cable: one frame in 150 is lost, both ways. It still ends up right, every time.
     for (int k = 0; k < 20; k++) {

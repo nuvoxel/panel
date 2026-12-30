@@ -21,6 +21,10 @@ uint32_t shelf_print_version(void) { return 1; }
 void shelf_print_said(char *o, int n) { snprintf(o, n, "Label printed"); }
 bool shelf_do(shelf_cmd_t c, int s, int a) { (void)c; (void)s; (void)a; return true; }
 bool shelf_name(int s, const char *n) { (void)s; (void)n; return true; }
+static lk_view_t LV; static uint32_t s_lkv;
+uint32_t shelf_link_version(void) { return s_lkv; }
+void shelf_link_view(lk_view_t *o) { *o = LV; }
+bool shelf_link_pick(const char *i) { (void)i; return true; }
 void shelf_net(shelf_net_t *o) { *o = N; }
 // A made-up logo: a red ring and dark bars for letters, on white. LOGO_FILE: a real one, as nuvoxel.com sends it.
 static bool s_logos;
@@ -97,6 +101,20 @@ int main(int c, char **v)
     s_open = 1; shot(dir, "13b-logo-slot"); s_setup = true; shot(dir, "13c-logo-set-up"); s_setup = false; s_open = 0;
     fill(2); s_open = 1; shot(dir, "13d-logo-four-slots"); s_open = 0; shot(dir, "13e-small-cards");
     fill(1); s_logos = false; shot(dir, "13f-logo-gone");
+    // Tags of one's own.
+    fill(2); shelf_slot_t *n = &D.slot[1]; *n = (shelf_slot_t){.state = SL_FULL, .sensor = true, .taught = true, .white_taught = true, .mm = 40, .tagged = true, .looked_up = true, .use = TU_FREE, .uid = "04112233445566", .cell = n->cell}; strcpy(n->at, "A2");
+    shot(dir, "14-new-tag"); s_open = 2; shot(dir, "14a-new-tag-slot");
+    LV = (lk_view_t){.state = LK_ASKING, .slot = 2}; s_lkv++; shot(dir, "14b-asking");
+    LV.state = LK_CHOICES; s_lkv++; shot(dir, "14c-no-choices");
+    static const struct { const char *n, *w; uint32_t c; int p, why; } K2[] = {{"Bambu Lab PLA Basic Jade White", "R1 Bay 1", 0xFFFFFF, 64, WHY_HERE}, {"Polymaker PolyTerra PLA Charcoal Black", "Garage, Shelf 2", 0x26282A, 100, WHY_TAG}, {"Prusament PETG Prusa Orange", "", 0xFA6831, 35, WHY_COLOR}, {"eSUN PLA+ Cold White", "Dry box", 0xF0F4F8, -1, WHY_COLOR}, {"Hatchbox ABS with a very long name that does not fit on one line of it", "R2 Bay 11", 0x3050C0, 8, 0}};
+    for (int i = 0; i < 24; i++) { spool_item_t *c = &LV.choice[i]; int k = i % 5; *c = (spool_item_t){.has_color = i != 7, .r = K2[k].c >> 16, .g = K2[k].c >> 8, .b = K2[k].c, .percent = K2[k].p, .why = i < 5 ? K2[k].why : 0}; snprintf(c->name, sizeof(c->name), "%s", K2[k].n); strcpy(c->where, K2[k].w); }
+    LV.n = 24; s_lkv++; shot(dir, "14d-choices"); lv_obj_scroll_to_y(s_l_list, 10000, LV_ANIM_OFF); shot(dir, "14e-choices-end");
+    LV.item = LV.choice[0]; LV.other = LV.choice[2]; LV.state = LK_LINKING; s_lkv++; shot(dir, "14f-saving"); LV.state = LK_ON_OTHER; s_lkv++; shot(dir, "14g-on-other");
+    LV.state = LK_SIDE; s_lkv++; shot(dir, "14h-turn"); strcpy(LV.why, LK_CHANGING_ID); s_lkv++; shot(dir, "14i-turn-refused"); LV.state = LK_SURE; s_lkv++; shot(dir, "14j-sure"); LV.state = LK_DONE; s_lkv++; shot(dir, "14k-done"); LV.state = LK_FAILED; s_lkv++; shot(dir, "14l-failed");
+    LV.state = LK_IDLE; s_lkv++; strcpy(n->name, "PLA Basic Jade White"); strcpy(n->material, "PLA"); strcpy(n->info.brand, "Bambu Lab"); strcpy(n->info.color, "Jade White"); n->has_color = true; n->r = n->g = n->b = 255; shot(dir, "14m-tag-without-link");
+    n->use = TU_LINKED; strcpy(n->item, "x"); s_logos = true; shot(dir, "14n-linked"); ask_off(); shot(dir, "14o-take-off"); s_l_off = false; draw_link(); s_logos = false;
+    n->name[0] = n->material[0] = n->item[0] = 0; memset(&n->info, 0, sizeof(n->info)); n->has_color = false; n->use = TU_CHANGING; shot(dir, "14p-changing-id"); n->use = TU_FREE; n->clash = CLASH_TWO_SPOOLS; shot(dir, "14q-two-spools"); s_open = 0; shot(dir, "14r-two-spools-shelf");
+    fill(24); D.slot[1].use = TU_FREE; D.slot[1].name[0] = D.slot[1].material[0] = 0; shot(dir, "14s-new-tag-24-bays"); A = 12; fill(24); D.slot[1].use = TU_FREE; D.slot[1].name[0] = D.slot[1].material[0] = 0; shot(dir, "14t-new-tag-12-across"); A = 4;
     fill(9); D.bay[3].online = false; D.slot[6].state = D.slot[7].state = SL_OFFLINE; strcpy(D.note, "Programming bay board 4 on chain A"); shot(dir, "6-nine-bays");
     fill(6); shot(dir, "6a-six-bays"); fill(4); shot(dir, "6b-four-bays");
     fill(24); shot(dir, "7-24-bays"); show_slot(30, LV_ANIM_OFF); shot(dir, "7a-scrolled"); show_slot(47, LV_ANIM_OFF); shot(dir, "7b-end");

@@ -937,3 +937,21 @@ can be recorded where it stands.
 shown where they stand and named as they are there; it is kept across restarts. Boards nobody placed
 are shown underneath as "New 1", "New 2". Without a rack, slots are named in the order the boards are
 wired, by "slots across".
+
+**Tags of one's own.** A spool with no factory tag can have any NFC sticker the shelf reads. It is linked
+to the spool on nuvoxel.com by its ID alone; nothing is ever written to it. A slot with such a tag says
+"New tag": touch it, pick the spool, then turn the spool around to add a sticker on its other side
+(about a minute, or Skip). A tag that is on another spool is moved only after asking, and one whose ID
+changes with every read is refused. A linked spool's card has "Add the other side" and "Take this tag off".
+Nothing is offered while tags of two spools are read in one slot, or one tag in two. The steps are
+`main/shelf/tag_link.c`, the requests `shelf_tags.c`, and `test/shelf` runs both. Until nuvoxel.com says
+what a tag is on (`tagUse` in its answer to a scan), nothing of this shows.
+
+Over HTTP: `GET /api/v1/shelf` has `tagUse` ("free", "linked" or "changing_id") and `itemId` for each slot,
+`tagProblem` ("two_spools" or "in_two_slots") when nothing can be offered, and `link` while a tag is being
+put on a spool. `POST {"do": "link", "slot": 1, "item": "<spool id>"}` does what the screen does, with
+`"move": true` to take the tag from another spool; `{"do": "unlink", "slot": 1}` takes it off.
+
+When a link changes elsewhere, nuvoxel.com says so on `fiq/s/<hw>/shelf/tags`
+(`{"v": 1, "uids": ["<ID in hex>"]}`, at most 48): the Panel forgets what it knew of these tags, also what it
+kept for a restart, and looks them up again.
