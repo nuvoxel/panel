@@ -39,3 +39,6 @@ affiliated with or endorsed by Makera. The Z1 protocol notes in docs/ were
 written from observation and from Makera's published open-source firmware.
 
 The Shelf hardware in hardware/shelf has notices of its own: see hardware/shelf/NOTICE.
+
+The jlcpcb-parts symbols and footprints in hardware/scan/wiring come from the parts supplier's
+library and remain under its terms.

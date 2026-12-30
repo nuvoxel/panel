@@ -34,6 +34,7 @@ before you power one.
   firmware updates and rollback.
 * **docs/FILLA-PANEL-MAKERA-Z1.md**: the Z1 link and protocol notes.
 * **docs/SCAN.md**: the NuVoxel Scan station, and what of it is here.
+* **hardware/scan/**: the Scan prototype: wiring, printed parts, parts list and pinout.
 * **hardware/shelf/**: the Shelf: boards (KiCad and order files), CAD, printed parts, parts list
   and build steps.
 * **hardware/**: the printed enclosure (OpenSCAD source and STLs), with a Z1
