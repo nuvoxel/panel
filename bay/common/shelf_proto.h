@@ -10,7 +10,7 @@ extern "C" {
 
 #define SP_BITRATE        250000
 #define SP_VERSION        1          // a card with another protocol version is flashed, not talked to
-#define SP_BAY_FW         25          // the bay firmware's version: raise it with every change to the bay code
+#define SP_BAY_FW         26          // the bay firmware's version: raise it with every change to the bay code
 
 // ── Identifiers ──────────────────────────────────────────────────────────────
 // 11-bit: kind (6 bits) then node (5 bits). Node 0 is every card; 1-12 are the bays

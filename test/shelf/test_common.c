@@ -102,7 +102,8 @@ static void t_sense(void)
     feed(&s, SS_NONE, 1); feed(&s, 30, SS_SAMPLES - 1); CHECK(!s.occupied);   // a flicker is not a spool
     feed(&s, 30, 1); CHECK(s.occupied);
     feed(&s, SS_DEFAULT_MM + 5, 20); CHECK(s.occupied);               // between the limits: stays
-    feed(&s, SS_DEFAULT_MM + 20, SS_SAMPLES); CHECK(!s.occupied);
+    CHECK(!ss_leaving(&s)); feed(&s, SS_NONE, 1); CHECK(ss_leaving(&s)); feed(&s, 30, 1); CHECK(!ss_leaving(&s) && s.occupied);   // only while it looks gone
+    feed(&s, SS_DEFAULT_MM + 20, SS_SAMPLES); CHECK(!s.occupied && !ss_leaving(&s)); feed(&s, 30, 1); CHECK(!ss_leaving(&s)); feed(&s, SS_NONE, 1);
     ss_cal_t c = {.empty_mm = 60, .full_mm = 20};
     CHECK(ss_init(&s, &c)); feed(&s, 58, 5); CHECK(s.known && !s.occupied); feed(&s, 22, 5); CHECK(s.occupied);
     ss_cal_t bad = {.empty_mm = 30, .full_mm = 28}; CHECK(!ss_init(&s, &bad));

@@ -7,9 +7,13 @@ panel runs up to 12 bays.
 ![Two bays with the touch panel on the left](docs/shelf.jpg)
 
 > [!WARNING]
-> **This is a first prototype and you cannot finish one yet.** The boards are
-> ordered but not tested, the display case has not been test printed, and the
-> firmware is not written.
+> **This is a prototype.** One of each board (bay board r1.0, loop board v1.5 and
+> J7 breakout r1.0) has been built and works on the bench: it reads tags and senses
+> spools. A chain of several bays has not been tried yet, and the display case has
+> not been test printed.
+
+The firmware is the [NuVoxel Panel's](../../README.md), in this repository: a Panel
+finds the shelf when the breakout has its 5 V, and programs the bay boards itself.
 
 ## How it fits together
 
@@ -70,9 +74,9 @@ before you print a case for one.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). To report a safety problem, see
 [SECURITY.md](SECURITY.md). Everyone taking part follows the
-[code of conduct](CODE_OF_CONDUCT.md).
+[code of conduct](../../CODE_OF_CONDUCT.md).
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The rack is
+Apache-2.0. See [LICENSE](../../LICENSE) and [NOTICE](NOTICE). The rack is
 KR_Design's work under its own terms.

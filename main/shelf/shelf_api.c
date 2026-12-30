@@ -335,6 +335,57 @@ void shelf_caps(cJSON *caps)
     part(caps, "colorSensor", "LTR-381", m.colors);
     free(v);
 }
+// Which spool is in which slot, for fiq/d/<hw>/shelf/slots: {v: 1, slots: [{board, side: 0 left | 1 right,
+// state: "full" | "empty" | "unknown", uid}]}, all of the shelf each time. uid only when its tag is known.
+// Slots that are not used are left out. NULL when there is nothing new to say. A spool that left is told almost
+// at once; one put in once its tag is known, or has had a few seconds to be. again: say it anyway.
+#define SLOTS_STILL_US 3000000
+#define SLOTS_LEFT_US  300000
+char *shelf_slots_json(bool again)
+{
+    static uint32_t sent, seen;
+    static int64_t since;
+    static bool ever;
+    shelf_view_t *v = view();
+    if (!v) return NULL;
+    static uint64_t told;                         // the slots last told as full
+    uint64_t full = 0;
+    bool waiting = false;                         // one just put in, its tag not read yet
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < v->bays * 2; i++) {
+        const shelf_slot_t *k = &v->slot[i];
+        if (k->state == SL_FULL) full |= 1ull << i;
+        if (k->state == SL_FULL && !k->tagged && !k->plain && !(told >> i & 1)) waiting = true;
+        const uint32_t w[2] = {v->bay[i / 2].id, (uint32_t)k->state | (uint32_t)k->off << 4};
+        for (int b = 0; b < 8; b++) h = (h ^ ((const uint8_t *)w)[b]) * 16777619u;
+        for (const char *c = k->state == SL_FULL && k->tagged ? k->uid : ""; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
+    }
+    int64_t now = esp_timer_get_time();
+    if (again) ever = false;
+    if (h != seen) { seen = h; since = now; }
+    if (!v->present || !v->bays || (ever && h == sent) || now - since < (ever && (!waiting || told & ~full) ? SLOTS_LEFT_US : SLOTS_STILL_US)) { free(v); return NULL; }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "v", 1);
+    cJSON *a = cJSON_AddArrayToObject(o, "slots");
+    for (int i = 0; i < v->bays * 2; i++) {
+        const shelf_slot_t *k = &v->slot[i];
+        if (k->off) continue;
+        char id[12];
+        snprintf(id, sizeof(id), "%08lx", (unsigned long)v->bay[i / 2].id);
+        cJSON *s = cJSON_CreateObject();
+        cJSON_AddItemToArray(a, s);
+        cJSON_AddStringToObject(s, "board", id);
+        cJSON_AddNumberToObject(s, "side", i % 2);
+        cJSON_AddStringToObject(s, "state", !v->power || k->state == SL_OFFLINE ? "unknown" : k->state == SL_FULL ? "full" : "empty");
+        if (v->power && k->state == SL_FULL && k->tagged) cJSON_AddStringToObject(s, "uid", k->uid);
+    }
+    free(v);
+    char *j = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (j) { sent = h; ever = true; told = full; }
+    return j;
+}
+
 static void caps_tick(void *arg)
 {
     static uint32_t seen, was;

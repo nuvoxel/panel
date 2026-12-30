@@ -202,6 +202,7 @@ void service()
         if (!tof_poll(i, &mm)) continue;
         s_mm[i] = mm;
         if (ss_feed(&s_slot[i], mm)) s_state_due = true;
+        tof_hurry(i, ss_leaving(&s_slot[i]));
     }
     white_poll();
     uint32_t now = millis();

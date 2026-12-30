@@ -6,6 +6,7 @@ bool tof_ok(int slot);
 bool color_ok(int slot);
 // Call often. True when a new distance is in *mm (SS_NONE: nothing in range).
 bool tof_poll(int slot, uint16_t *mm);
+void tof_hurry(int slot, bool on);         // read it without a pause
 void tof_raw(int slot, uint8_t *status, uint8_t *coarse, uint8_t *fine);     // the last reading as the chip gave it
 // Blink the white lights of some slots (bit 0 left, bit 1 right), so that somebody can find them.
 // Distances are read while they are dark, and a color is measured with them off.

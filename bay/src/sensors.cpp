@@ -20,6 +20,7 @@ static bool s_tof[2], s_color[2], s_running[2];
 static uint32_t s_started[2];
 static uint8_t s_raw[2][3], s_miss[2];
 static uint32_t s_blink_at[2], s_blink_ms[2];   // since when, and how long. 0: not
+static bool s_hurry[2];
 static bool s_lit;                         // blinking, and on now
 static bool s_hold;                        // no distance readings while a white light is on
 
@@ -89,6 +90,7 @@ void sensors_begin()
 }
 
 bool tof_ok(int s) { return s_tof[s]; }
+void tof_hurry(int s, bool on) { s_hurry[s] = on; }
 bool color_ok(int s) { return s_color[s]; }
 void tof_raw(int s, uint8_t *st, uint8_t *c, uint8_t *f) { *st = s_raw[s][0]; *c = s_raw[s][1]; *f = s_raw[s][2]; }
 
@@ -105,7 +107,7 @@ bool tof_poll(int s, uint16_t *mm)
     if (!s_tof[s]) return false;
     uint32_t now = millis();
     if (!s_running[s]) {
-        if (s_hold || s_lit || now - s_started[s] < 100) return false;
+        if (s_hold || s_lit || now - s_started[s] < (s_hurry[s] ? 32u : 60u)) return false;
         s_started[s] = now;
         s_running[s] = wr(s, TOF, 0x01, 0x0D) && wr(s, TOF, 0x00, 0x80);
         if (!s_running[s] && ++s_miss[s] > 20) s_tof[s] = false;

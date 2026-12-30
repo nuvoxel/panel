@@ -154,5 +154,6 @@ void leds_start(void);
 void shelf_api_start(void);                             // the console commands
 struct cJSON;
 void shelf_message(const char *what, const struct cJSON *o);   // "layout" or "locate", from nuvoxel.com
+char *shelf_slots_json(bool again);                     // what is in which slot, NULL nothing new (fiq_report.c)
 void shelf_caps(struct cJSON *caps);                    // what nuvoxel.com is told (fiq_report.c)
 void shelf_api_register(void *httpd);                   // webapi.c

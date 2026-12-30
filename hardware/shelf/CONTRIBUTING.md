@@ -1,7 +1,7 @@
 # Contributing
 
 Thanks for helping. Everyone taking part is expected to follow the
-[code of conduct](CODE_OF_CONDUCT.md).
+[code of conduct](../../CODE_OF_CONDUCT.md).
 
 ## Where things go
 

@@ -69,6 +69,7 @@ static volatile bool s_refused;           // the last registration was refused (
 static char s_machine_id[48];
 static volatile int64_t s_code_expires_us;   // when the shown pairing code runs out (0 = unknown)
 static volatile bool s_token_changed;
+static volatile bool s_slots_resend;      // the same, for what is on the shelf
 static volatile bool s_caps_resend;       // a new MQTT connection: send capabilities again // a new registration issued a new token: reconnect MQTT
 
 
@@ -641,7 +642,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     esp_mqtt_event_handle_t ev = data;
     if (id == MQTT_EVENT_CONNECTED) {
         s_connected = true;
-        s_caps_resend = true;
+        s_caps_resend = s_slots_resend = true;
         pub("status", "{\"online\":true}", 1, true);
         char sub[48];
         snprintf(sub, sizeof(sub), "fiq/s/%s/#", s_hw);
@@ -876,6 +877,13 @@ static void cloud_task(void *arg)
             }
             cJSON_free(js);
         }
+#if CONFIG_FILLA_PANEL_SHELF
+        {
+            char *js = shelf_slots_json(s_slots_resend);
+            s_slots_resend = false;
+            if (js) { pub("shelf/slots", js, 1, false); cJSON_free(js); }
+        }
+#endif
         if (now - last_tel > 30LL * 1000000) {
             last_tel = now;
             char *t = telemetry_json(&m, now);

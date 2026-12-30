@@ -909,7 +909,7 @@ the screen for a minute. The rule is `main/main_screen.h`.
 **Slots** are named as nuvoxel.com names bins: a letter for the row from the top, a number across
 (A1, A2 … B1). The wiring does not say where a row ends, so the owner does (Settings > Shelf,
 "slots across"; 4 until then). The first board of chain A holds A1 and A2, and the boards go on
-left to right, row by row. The API's `slot` still counts from 1; `name` is the name.
+left to right, row by row. The API's `slot` still counts from 1; `at` is what it is called.
 
 **Cards** stand as the slots do and never get too small to read or touch (`main/shelf/rack_layout.h`):
 up to 12 across and 4 rows show at once as mini cards, and a rack still too big scrolls, beside a map of all of it in its colors. A spool that comes
@@ -927,6 +927,10 @@ for a minute). Until there is one, and under a name too long to leave it room, a
 **Which board is which.** Each bay board has a permanent id. In Settings > Shelf, touch Flash beside a
 board and its two white lights blink for 15 seconds (touch again to stop). The same over HTTP:
 `{"do": "identify", "board": "<id>", "seconds": 15}`. Finding a slot blinks that slot's light alone.
+
+**What is in it.** A few seconds after a spool comes or goes, and on each connection, the Panel tells
+nuvoxel.com which tag is in which slot on `fiq/d/<hw>/shelf/slots` (`shelf_slots_json`), so a spool
+can be recorded where it stands.
 
 **The rack it is in.** nuvoxel.com can say which bay of a rack each board serves, on
 `fiq/s/<hw>/shelf/layout` (retained; see `shelf_message` in `main/shelf/shelf_api.c`). The slots are then

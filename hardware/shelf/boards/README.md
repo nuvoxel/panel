@@ -1,7 +1,8 @@
 # Shelf boards
 
-KiCad 10 projects with the files to order each board. The boards have been
-ordered but **not tested yet**, so treat them as prototypes.
+KiCad 10 projects with the files to order each board. One of each has
+been built and works on the bench. Several bay boards in a chain have **not been
+tried yet**, so treat them as prototypes.
 
 | Board | Size | What it is |
 |---|---|---|

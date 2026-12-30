@@ -934,5 +934,5 @@ void shelf_ui_build(lv_obj_t *scr, void (*settings)(void), void (*machine)(void)
     lv_obj_add_event_cb(s_kb, on_kb, LV_EVENT_ALL, NULL);
     show(s_kb, false);
     tick(NULL);
-    lv_timer_create(tick, 250, NULL);
+    lv_timer_create(tick, 100, NULL);
 }

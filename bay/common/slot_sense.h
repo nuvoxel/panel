@@ -21,6 +21,9 @@ bool ss_init(slot_sense_t *s, const ss_cal_t *cal);
 bool ss_learn(const ss_cal_t *taught, int n, ss_cal_t *out);
 // One reading. True when `occupied` changed, or was decided for the first time.
 bool ss_feed(slot_sense_t *s, uint16_t mm);
+// Its spool looks gone: read again as fast as the sensor can, so that an empty slot shows at once.
+// Not the other way round, where a hand reaching past would count as a spool.
+static inline bool ss_leaving(const slot_sense_t *s) { return s->known && s->occupied && s->run; }
 #ifdef __cplusplus
 }
 #endif
