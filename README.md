@@ -1,9 +1,17 @@
 # NuVoxel Panel
 
-Firmware for the NuVoxel Panel: a 4.3" touch screen with PoE that sits next to a
-machine, shows what it is doing, and bridges apps to it. The first machine it
-supports is the Makera Z1 (over USB), with a bridge that lets Makera's app and
-NuVoxel Machines reach the Z1 through the panel.
+One firmware for the workshop's NuVoxel devices. It finds out what it is running on and what
+is plugged in, and shows and reports that:
+
+| With | It is |
+|---|---|
+| A machine on USB (the Makera Z1 first) | A 4.3" touch screen beside the machine that shows what it is doing, and a bridge that lets Makera's app and NuVoxel Machines reach it |
+| Shelf bays | [NuVoxel Shelf](hardware/shelf/README.md): what is on the rack, read from the spools' own tags |
+| Printers, lasers and label printers on the network | A bridge between them and nuvoxel.com, and a screen for them |
+| A barcode scanner or label printer on USB | A place to scan and to print labels |
+| No screen | The same bridge, without one |
+
+NuVoxel Scan is becoming part of this too: see [docs/SCAN.md](docs/SCAN.md).
 
 Target: ESP32-P4, ESP-IDF v5.5.5.
 
@@ -25,6 +33,9 @@ before you power one.
 * **docs/FILLA-PANEL.md**: how the panel works, its HTTP API, serial console,
   firmware updates and rollback.
 * **docs/FILLA-PANEL-MAKERA-Z1.md**: the Z1 link and protocol notes.
+* **docs/SCAN.md**: the NuVoxel Scan station, and what of it is here.
+* **hardware/shelf/**: the Shelf: boards (KiCad and order files), CAD, printed parts, parts list
+  and build steps.
 * **hardware/**: the printed enclosure (OpenSCAD source and STLs), with a Z1
   mount and a table stand.
 
