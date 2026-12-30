@@ -1,0 +1,27 @@
+name,quantity,url,note
+NuVoxel PoE panel board (backbox),1,https://shop.nuvoxel.com/products/nuvoxel-poe-panel-board,Design: https://github.com/nuvoxel/poe-backbox. Rev C is what the shop has now
+Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3,1,https://shop.nuvoxel.com/products/waveshare-esp32-p4-wifi6-touch-lcd-4-3,"The standard version, without a camera"
+NuVoxel J7 breakout r1.0,1,https://shop.nuvoxel.com/products/nuvoxel-j7-breakout,Plugs onto J7 on the panel board
+NuVoxel bay board r1.0,2,https://shop.nuvoxel.com/products/nuvoxel-shelf-bay-board,"NFC reader, two distance and two color sensors"
+NuVoxel NFC loop board v1.5,2,https://shop.nuvoxel.com/products/nuvoxel-shelf-nfc-loop-board,"Bare board, nothing to solder"
+"Bay-to-bay cable, 6-pin JST PH, 25 cm",1,https://shop.nuvoxel.com/products/nuvoxel-shelf-bay-to-bay-cable,"Must be wired straight, pin 1 to pin 1"
+"Panel cable, 6-pin JST PH, 60 cm",1,https://shop.nuvoxel.com/products/nuvoxel-shelf-panel-cable,"Must be wired straight, pin 1 to pin 1"
+"LED data cable, 2-pin JST PH, 100 cm",1,https://shop.nuvoxel.com/products/nuvoxel-shelf-led-data-cable,Plug on one end only
+"Power supply for panel and boards, 5 V 4 A, right-angle plug",1,https://shop.nuvoxel.com/products/nuvoxel-shelf-power-supply,"5.5 x 2.1 mm, center positive. A straight plug does not fit in the case"
+"Power supply for the LED tape, 5 V 4 A",1,https://shop.nuvoxel.com/products/nuvoxel-shelf-power-supply,Only for the lights
+"WS2812B LED tape, 5 V, 60 per meter, 10 mm wide",0.316,https://shop.nuvoxel.com/products/nuvoxel-shelf-led-pack-2-bays,m. The shop's 2-bay LED pack is this tape plus the jack adapter and power wires; there is an add-a-bay pack too
+"DC jack to screw terminals, 5.5 x 2.1 mm",1,https://shop.nuvoxel.com/products/nuvoxel-shelf-led-pack-2-bays,In the 2-bay LED pack
+"Wire, about 30 cm",2,https://shop.nuvoxel.com/products/nuvoxel-shelf-led-pack-2-bays,5 V and ground from the jack to the tape. In the 2-bay LED pack
+M2.5 x 8 mm socket head screw,8,https://shop.nuvoxel.com/products/nuvoxel-shelf-hardware-pack,Hanger and back cover. In the hardware pack
+M2.5 x 6 mm socket head screw,4,https://shop.nuvoxel.com/products/nuvoxel-shelf-hardware-pack,Panel board to display. Do not use the 8 mm ones here: they can press on the display's circuit board
+"M2.5 spacer washer, 1 mm thick",4,https://shop.nuvoxel.com/products/nuvoxel-shelf-hardware-pack,Between the display's posts and a Rev C panel board. The Rev E plan calls for 1.5 mm
+"Cable tie, small",6,https://shop.nuvoxel.com/products/nuvoxel-shelf-hardware-pack,In the hardware pack
+Loop stand,2,,"printed/loop-stand-low.stl, or the tall one"
+Snap clip,4,,printed/snap-clip.stl
+Display case,1,,printed/display-case.stl
+Display back cover,1,,printed/display-back-cover.stl
+Display hanger,1,,printed/display-hanger.stl
+PETG filament,280,,g. For the parts above. The rack needs its own on top
+"Rack module, double box (KR_Design)",2,https://makerworld.com/en/models/1282620,Modul_Box_doppel
+Rack end wall (KR_Design),1,https://makerworld.com/en/models/1282620,Modul_Regal_v1_Wand
+Rack screw (KR_Design),8,https://makerworld.com/en/models/1282620,Schraube. The count is a guess; go by the rack's instructions

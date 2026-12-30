@@ -1,0 +1,15 @@
+# KiCad local state
+*.kicad_prl
+*.kicad_pro.lock
+*.lck
+~*.lck
+*-backups/
+_autosave-*
+fp-info-cache
+.history/
+
+# Vendor 3D models: not redistributed here, see NOTICE
+*.3dshapes/
+
+.DS_Store
+__pycache__/

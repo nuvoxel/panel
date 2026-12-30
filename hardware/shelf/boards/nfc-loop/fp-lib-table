@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "shelf")(type "KiCad")(uri "${KIPRJMOD}/shelf.pretty")(options "")(descr "Shelf footprints"))
+)
