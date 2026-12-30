@@ -6,7 +6,7 @@ with firmware of its own in [nuvoxel/scan](https://github.com/nuvoxel/scan), whi
 
 **A Scan you already have keeps working.** Its last release, its source and how to build it stay in
 that repository, and it still finds updates there. This firmware does not run on it: it needs an
-ESP32-P4.
+ESP32-P4. Its wiring, printed parts and pinout are in [hardware/scan](../hardware/scan/README.md).
 
 ## What of it is here
 

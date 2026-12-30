@@ -1,0 +1,5 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "scan-station-wiring")(type "KiCad")(uri "${KIPRJMOD}/scan-station-wiring.kicad_sym")(options "")(descr ""))
+  (lib (name "jlcpcb-parts")(type "KiCad")(uri "${KIPRJMOD}/jlcpcb-parts.kicad_sym")(options "")(descr ""))
+)
