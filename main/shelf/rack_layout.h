@@ -1,6 +1,8 @@
 // How a rack's slots are named, and laid out on a screen. The cards stand as the slots do: as many
 // in a row as the rack has across. They are as large as fit, and never smaller than can be read
-// and touched: a rack too big for that scrolls, beside a map of all of it. Pure: test/shelf.
+// and touched. A rack with more slots shows them all as mini cards (its color and material; touch
+// one for the rest) while a finger can still hit one; a bigger one scrolls, beside a map of all of it.
+// Pure: test/shelf.
 #pragma once
 #include <stdbool.h>
 #include <stdio.h>
@@ -11,9 +13,12 @@
 #define RACK_MIN_W      150      // and when rows do not fit anyway
 #define RACK_MIN_H      122      // name of the slot, material, two lines of name
 #define RACK_GAP        10
+#define RACK_MINI_W     58       // 7 mm on the 4.3" screen
+#define RACK_MINI_H     90
+#define RACK_MINI_GAP   6
 #define RACK_MAP_W      74
 #define RACK_PEEK       24       // how much of the next card shows, which says there is more
-typedef struct { int cols, rows, w, h, map_x; bool scrolls; } rack_layout_t;    // map_x: where the map starts, when it scrolls
+typedef struct { int cols, rows, w, h, gap, map_x; bool scrolls, mini; } rack_layout_t;    // map_x: where the map starts, when it scrolls
 
 // Slot n (from 1), as nuvoxel.com names bins: a letter for the row, from the top, and a number across.
 static inline const char *slot_name(int n, int across, char t[8])
@@ -31,9 +36,15 @@ static inline rack_layout_t rack_layout(int n, int across, int aw, int ah)
     if (across < 1) across = RACK_ACROSS;
     r.cols = n < across ? n : across;
     r.rows = (n + r.cols - 1) / r.cols;
+    r.gap = RACK_GAP;
     r.w = (aw - RACK_GAP * (r.cols + 1)) / r.cols;
     r.h = (ah - RACK_GAP * r.rows) / r.rows;
     if (r.w >= RACK_NARROW_W && r.h >= RACK_MIN_H) return r;
+    int mw = (aw - RACK_MINI_GAP * (r.cols + 1)) / r.cols, mh = (ah - RACK_MINI_GAP * r.rows) / r.rows;
+    if (mw >= RACK_MINI_W && mw < RACK_NARROW_W && mh >= RACK_MINI_H) {      // wider ones have room for words: let them scroll
+        r.w = mw; r.h = mw < 80 && mh > 130 ? 130 : mh; r.gap = RACK_MINI_GAP; r.mini = true;
+        return r;
+    }
     r.scrolls = true;
     r.map_x = aw - RACK_MAP_W;
     r.w = (r.map_x - RACK_GAP * (r.cols + 1)) / r.cols;

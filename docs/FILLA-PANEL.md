@@ -912,7 +912,7 @@ the screen for a minute. The rule is `main/main_screen.h`.
 left to right, row by row. The API's `slot` still counts from 1; `name` is the name.
 
 **Cards** stand as the slots do and never get too small to read or touch (`main/shelf/rack_layout.h`):
-a rack too big for the screen scrolls, beside a map of all of it in its colors. A spool that comes
+up to 12 across and 4 rows show at once as mini cards, and a rack still too big scrolls, beside a map of all of it in its colors. A spool that comes
 or goes brings its card into view.
 
 **Speed:** `perf` on the console measures drawing. In a build with `sdkconfig.defaults.perf`,

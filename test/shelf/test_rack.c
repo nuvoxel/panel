@@ -13,8 +13,8 @@ int main(void)
                 rack_layout_t r = rack_layout(n, across, aw, ah);
                 CHECK(r.cols == (n < across ? n : across));                            // as the rack is
                 CHECK(r.rows * r.cols >= n && (r.rows - 1) * r.cols < n);
-                CHECK(r.w >= RACK_NARROW_W && r.h >= RACK_MIN_H);                      // readable whatever the number
-                bool wide = RACK_GAP + r.cols * (r.w + RACK_GAP) > (r.scrolls ? r.map_x : aw), high = r.rows * (r.h + RACK_GAP) > ah;
+                CHECK(r.mini ? r.w >= RACK_MINI_W && r.h >= RACK_MINI_H && !r.scrolls : r.w >= RACK_NARROW_W && r.h >= RACK_MIN_H);                      // readable whatever the number
+                bool wide = r.gap + r.cols * (r.w + r.gap) > (r.scrolls ? r.map_x : aw), high = r.rows * (r.h + r.gap) > ah;
                 CHECK(r.scrolls || (!wide && !high));
                 CHECK(r.w <= (r.scrolls ? r.map_x : aw) && r.h <= ah);
             }
@@ -22,6 +22,7 @@ int main(void)
     CHECK(!rack_layout(12, 4, 800, 424).scrolls);
     CHECK(rack_layout(16, 4, 800, 424).scrolls);
     CHECK(!rack_layout(48, 10, 1280, 744).scrolls);                                  // a larger screen holds more
+    rack_layout_t r = rack_layout(48, 12, 800, 424); CHECK(r.mini && r.rows == 4);        // four shelves of six bays, all at once
     char t[8];
     CHECK(!strcmp(slot_name(1, 4, t), "A1")); CHECK(!strcmp(slot_name(4, 4, t), "A4"));
     CHECK(!strcmp(slot_name(5, 4, t), "B1")); CHECK(!strcmp(slot_name(48, 12, t), "D12"));

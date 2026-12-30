@@ -74,7 +74,7 @@ int main(int c, char **v)
     fill(9); D.bay[3].online = false; D.slot[6].state = D.slot[7].state = SL_OFFLINE; strcpy(D.note, "Programming bay board 4 on chain A"); shot(dir, "6-nine-bays");
     fill(6); shot(dir, "6a-six-bays"); fill(4); shot(dir, "6b-four-bays");
     fill(24); shot(dir, "7-24-bays"); show_slot(30, LV_ANIM_OFF); shot(dir, "7a-scrolled"); show_slot(47, LV_ANIM_OFF); shot(dir, "7b-end");
-    A = 6; fill(6); shot(dir, "7c-6-across"); fill(24); shot(dir, "7d-6-across-48"); show_slot(29, LV_ANIM_OFF); shot(dir, "7e-moved"); A = 12; fill(24); shot(dir, "7f-12-across"); A = 2; fill(2); shot(dir, "7g-2-across"); A = 4;
+    A = 6; fill(6); shot(dir, "7c-6-across"); fill(24); shot(dir, "7d-6-across-48"); show_slot(29, LV_ANIM_OFF); shot(dir, "7e-moved"); A = 12; fill(24); shot(dir, "7f-12-across"); fill(4); shot(dir, "7h-first-4"); fill(3); shot(dir, "7i-first-3"); fill(12); shot(dir, "7j-chain-a"); A = 2; fill(2); shot(dir, "7g-2-across"); A = 4;
     fill(2); shelf_ui_machine("Makera_Z1P_000001", "Running  42%", 0x3DDC84); shot(dir, "11-machine"); strcpy(D.note, "Programming bay board 4 on chain A"); shot(dir, "11a-machine-note"); D.note[0] = 0; N.cloud = false; shot(dir, "11b-machine-offline"); N.cloud = true; shelf_ui_machine(NULL, "", 0);
     fill(2); strcpy(D.slot[0].label, "Top left"); D.slot[1] = (shelf_slot_t){.state = SL_EMPTY, .off = true, .sensor = true}; shot(dir, "8-named"); open_card(1, true); shot(dir, "8a-set-up"); keyboard(s_c_name, NULL); shot(dir, "8b-typing"); keyboard(NULL, NULL); s_open = 0;
     D.bay[1].flags = SP_S_NFC; show(bays, true); shelf_ui_bays_refresh(); shot(dir, "9-bays"); show(bays, false);

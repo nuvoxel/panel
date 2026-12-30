@@ -25,7 +25,7 @@
 
 enum { B_CLOSE, B_SETUP, B_BACK, B_EMPTY, B_FULL, B_WHITE, B_FORGET, B_USE, B_PRINT, B_N };
 typedef struct { lv_obj_t *box, *color, *num, *mat, *name, *info; } tile_t;
-static lv_font_t *F_S, *F_M, *F_L, *F_XL;
+static lv_font_t *F_XS, *F_S, *F_M, *F_L, *F_XL;
 static lv_obj_t *s_title, *s_net, *s_grid, *s_big, *s_sub;
 static lv_obj_t *s_map;                           // the whole rack in small, when its cards scroll
 static lv_obj_t *s_mach, *s_m_name, *s_m_state;   // the machine this Panel is also for
@@ -467,6 +467,7 @@ static void fonts(void)
 {
     if (F_S) return;
     F_S = lv_tiny_ttf_create_data_ex(mmk_roboto_regular, mmk_roboto_regular_len, 18, LV_FONT_KERNING_NONE, 96);
+    F_XS = lv_tiny_ttf_create_data_ex(mmk_roboto_regular, mmk_roboto_regular_len, 13, LV_FONT_KERNING_NONE, 96);
     F_M = lv_tiny_ttf_create_data_ex(mmk_roboto_medium, mmk_roboto_medium_len, 23, LV_FONT_KERNING_NONE, 96);
     F_L = lv_tiny_ttf_create_data_ex(mmk_roboto_medium, mmk_roboto_medium_len, 34, LV_FONT_KERNING_NONE, 64);
 }
@@ -476,8 +477,8 @@ void shelf_ui_codes(void) { fonts(); lv_timer_create(code_tick, 200, NULL); }
 // ── the rack ─────────────────────────────────────────────────────────────────
 #define RACK_H (H - BAR)
 static rack_layout_t s_lay;
-static int pitch_x(void) { return s_lay.w + RACK_GAP; }
-static int pitch_y(void) { return s_lay.h + RACK_GAP; }
+static int pitch_x(void) { return s_lay.w + s_lay.gap; }
+static int pitch_y(void) { return s_lay.h + s_lay.gap; }
 static int cell_w(void) { return LV_MIN((RACK_MAP_W - 14) / s_lay.cols, 24); }
 static int cell_h(void) { return LV_MIN((RACK_H - 14) / s_lay.rows, 30); }
 #define MAP_X 6
@@ -544,13 +545,39 @@ static void make_tiles(int n, int across)
     lv_obj_scroll_to(s_grid, 0, 0, LV_ANIM_OFF);
     if (!n) return;
     const int w = s_lay.w, h = s_lay.h;
+    s_all = false;
+    if (s_lay.mini) {
+        const int pic = LV_MIN(w - 12, h - 49);
+        const bool high = h >= 170 && w >= 80;                         // few rows yet: the name fits below
+        const int my = high ? pic + 30 : h - 25;
+        s_mat_w = w - 4;
+        s_mat_f = F_S;
+        for (int i = 0; i < n; i++) {
+            tile_t *t = &s_tile[i];
+            t->box = box(s_grid, s_lay.gap + (i % s_lay.cols) * pitch_x(), (i / s_lay.cols) * pitch_y(), w, h, C_TILE, 8);
+            lv_obj_set_style_border_width(t->box, 2, 0);
+            lv_obj_add_flag(t->box, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_event_cb(t->box, on_tile, LV_EVENT_CLICKED, (void *)(intptr_t)(i + 1));
+            t->num = text(t->box, 0, 0, w - 4, F_S, C_DIM);
+            t->color = spool(t->box, (w - pic) / 2 - 2, 23, pic);
+            t->mat = text(t->box, 0, my, w - 4, F_S, C_TEXT);
+            t->name = text(t->box, 4, my + 28, w - 12, F_S, C_DIM);
+            lv_label_set_long_mode(t->name, LV_LABEL_LONG_DOT);
+            lv_obj_set_height(t->name, LV_MAX(h - my - 36, 10));
+            lv_obj_set_style_text_align(t->name, LV_TEXT_ALIGN_CENTER, 0);
+            show(t->name, high);
+            lv_obj_set_style_text_align(t->num, LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_set_style_text_align(t->mat, LV_TEXT_ALIGN_CENTER, 0);
+        }
+        return;
+    }
     s_all = n <= 2;                                         // room for all that is known
     // The picture stands beside the words, or above them on a card that is tall and slim.
     const bool tall = !s_all && h >= 340, wide = !tall && w >= 300, big = !tall && h >= 180 && w >= 150, slim = w < 150;
     const int pic = s_all ? 170 : tall ? LV_MIN(w - 40, 150) : wide ? 112 : big ? 66 : slim ? 26 : 40;
     const int x = slim ? 10 : 14, tw = w - x - (slim ? 6 : 10), top = tall || slim ? tw : tw - pic - (big ? 6 : 2);
     const int my = tall ? pic + 44 : big ? 34 : slim ? 34 : 28;             // where the material is
-    const int ny = my + (tall || big ? 48 : slim ? 28 : 36), at = s_all ? 200 : tall || big ? h - 54 : h;   // the name; what else is known
+    const int ny = my + (tall || big ? 48 : slim ? 28 : 36), at = s_all ? 200 : tall && slim ? h - 100 : tall || big ? h - 54 : h;   // the name; what else is known
     s_mat_w = top;
     s_mat_f = tall || big ? F_L : F_M;
     for (int i = 0; i < n; i++) {
@@ -560,7 +587,7 @@ static void make_tiles(int n, int across)
         lv_obj_add_flag(t->box, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(t->box, on_tile, LV_EVENT_CLICKED, (void *)(intptr_t)(i + 1));
         t->color = spool(t->box, tall ? (w - pic) / 2 - 2 : w - pic - (slim ? 8 : 12), tall ? 34 : slim ? 6 : 10, pic);
-        t->num = text(t->box, x, 6, slim ? tw - pic - 4 : top, F_S, C_DIM);
+        t->num = text(t->box, x, 6, slim && !tall ? tw - pic - 4 : top, F_S, C_DIM);
         t->mat = text(t->box, x, my, top, s_mat_f, C_TEXT);
         t->name = text(t->box, x, ny, wide || s_all ? top : tw, wide || s_all ? F_M : F_S, C_DIM);
         bool room = tall || big || s_all;
@@ -583,7 +610,7 @@ static void put_mat(lv_obj_t *l, const char *m)             // in the smaller ty
     if (!strcmp(lv_label_get_text(l), m)) return;
     lv_point_t z;
     lv_text_get_size(&z, m, s_mat_f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    lv_obj_set_style_text_font(l, z.x <= s_mat_w ? s_mat_f : s_mat_f == F_L ? F_M : F_S, 0);
+    lv_obj_set_style_text_font(l, z.x <= s_mat_w ? s_mat_f : s_mat_f == F_L ? F_M : s_mat_f == F_M ? F_S : F_XS, 0);
     put(l, m);
 }
 
@@ -704,6 +731,7 @@ static void draw(void)
         full += is_full;
         unused += s->off;
         snprintf(t, sizeof(t), s->label[0] ? "%s  %s" : "%s", sn(i + 1), s->label);
+        if (s_lay.mini) snprintf(t, sizeof(t), "%s", sn(i + 1));          // no room for its label
         put(k->num, t);
         lv_obj_set_style_bg_color(k->box, is_full ? C_TILE : C_EMPTY, 0);
         lv_obj_set_style_border_color(k->box, s->located ? C_BLUE : off ? C_WARN : is_full ? C_TILE : C_LINE, 0);
