@@ -5,6 +5,7 @@
 //                 them, matches tags to slots
 //   shelf_bus.c   the wires: CAN, the two chains' data lines, the shared clock
 //   shelf_cloud.c asks nuvoxel.com for tag keys, and what a tag is
+//   shelf_logo.c  the logos of the brands on the screen
 //   shelf_leds.c  the tape under the spools
 //   shelf_ui.c    the screen            shelf_api.c  HTTP and serial console
 #pragma once
@@ -139,6 +140,15 @@ typedef struct { bool have; uint32_t light[4], white[3]; } cloud_color_t;   // w
 // t NULL: a spool with no tag, in this card's slot. Copies what it is given.
 bool cloud_ask_scan(const sp_tag_t *t, const uint8_t *data, int n, const cloud_color_t *color, uint32_t card, uint8_t slot);
 bool cloud_result(cloud_result_t *out);                 // false when none is waiting
+
+// ── shelf_logo.c ───────────────────────────────────────────────────────────────────
+#define SHELF_LOGO_W 148
+#define SHELF_LOGO_H 40
+#define SHELF_LOGO_BYTES (SHELF_LOGO_W * SHELF_LOGO_H * 2)   // RGB565 on white, rows from the top
+// The logo of a brand: a number that stands for it, 0 while there is none. Copied to px (may be NULL)
+// unless that is the one it has already. ask: it is on the screen, so get it when it is not known.
+// Never waits for the network. Only the screen's task calls this.
+uint32_t shelf_logo(const char *brand, bool ask, uint32_t have, uint8_t *px);
 
 void leds_start(void);
 void shelf_api_start(void);                             // the console commands

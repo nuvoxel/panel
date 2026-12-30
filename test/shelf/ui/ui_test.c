@@ -22,6 +22,23 @@ void shelf_print_said(char *o, int n) { snprintf(o, n, "Label printed"); }
 bool shelf_do(shelf_cmd_t c, int s, int a) { (void)c; (void)s; (void)a; return true; }
 bool shelf_name(int s, const char *n) { (void)s; (void)n; return true; }
 void shelf_net(shelf_net_t *o) { *o = N; }
+// A made-up logo: a red ring and dark bars for letters, on white. LOGO_FILE: a real one, as nuvoxel.com sends it.
+static bool s_logos;
+uint32_t shelf_logo(const char *brand, bool ask, uint32_t have, uint8_t *px)
+{
+    (void)ask;
+    if (!s_logos || !brand[0]) return 0;
+    if (!px || have == 1) return 1;
+    FILE *f = getenv("LOGO_FILE") ? fopen(getenv("LOGO_FILE"), "rb") : NULL;
+    if (f) { fread(px, 1, SHELF_LOGO_BYTES, f); fclose(f); return 1; }
+    for (int y = 0; y < SHELF_LOGO_H; y++)
+        for (int x = 0; x < SHELF_LOGO_W; x++) {
+            int d = (x - 20) * (x - 20) + (y - 20) * (y - 20);
+            uint16_t c = d < 17 * 17 && d > 9 * 9 ? 0xF800 : x >= 46 && x < 146 && y >= 8 && y < 32 && x % 17 < 11 ? 0x2104 : 0xFFFF;
+            px[(y * SHELF_LOGO_W + x) * 2] = (uint8_t)c; px[(y * SHELF_LOGO_W + x) * 2 + 1] = (uint8_t)(c >> 8);
+        }
+    return 1;
+}
 static uint32_t ms(void) { return s_ms; }
 static __attribute__((aligned(64))) uint8_t fb[W * H * 3];
 static void flush(lv_display_t *d, const lv_area_t *a, uint8_t *p) { (void)a; (void)p; lv_display_flush_ready(d); }
@@ -74,6 +91,12 @@ int main(int c, char **v)
     fill(1); N.cloud = false; N.ip[0] = 0; D.slot[0].state = SL_EMPTY; D.slot[0].tagged = false;
     D.slot[1] = (shelf_slot_t){.state = SL_FULL, .sensor = true, .taught = true, .mm = 140, .tagged = true, .uid = "EDF47536"}; shot(dir, "5c-offline");
     s_open = 2; shot(dir, "5d-offline-slot"); s_open = 0; N.cloud = true; strcpy(N.ip, "192.168.1.40");
+    // With a logo; the second name is too long to leave it room. The words alone again when it is gone.
+    s_logos = true; fill(1); strcpy(D.slot[1].info.brand, "Polymaker"); shot(dir, "13-logo-two-slots");
+    strcpy(D.slot[1].name, "PolyTerra Matte Dual Color Shadow Black and Red"); shot(dir, "13a-logo-long-name");
+    s_open = 1; shot(dir, "13b-logo-slot"); s_setup = true; shot(dir, "13c-logo-set-up"); s_setup = false; s_open = 0;
+    fill(2); s_open = 1; shot(dir, "13d-logo-four-slots"); s_open = 0; shot(dir, "13e-small-cards");
+    fill(1); s_logos = false; shot(dir, "13f-logo-gone");
     fill(9); D.bay[3].online = false; D.slot[6].state = D.slot[7].state = SL_OFFLINE; strcpy(D.note, "Programming bay board 4 on chain A"); shot(dir, "6-nine-bays");
     fill(6); shot(dir, "6a-six-bays"); fill(4); shot(dir, "6b-four-bays");
     fill(24); shot(dir, "7-24-bays"); show_slot(30, LV_ANIM_OFF); shot(dir, "7a-scrolled"); show_slot(47, LV_ANIM_OFF); shot(dir, "7b-end");

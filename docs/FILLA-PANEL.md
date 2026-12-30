@@ -915,6 +915,12 @@ left to right, row by row. The API's `slot` still counts from 1; `name` is the n
 up to 12 across and 4 rows show at once as mini cards, and a rack still too big scrolls, beside a map of all of it in its colors. A spool that comes
 or goes brings its card into view.
 
+**Brand logos.** The opened card, and the two large cards of a shelf with one bay board, show the brand's
+logo on a white chip. nuvoxel.com sends it ready to draw (`GET /api/v1/brands/logo`, 148 x 40 RGB565);
+`shelf_logo.c` gets it on a low-priority task of its own, only for a card on the screen, and keeps 12 in
+PSRAM until a restart (`main/shelf/logo_cache.h`: a logo for a day, "it has none" for an hour, no answer
+for a minute). Until there is one, and under a name too long to leave it room, a card shows the words alone.
+
 **Speed:** `perf` on the console measures drawing. In a build with `sdkconfig.defaults.perf`,
 `perf ui idle|run|change|alarm|off` makes a machine up on the screen alone, to try all this.
 

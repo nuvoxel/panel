@@ -46,6 +46,7 @@ static const char *sn(int slot) { return s_v->slot[slot - 1].at; }
 static bool s_all;                                // the cards show all that is known
 static int s_mat_w;                               // room for the material on one, and its type
 static const lv_font_t *s_mat_f;
+static int s_name_h;                              // and for the name of its spool over a logo
 static uint32_t s_seen = UINT32_MAX;
 static shelf_net_t s_n;
 
@@ -145,6 +146,49 @@ static void spool_color(lv_obj_t *o, const shelf_slot_t *s)
     lv_obj_invalidate(o);
 }
 
+// ── a brand's logo, on a white chip ──────────────────────────────────────────
+// The pixels are the screen's own copy: they change only here, on the task that draws them.
+#define CHIP_W 160
+#define CHIP_H 48
+#define CARD_LOGO 2                                         // s_logo of the opened card; before it, the two large cards'
+typedef struct { lv_obj_t *chip, *img; char brand[24]; uint32_t stamp; lv_image_dsc_t dsc; uint8_t *px; } chip_t;   // brand "": not wanted
+static chip_t s_logo[3];
+static void chip(chip_t *c, lv_obj_t *p, int x, int y)
+{
+    c->chip = box(p, x, y, CHIP_W, CHIP_H, lv_color_white(), 10);
+    lv_obj_remove_flag(c->chip, LV_OBJ_FLAG_CLICKABLE);
+    c->img = lv_image_create(c->chip);
+    lv_obj_center(c->img);                                  // clear of the round corners
+    if (!c->px) c->px = calloc(1, SHELF_LOGO_BYTES);
+    c->dsc = (lv_image_dsc_t){
+        .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565, .w = SHELF_LOGO_W, .h = SHELF_LOGO_H, .stride = SHELF_LOGO_W * 2},
+        .data_size = SHELF_LOGO_BYTES, .data = c->px};
+    lv_image_set_src(c->img, &c->dsc);
+    show(c->chip, false);
+}
+// Show the brand's logo if it is here. False: nothing is shown, and the words have to say it.
+static bool chip_put(chip_t *c, const char *brand)
+{
+    if (!c->chip || !c->px) return false;
+    snprintf(c->brand, sizeof(c->brand), "%s", brand);
+    uint32_t stamp = brand[0] ? shelf_logo(brand, false, c->stamp, c->px) : 0;
+    if (stamp && stamp != c->stamp) { c->stamp = stamp; lv_obj_invalidate(c->img); }
+    show(c->chip, stamp != 0);
+    return stamp != 0;
+}
+// Ask for those that are on the screen now. True: one came or went, so draw.
+static bool chips_changed(void)
+{
+    bool changed = false;
+    for (int i = 0; i < 3; i++) {
+        chip_t *c = &s_logo[i];
+        if (!c->chip || !c->brand[0] || !lv_obj_is_visible(lv_obj_get_parent(c->chip))) continue;
+        uint32_t stamp = shelf_logo(c->brand, true, 0, NULL), shown = lv_obj_has_flag(c->chip, LV_OBJ_FLAG_HIDDEN) ? 0 : c->stamp;
+        changed |= stamp != shown;
+    }
+    return changed;
+}
+
 static lv_obj_t *s_kb;
 static void (*s_done)(const char *);
 // ── the keyboard ─────────────────────────────────────────────────────────────
@@ -234,6 +278,7 @@ static void draw_card(void)
         info_text(&s->info, true, t + n, sizeof(t) - n);
     }
     put(s_c_text, t);
+    chip_put(&s_logo[CARD_LOGO], !s_setup && s->state == SL_FULL && s->name[0] ? s->info.brand : "");
     bool picture = !s_setup && s->state == SL_FULL;
     lv_obj_set_x(s_c_text, picture ? 198 : 24);
     lv_obj_set_width(s_c_text, s_setup ? 690 : picture ? 290 : 400);
@@ -360,6 +405,7 @@ static void make_card(lv_obj_t *scr)
     lv_obj_set_style_border_color(s_card, C_LINE, 0);
     s_c_title = text(s_card, 24, 16, 500, F_L, C_TEXT);
     s_c_color = spool(s_card, 24, 76, 150);
+    chip(&s_logo[CARD_LOGO], s_card, 554, 14);                   // beside the title, over what is said of its tag
     s_c_text = text(s_card, 24, 68, 0, F_M, C_TEXT);
     lv_obj_set_width(s_c_text, 380);
     s_c_more = text(s_card, 506, 72, 0, F_S, C_DIM);
@@ -544,6 +590,7 @@ static void make_tiles(void)
 {
     lv_obj_clean(s_grid);
     memset(s_tile, 0, sizeof(s_tile));
+    for (int i = 0; i < CARD_LOGO; i++) s_logo[i].chip = NULL;
     const int n = s_tiles = s_v->bays * 2;
     s_cols = s_v->cols;
     s_cells = s_v->cells;
@@ -589,6 +636,7 @@ static void make_tiles(void)
     const int ny = my + (tall || big ? 48 : slim ? 28 : 36), at = s_all ? 200 : tall && slim ? h - 100 : tall || big ? h - 54 : h;   // the name; what else is known
     s_mat_w = top;
     s_mat_f = tall || big ? F_L : F_M;
+    s_name_h = at - CHIP_H - 8 - ny;
     for (int i = 0; i < n; i++) {
         tile_t *t = &s_tile[i];
         t->box = box(s_grid, RACK_GAP + (s_cell[i] % s_lay.cols) * pitch_x(), (s_cell[i] / s_lay.cols) * pitch_y(), w, h, C_TILE, 10);
@@ -599,6 +647,7 @@ static void make_tiles(void)
         t->num = text(t->box, x, 6, slim && !tall ? tw - pic - 4 : top, F_S, C_DIM);
         t->mat = text(t->box, x, my, top, s_mat_f, C_TEXT);
         t->name = text(t->box, x, ny, wide || s_all ? top : tw, wide || s_all ? F_M : F_S, C_DIM);
+        if (s_all) chip(&s_logo[i], t->box, x, at - CHIP_H - 8);
         bool room = tall || big || s_all;
         lv_label_set_long_mode(t->name, room ? LV_LABEL_LONG_WRAP : LV_LABEL_LONG_DOT);
         lv_obj_set_height(t->name, room ? at - ny - 4 : 2 * lv_font_get_line_height(F_S) + 2);
@@ -621,6 +670,15 @@ static void put_mat(lv_obj_t *l, const char *m)             // in the smaller ty
     lv_text_get_size(&z, m, s_mat_f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     lv_obj_set_style_text_font(l, z.x <= s_mat_w ? s_mat_f : s_mat_f == F_L ? F_M : s_mat_f == F_M ? F_S : F_XS, 0);
     put(l, m);
+}
+
+// A large card's logo stands under the spool's name, which then goes without the brand. Not when the
+// name is too long to leave it room: that card stays as it is without a logo.
+static bool tile_logo(int i, const shelf_slot_t *s)
+{
+    lv_point_t z;
+    lv_text_get_size(&z, s->name, F_M, 0, 0, s_mat_w, LV_TEXT_FLAG_NONE);        // the name is as wide as the material
+    return chip_put(&s_logo[i], s->state == SL_FULL && s->name[0] && z.y <= s_name_h ? s->info.brand : "");
 }
 
 #define BH 52
@@ -750,7 +808,8 @@ static void draw(void)
         show(k->color, is_full);
         spool_color(k->color, s);
         put_mat(k->mat, off ? (b->online ? "No sensor" : "Offline") : !is_full ? "" : s->material[0] ? s->material : s->tagged && !s->looked_up && s_n.cloud ? "Reading" : "Spool");
-        put(k->name, s->off && !off ? "Not used" : !is_full ? "" : s->name[0] ? full_name(s) : !s->tagged ? (b->unplaced ? "Which slot is its tag in?" : s->plain ? "No tag" : "No tag read") : s->looked_up ? "Unknown tag" : s->uid);
+        bool logo = s_all && i < CARD_LOGO && tile_logo(i, s);
+        put(k->name, s->off && !off ? "Not used" : !is_full ? "" : s->name[0] ? logo ? s->name : full_name(s) : !s->tagged ? (b->unplaced ? "Which slot is its tag in?" : s->plain ? "No tag" : "No tag read") : s->looked_up ? "Unknown tag" : s->uid);
         if (k->info) { if (is_full) info_text(&s->info, s_all, t, sizeof(t)); else t[0] = 0; put(k->info, t); }
         lv_obj_set_style_text_color(k->mat, off ? C_WARN : C_TEXT, 0);
     }
@@ -793,7 +852,10 @@ static void tick(lv_timer_t *t)
         if (!lv_obj_has_flag(s_pick, LV_OBJ_FLAG_HIDDEN)) draw_pick();
         if (s_printed) draw_card();
     }
-    if (shelf_version() == s_seen && !memcmp(&n, &s_n, sizeof(n))) return;
+    if (shelf_version() == s_seen && !memcmp(&n, &s_n, sizeof(n))) {
+        if (chips_changed()) draw();
+        return;
+    }
     s_n = n;
     shelf_view(s_v);
     s_seen = s_v->version;
