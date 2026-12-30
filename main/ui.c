@@ -18,6 +18,7 @@
 #include "panel_model.h"
 #include "panel_id.h"
 #include "machine_choice.h"
+#include "main_screen.h"
 #include "machine_view.h"
 #include "fiq_report.h"
 #include "panel_wifi.h"
@@ -908,6 +909,10 @@ static void sb_hold_cb(lv_event_t *e)
     }
 }
 
+#if CONFIG_FILLA_PANEL_SHELF
+static lv_obj_t *s_sb_shelf;
+static void to_shelf(lv_event_t *e);
+#endif
 static void build_status_bar(void)
 {
     s_sb = box(s_root, 0, 0, W_SCR, BAR_H);
@@ -945,6 +950,12 @@ static void build_status_bar(void)
     lv_obj_set_style_pad_column(s_sb_right, X(8), 0);
     lv_obj_align(s_sb_right, LV_ALIGN_RIGHT_MID, -PAD, 0);
 
+#if CONFIG_FILLA_PANEL_SHELF
+    s_sb_shelf = button(s_sb_right, 0, 0, 92, 40, "Shelf", to_shelf);
+    lv_obj_set_style_text_font(lv_obj_get_child(s_sb_shelf, 0), T_SMALL, 0);
+    lv_obj_set_style_margin_right(s_sb_shelf, 10, 0);
+    lv_obj_add_flag(s_sb_shelf, LV_OBJ_FLAG_HIDDEN);
+#endif
     s_sb_demo = lbl(s_sb_right, T_SMALL, 0x000000, "DEMO");
     lv_obj_set_style_bg_color(s_sb_demo, lv_color_hex(C_WARN), 0);
     lv_obj_set_style_bg_opa(s_sb_demo, LV_OPA_COVER, 0);
@@ -1911,6 +1922,13 @@ static const char *const OPT_IDLE[PREFS_IDLE_N] = {"Screen off", "5%", "10%", "2
 static const uint8_t HALO_STEPS[] = {0, 10, 25, 50, 75, 100};
 #define HALO_STEPS_N (sizeof(HALO_STEPS) / sizeof(HALO_STEPS[0]))
 static lv_obj_t *s_d_slider, *s_d_bval, *s_d_dim, *s_d_idle, *s_d_flip, *s_d_halo;
+#if CONFIG_FILLA_PANEL_SHELF
+static const char *const OPT_MAIN[MAIN_N] = {"Automatic", "Shelf", "Machine"};
+static const char *const OPT_MAIN_SAYS[MAIN_N] = {"The machine during a job",
+                                                  "Also during a job", "Also when it is idle"};
+static lv_obj_t *s_d_main, *s_d_main_says, *s_d_row[4], *s_d_row_l[4];
+#endif
+static main_state_t s_main;          // the shelf or the machine (main_screen.h)
 static bool s_dimmed;                // the screen is at its idle level now
 
 static void display_show(const prefs_t *p)
@@ -1924,6 +1942,19 @@ static void display_show(const prefs_t *p)
     if (p->halo == 0) snprintf(b, sizeof(b), "Off");
     else snprintf(b, sizeof(b), "%u%%", p->halo);
     button_text(s_d_halo, b);
+#if CONFIG_FILLA_PANEL_SHELF
+    // Only a Panel with a shelf has two things to show. The rows close up to fit one more.
+    bool two = shelf_present();
+    button_text(s_d_main, OPT_MAIN[p->main_screen]);
+    set_text(s_d_main_says, OPT_MAIN_SAYS[p->main_screen]);
+    set_vis(lv_obj_get_parent(s_d_main_says), two);
+    set_vis(s_d_main, two);
+    for (int i = 0; i < 4; i++) {
+        int y = two ? 130 + 58 * i : 84 + 64 * i;
+        lv_obj_set_y(s_d_row[i], y);
+        lv_obj_set_y(s_d_row_l[i], y + 12);
+    }
+#endif
 }
 
 static void bright_cb(lv_event_t *e)
@@ -1950,6 +1981,9 @@ static void cycle_cb(lv_event_t *e)
         p.halo = HALO_STEPS[(i + 1) % HALO_STEPS_N];
         halo_set_brightness(p.halo);
     }
+#if CONFIG_FILLA_PANEL_SHELF
+    else if (t == s_d_main) { p.main_screen = (p.main_screen + 1) % MAIN_N; s_main.peek = PEEK_NONE; s_seen_version = UINT32_MAX; }
+#endif
     prefs_set(&p);
     display_show(&p);
 }
@@ -1980,6 +2014,15 @@ static void build_display(lv_obj_t *pg)
     s_d_idle = cycler(pg, Y(148), "Dimmed level");
     s_d_flip = cycler(pg, Y(212), "Screen");
     s_d_halo = cycler(pg, Y(276), "Halo light");
+#if CONFIG_FILLA_PANEL_SHELF
+    lv_obj_t *const rows[] = {s_d_dim, s_d_idle, s_d_flip, s_d_halo};
+    for (int i = 0; i < 4; i++) { s_d_row[i] = rows[i]; s_d_row_l[i] = lv_obj_get_child(pg, lv_obj_get_index(rows[i]) - 1); }
+    lv_obj_t *t = box(pg, 0, 72, PG_W - 270, 52);
+    lbl(t, T_BODY, C_SUBTLE, "Main screen");
+    s_d_main_says = lbl(t, T_SMALL, C_MUTED, "");
+    lv_obj_set_y(s_d_main_says, 28);
+    s_d_main = button(pg, PG_W - 260, 72, 260, 52, "", cycle_cb);
+#endif
 #if CONFIG_FILLA_PANEL_SCREEN_320
     lv_obj_add_flag(s_d_halo, LV_OBJ_FLAG_HIDDEN);              // it has no light ring
     lv_obj_add_flag(lv_obj_get_child(pg, -2), LV_OBJ_FLAG_HIDDEN);
@@ -3097,7 +3140,7 @@ static void build_linked(void)
 }
 
 // The chosen linked machine's status; what it is called and its state for the bar.
-static const char *refresh_linked(char *name, size_t nn, uint32_t *color)
+static const char *refresh_linked(char *name, size_t nn, uint32_t *color, mv_state_t *is)
 {
     static mv_machine_t v[MV_MAX];              // the LVGL task only
     mc_machine_t c;
@@ -3111,6 +3154,7 @@ static const char *refresh_linked(char *name, size_t nn, uint32_t *color)
     if (at >= 0) strlcpy(name, v[at].name, nn);
     const char *st = at < 0 ? "Not linked now" : mv_state_text(v[at].proto, s->state);
     *color = mv_color(s->state);
+    if (is) *is = s->state;
     set_text(s_ln_state, st);
     lv_obj_set_style_text_color(s_ln_state, lv_color_hex(*color), 0);
     bool prog = s->percent >= 0;
@@ -3407,26 +3451,69 @@ static void touch_log_cb(lv_event_t *e)
              o == s_sb ? "status bar" : o ? "a control" : "nothing");
 }
 
+// One of the pages that cover the main ones is open.
+static bool over_pages(void)
+{
+    lv_obj_t *const o[] = {s_set, s_ct, s_dg, s_pk};
+    for (size_t i = 0; i < sizeof(o) / sizeof(o[0]); i++) if (!lv_obj_has_flag(o[i], LV_OBJ_FLAG_HIDDEN)) return true;
+    return false;
+}
+
 // The shelf's page has a bar of its own, with the way to the settings on it.
 static void bar_shown(void)
 {
-    set_vis(s_sb, s_cur_scr != SCR_SHELF || !lv_obj_has_flag(s_set, LV_OBJ_FLAG_HIDDEN));
+    set_vis(s_sb, s_cur_scr != SCR_SHELF || over_pages());
 }
 
 #if CONFIG_FILLA_PANEL_SHELF
+#define PEEK_MS 60000            // the other screen, asked for by hand, stays this long after the last touch
 static void shelf_settings(void) { open_settings(NULL); }
+static void to_machine(void) { s_main.peek = PEEK_MACHINE; s_seen_version = UINT32_MAX; }
+static void to_shelf(lv_event_t *e) { (void)e; s_main.peek = PEEK_SHELF; s_seen_version = UINT32_MAX; }
 
-// The shelf is what a Panel shows while its machine wants nothing.
-static bool shelf_home(scr_t s)
+// The shelf or the machine: what the owner chose, and what the machine is at (main_screen.h).
+static bool shelf_home(bool need, bool busy)
 {
-    if (!shelf_present() || (s != SCR_CONN && s != SCR_IDLE && s != SCR_SETUP)) return false;
+    prefs_t p;
+    prefs_get(&p);
+    bool away = lv_display_get_inactive_time(NULL) >= PEEK_MS && !over_pages();
+    if (!main_is_shelf(&s_main, (main_screen_t)p.main_screen, shelf_present(), need, busy, away)) return false;
     if (!s_scr[SCR_SHELF]) {
         s_scr[SCR_SHELF] = page();
         lv_obj_move_background(s_scr[SCR_SHELF]);           // under the settings and the overlays
-        shelf_ui_build(s_scr[SCR_SHELF], shelf_settings);
+        shelf_ui_build(s_scr[SCR_SHELF], shelf_settings, to_machine);
         shelf_ui_bays(s_pg[PG_SHELF], PG_W, PG_H);
     }
     return true;
+}
+#endif
+
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+// Bench builds only (sdkconfig.defaults.perf): "perf ui <what>" makes a machine up, on this screen
+// and nowhere else, and touches what a finger would.
+static int s_bench = -1;             // its pm_state_t
+static void bench_machine(panel_model_t *m)
+{
+    if (s_bench < 0) return;
+    m->link = PM_LINK_UP; m->have_status = true; m->status_age_ms = 0; m->state = (pm_state_t)s_bench;
+    strcpy(m->machine_name, "Bench machine"); strcpy(m->link_desc, "USB bench");
+    m->job_active = s_bench == PM_RUNNING; m->percent = 42; m->current = 1; m->to_load = s_bench == PM_CHANGE ? 2 : -1;
+}
+void ui_bench(const char *w)
+{
+    static const struct { const char *n; int s; } st[] = {{"off", -1}, {"idle", PM_IDLE}, {"run", PM_RUNNING}, {"change", PM_CHANGE}, {"alarm", PM_ALARM}};
+    for (size_t i = 0; i < sizeof(st) / sizeof(st[0]); i++) if (!strcmp(w, st[i].n)) s_bench = st[i].s;
+#if CONFIG_FILLA_PANEL_SHELF
+    if (!strcmp(w, "main")) lv_obj_send_event(s_d_main, LV_EVENT_CLICKED, NULL);
+    if (!strcmp(w, "machine") || !strcmp(w, "shelf")) lv_display_trigger_activity(NULL);
+    if (!strcmp(w, "machine")) to_machine();
+    if (!strcmp(w, "shelf")) to_shelf(NULL);
+#endif
+    if (!strcmp(w, "settings")) open_settings(NULL);
+    if (!strcmp(w, "controls")) open_controls(NULL);
+    if (!strcmp(w, "close")) { close_settings(NULL); set_vis(s_ct, false); }
+    s_seen_version = UINT32_MAX;
+    ESP_LOGI("bench", "%s: screen %d, main %d", w, (int)s_cur_scr, (int)s_main.peek);
 }
 #endif
 
@@ -3436,6 +3523,9 @@ static void refresh(lv_timer_t *timer)
     bar_shown();
     panel_model_t m;
     panel_model_snapshot(&m);
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+    bench_machine(&m);
+#endif
     // Ages and the demo's creeping values change every tick; redraw at least once a second.
     static uint32_t ticks;
     if (m.version == s_seen_version && (++ticks % 5)) return;
@@ -3452,9 +3542,6 @@ static void refresh(lv_timer_t *timer)
     else if (m.state == PM_RUNNING || m.state == PM_HOLD || m.state == PM_PAUSED || m.state == PM_WAITING) s = SCR_RUN;
     else s = SCR_IDLE;
 
-#if CONFIG_FILLA_PANEL_SHELF
-    if (shelf_home(s)) s = SCR_SHELF;
-#endif
     uint32_t fg = C_TEXT, dotc = C_MUTED;
     const char *state;
     if (mc.kind == MC_NONE) state = "No machine";
@@ -3466,10 +3553,31 @@ static void refresh(lv_timer_t *timer)
 #if CONFIG_FILLA_PANEL_WIFI_SETUP
     if (s == SCR_CONN || s == SCR_LINKED) if (refresh_setup(&m)) { s = SCR_SETUP; state = "Setup"; }
 #endif
+#if CONFIG_FILLA_PANEL_SHELF
+    bool need = s == SCR_ALARM || s == SCR_CHANGE, busy = s == SCR_RUN;
+    const char *ln_state = NULL;
+    if (s == SCR_LINKED) {
+        mv_state_t v;
+        ln_state = refresh_linked(m.machine_name, sizeof(m.machine_name), &dotc, &v);
+        need = v == MV_ERROR || v == MV_PAUSED;
+        busy = v == MV_RUNNING || v == MV_BUSY;
+    }
+    if (shelf_home(need, busy)) {
+        // Its button says how the machine is.
+        bool has = mc.kind == MC_LINKED || mc_has_machine(&m);
+        uint32_t c = ln_state ? dotc : s == SCR_ALARM ? C_RED : s == SCR_CHANGE ? C_WARN : s == SCR_RUN ? (m.state == PM_RUNNING ? C_GREEN : C_WARN) : C_SUBTLE;
+        char t[40];
+        if (s == SCR_RUN && m.job_active) snprintf(t, sizeof(t), "%s  %d%%", state, m.percent);
+        else strlcpy(t, ln_state ? ln_state : state, sizeof(t));
+        shelf_ui_machine(has ? m.machine_name : NULL, t, c);
+        s = SCR_SHELF;
+    }
+    set_vis(s_sb_shelf, shelf_present() && s != SCR_SHELF && !over_pages());
+#endif
     switch (s) {
-    case SCR_SHELF: state = "Shelf"; set_ground(UINT32_MAX); break;
+    case SCR_SHELF: state = "Shelf"; dotc = C_MUTED; set_ground(UINT32_MAX); break;
     case SCR_SETUP: set_ground(UINT32_MAX); break;
-    case SCR_LINKED: set_ground(UINT32_MAX); state = refresh_linked(m.machine_name, sizeof(m.machine_name), &dotc); break;
+    case SCR_LINKED: set_ground(UINT32_MAX); state = refresh_linked(m.machine_name, sizeof(m.machine_name), &dotc, NULL); break;
     case SCR_CHANGE: {
         uint32_t bg = item_color(m.kind, m.to_load);
         fg = text_on(bg);

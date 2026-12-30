@@ -49,6 +49,8 @@ cc -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE -D_DARWIN_C_SOURCE -I"$here/stub" -I
 "$out/ho"
 cc -std=gnu11 -Wall -Wextra -I"$main" "$here/test_usb_kind.c" "$main/usb_kind.c" -o "$out/uk"
 "$out/uk"
+cc -std=c11 -Wall -Wextra -I"$main" "$here/test_main_screen.c" -o "$out/ms"
+"$out/ms"
 cc -std=gnu11 -Wall -Wextra -I"$main" "$here/test_c6.c" -lz -o "$out/c6"
 "$out/c6" "$main/c6/network_adapter.z"
 cc -std=c11 -Wall -Wextra -I"$main" "$here/test_gw_proto.c" -o "$out/gw"

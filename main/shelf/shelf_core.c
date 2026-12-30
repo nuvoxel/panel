@@ -1,6 +1,7 @@
 // See shelf.h. Everything here runs on one task; others see copies (shelf_view) and ask
 // through a queue (shelf_do).
 #include "shelf.h"
+#include "rack_layout.h"
 #include "slot_map.h"
 #include "slot_sense.h"
 #include "esp_heap_caps.h"
@@ -109,6 +110,8 @@ typedef struct { uint8_t cmd; int16_t slot, arg; char text[16]; } ask_t;
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000) | 1; }
 
+static int s_across = RACK_ACROSS;
+static const char *sn(int slot) { static char t[8]; return slot_name(slot, s_across, t); }   // the shelf's task only
 static void note(const char *fmt, ...)
 {
     char b[96];
@@ -288,6 +291,7 @@ static void publish(void)
     v->present = s_have;
     v->power = s_power;
     v->bays = s_n;
+    v->across = s_across;
     for (int i = 0; i < s_n; i++) {
         const card_t *c = &s_card[i];
         v->bay[i] = (shelf_bay_t){.online = c->online, .node = c->node, .fw = c->fw, .type = c->type, .flags = c->st.flags, .id = c->id,
@@ -350,8 +354,8 @@ static void taught_white(card_t *c, int s, const uint32_t v[4])
     int n = (int)(c - s_card) * 2 + s + 1;
     c->white_asked[s] = 0;
     for (int i = 0; i < 3; i++) {
-        if (v[i] < 200) { note("Slot %d: too dark. Is the white paper where a spool would be?", n); return; }
-        if (v[i] > SATURATED) { note("Slot %d: too bright. Move the paper back a little", n); return; }
+        if (v[i] < 200) { note("Slot %s: too dark. Is the white paper where a spool would be?", sn(n)); return; }
+        if (v[i] > SATURATED) { note("Slot %s: too bright. Move the paper back a little", sn(n)); return; }
     }
     memcpy(c->white[s], v, sizeof(c->white[s]));
     char k[12];
@@ -360,7 +364,7 @@ static void taught_white(card_t *c, int s, const uint32_t v[4])
     // The paper is not a spool: do not report it as one.
     c->plain[s] = true;
     memset(c->plain_rgb[s], 0, 4);
-    note(ok ? "Slot %d now knows how white looks" : "Slot %d could not save it", n);
+    note(ok ? "Slot %s now knows how white looks" : "Slot %s could not save it", sn(n));
 }
 
 // ── what slots nobody taught go by ───────────────────────────────────────────
@@ -709,6 +713,12 @@ static void do_ask(const ask_t *a)
 {
     if (a->cmd == SHELF_ENUMERATE) { s_want_enum = true; return; }
     if (a->cmd == SHELF_RESCAN) { cmd(0, SP_CMD_RESCAN, NULL, 0); return; }
+    if (a->cmd == SHELF_ACROSS) {
+        if (a->arg < 2 || a->arg > RACK_ACROSS_MAX || a->arg % 2) return;
+        s_across = a->arg;
+        if (nvs_set_u8(s_nvs, "across", (uint8_t)a->arg) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) ESP_LOGW(TAG, "could not save slots across");
+        return;
+    }
     if (a->cmd == SHELF_FLASH) {
         bool nb;
         if (a->arg < 0 || a->arg > 1 || a->slot < 1 || a->slot > SP_CHAIN_MAX || a->slot > s_on_chain[a->arg] + 1) { note("No such bay board"); return; }
@@ -733,24 +743,24 @@ static void do_ask(const ask_t *a)
         memcpy(set.label, c->label, sizeof(set.label));
         char k[12];
         set_key(c, k);
-        if (nvs_set_blob(s_nvs, k, &set, sizeof(set)) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) note("Slot %d could not save it", a->slot);
+        if (nvs_set_blob(s_nvs, k, &set, sizeof(set)) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) note("Slot %s could not save it", sn(a->slot));
         return;
     }
     if (a->cmd == SHELF_WHITE) {
-        if (!(s_card[i].st.sensors & SP_N_COLOR(s))) { note("Slot %d: its color sensor does not work", a->slot); return; }
+        if (!(s_card[i].st.sensors & SP_N_COLOR(s))) { note("Slot %s: its color sensor does not work", sn(a->slot)); return; }
         s_card[i].white_asked[s] = now_ms();
         cmd(node, SP_CMD_COLOR, &s, 1);
-        note("Slot %d: reading the white paper", a->slot);
+        note("Slot %s: reading the white paper", sn(a->slot));
     } else if (a->cmd == SHELF_LOCATE) s_locate[a->slot - 1] = a->arg ? now_ms() + (uint32_t)a->arg * 1000 : 0;
     else if (a->cmd == SHELF_COLOR) cmd(node, SP_CMD_COLOR, &s, 1);
     else if (a->cmd == SHELF_CALIBRATE) {
         uint8_t d[2] = {s, (uint8_t)a->arg};
         const char *what = a->arg == SP_CAL_FULL ? "full" : a->arg == SP_CAL_EMPTY ? "empty" : "nothing";
-        if (!ask(node, node, SP_CMD_CALIBRATE, d, 2, 1, 1500)) note("Slot %d did not answer", a->slot);
-        else if (s_ack.result == SP_OK) note("Slot %d now knows how %s looks", a->slot, what);
-        else if (s_ack.result == SP_E_ARG) note("Slot %d: full and empty look the same to its sensor", a->slot);
-        else if (s_ack.result == SP_E_SENSOR) note("Slot %d: its distance sensor sees nothing", a->slot);
-        else note("Slot %d could not save it", a->slot);
+        if (!ask(node, node, SP_CMD_CALIBRATE, d, 2, 1, 1500)) note("Slot %s did not answer", sn(a->slot));
+        else if (s_ack.result == SP_OK) note("Slot %s now knows how %s looks", sn(a->slot), what);
+        else if (s_ack.result == SP_E_ARG) note("Slot %s: full and empty look the same to its sensor", sn(a->slot));
+        else if (s_ack.result == SP_E_SENSOR) note("Slot %s: its distance sensor sees nothing", sn(a->slot));
+        else note("Slot %s could not save it", sn(a->slot));
     }
 }
 
@@ -859,7 +869,7 @@ static void every_second(void)
         for (int k = 0; k < SM_TAGS; k++) have += c->map.tag[k].used && c->map.tag[k].present;
         for (int s = 0; s < 2; s++) {
             look_at_untagged(c, s, ready, have);
-            if (c->white_asked[s] && now - c->white_asked[s] > COLOR_MS) { c->white_asked[s] = 0; note("Slot %d: its color sensor did not answer", i * 2 + s + 1); }
+            if (c->white_asked[s] && now - c->white_asked[s] > COLOR_MS) { c->white_asked[s] = 0; note("Slot %s: its color sensor did not answer", sn(i * 2 + s + 1)); }
         }
         for (int k = 0; k < SM_TAGS; k++) {
             const sm_tag_t *m = &c->map.tag[k];
@@ -918,6 +928,8 @@ static void task(void *arg)
     size_t hn = 1;
     size_t ln = sizeof(s_learned);
     if (nvs_get_blob(s_nvs, "learned", &s_learned, &ln) != ESP_OK || ln != sizeof(s_learned)) memset(&s_learned, 0, sizeof(s_learned));
+    uint8_t across;
+    if (nvs_get_u8(s_nvs, "across", &across) == ESP_OK && across >= 2 && across <= RACK_ACROSS_MAX && across % 2 == 0) s_across = across;
     s_have = nvs_get_blob(s_nvs, "here", &here, &hn) == ESP_OK && here;
     while (!s_have) {                                       // a Panel without a shelf stays here
         up = bus_power() ? up + 1 : 0;

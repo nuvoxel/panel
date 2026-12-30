@@ -36,6 +36,8 @@ typedef int nvs_handle_t;
 #define nvs_commit(h) ESP_OK
 int nvs_get_blob(nvs_handle_t h, const char *k, void *d, size_t *n);
 int nvs_set_blob(nvs_handle_t h, const char *k, const void *d, size_t n);
+static inline int nvs_set_u8(nvs_handle_t h, const char *k, uint8_t v) { return nvs_set_blob(h, k, &v, 1); }
+static inline int nvs_get_u8(nvs_handle_t h, const char *k, uint8_t *v) { size_t n = 1; return nvs_get_blob(h, k, v, &n); }
 enum { PM_LINK_DOWN, PM_LINK_UP, PM_IDLE };
 typedef struct { int link, state; } panel_model_t;
 static inline panel_model_t *panel_model_lock(void) { static panel_model_t m; return &m; }

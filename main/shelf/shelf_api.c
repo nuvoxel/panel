@@ -8,6 +8,7 @@
 //                          Needs the admin token if one is set.
 //   shelf ...              the same on the console; "shelf" alone lists it
 #include "shelf.h"
+#include "rack_layout.h"
 #include "cJSON.h"
 #include "esp_console.h"
 #include "esp_heap_caps.h"
@@ -36,6 +37,7 @@ static esp_err_t h_get(httpd_req_t *req)
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "present", v->present);
     cJSON_AddBoolToObject(o, "power", v->power);
+    cJSON_AddNumberToObject(o, "across", v->across);
     cJSON_AddStringToObject(o, "note", v->note);
     cJSON_AddNumberToObject(o, "bayFirmware", SP_BAY_FW);
     cJSON *bays = cJSON_AddArrayToObject(o, "bays"), *slots = cJSON_AddArrayToObject(o, "slots");
@@ -61,6 +63,8 @@ static esp_err_t h_get(httpd_req_t *req)
             j = cJSON_CreateObject();
             cJSON_AddItemToArray(slots, j);
             cJSON_AddNumberToObject(j, "slot", i * 2 + s + 1);
+            char sn[8];
+            cJSON_AddStringToObject(j, "name", slot_name(i * 2 + s + 1, v->across, sn));
             cJSON_AddStringToObject(j, "state", state_word(k->state));
             cJSON_AddBoolToObject(j, "used", !k->off);
             if (k->label[0]) cJSON_AddStringToObject(j, "label", k->label);
@@ -121,7 +125,11 @@ static const char *run(const char *what, int slot, int seconds, const char *as, 
     bool ok;
     if (!strcmp(what, "rescan")) ok = shelf_do(SHELF_RESCAN, 0, 0);
     else if (!strcmp(what, "find")) ok = shelf_do(SHELF_ENUMERATE, 0, 0);
-    else if (slot < 1 || slot > SLOTS_MAX) return "Which one? Give its number.";
+    else if (!strcmp(what, "across")) {
+        int n = atoi(as);
+        if (n < 2 || n > RACK_ACROSS_MAX || n % 2) return "How many slots in a row? An even number, 2 to 12.";
+        ok = shelf_do(SHELF_ACROSS, 0, n);
+    } else if (slot < 1 || slot > SLOTS_MAX) return "Which one? Give its number.";
     else if (!strcmp(what, "locate")) ok = shelf_do(SHELF_LOCATE, slot, seconds < 0 ? 0 : seconds > 600 ? 600 : seconds);
     else if (!strcmp(what, "color")) ok = shelf_do(SHELF_COLOR, slot, 0);
     else if (!strcmp(what, "white")) ok = shelf_do(SHELF_WHITE, slot, 0);

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "bsp.h"
+#include "ui.h"
 #include "psram_task.h"
 #include "esp_lvgl_port.h"
 #include "esp_random.h"
@@ -100,6 +101,10 @@ static void run(void *arg)                              // drawing needs more st
 }
 int perf_cmd(int argc, char **argv)
 {
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+    if (argc == 3 && !strcmp(argv[1], "ui") && lvgl_port_lock(1000)) { ui_bench(argv[2]); lvgl_port_unlock(); return 0; }
+#else
     (void)argc; (void)argv;
+#endif
     return psram_task(run, "perf", 16384, NULL, 4, NULL) == pdPASS ? 0 : 1;
 }

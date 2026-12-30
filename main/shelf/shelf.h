@@ -64,6 +64,7 @@ typedef struct {
     bool         present;        // there is a shelf, now or since before (its power can be off)
     bool         power;          // the breakout has its 5 V
     int          bays;
+    int          across;         // slots in one row of the rack: what names them (rack_layout.h)
     shelf_bay_t  bay[BAYS_MAX];
     shelf_slot_t slot[SLOTS_MAX];   // slot number n (from 1) is slot[n - 1]
     char         note[96];       // what it is doing, or what is wrong; "" when nothing
@@ -75,10 +76,11 @@ uint32_t shelf_version(void);
 const char *shelf_board_name(uint8_t type);             // "bay"
 void     shelf_view(shelf_view_t *out);
 
-typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHELF_RESCAN, SHELF_ENUMERATE, SHELF_FLASH, SHELF_USE, SHELF_NAME, SHELF_REMOVE } shelf_cmd_t;
+typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHELF_RESCAN, SHELF_ENUMERATE, SHELF_FLASH, SHELF_USE, SHELF_NAME, SHELF_REMOVE, SHELF_ACROSS } shelf_cmd_t;
 // slot from 1. arg: LOCATE seconds (0: off); CALIBRATE SP_CAL_*; FLASH chain (0 A, 1 B), slot being the
 // position on it from 1. WHITE: read the white paper that is in the slot now. Queued; the outcome is in view.note.
 // REMOVE: forget that there was a shelf, when its power is off.
+// ACROSS: arg slots in a row, an even number.
 // USE: arg 0, the slot is not used; 1, it is.
 bool shelf_do(shelf_cmd_t cmd, int slot, int arg);
 bool shelf_name(int slot, const char *name);            // cut to what label holds; "" for none

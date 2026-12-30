@@ -898,3 +898,22 @@ minute after a start and only while the machine is idle.
 real Xbox Series or 8BitDo pad, their actual Report Maps and advertising (a pad that puts
 its name only in the scan response is stored as "Bluetooth gamepad"), the reconnect timing,
 and NimBLE's memory alongside Wi-Fi.
+
+## A Panel with a shelf
+
+**Main screen** (Settings > Display, shown when there is a shelf): *Automatic* is the shelf, and
+the machine while it runs a job; *Shelf* and *Machine* stay as they are. A tool change or an alarm
+always shows the machine. A button on each screen leads to the other one, until nobody has touched
+the screen for a minute. The rule is `main/main_screen.h`.
+
+**Slots** are named as nuvoxel.com names bins: a letter for the row from the top, a number across
+(A1, A2 … B1). The wiring does not say where a row ends, so the owner does (Settings > Shelf,
+"slots across"; 4 until then). The first board of chain A holds A1 and A2, and the boards go on
+left to right, row by row. The API's `slot` still counts from 1; `name` is the name.
+
+**Cards** stand as the slots do and never get too small to read or touch (`main/shelf/rack_layout.h`):
+a rack too big for the screen scrolls, beside a map of all of it in its colors. A spool that comes
+or goes brings its card into view.
+
+**Speed:** `perf` on the console measures drawing. In a build with `sdkconfig.defaults.perf`,
+`perf ui idle|run|change|alarm|off` makes a machine up on the screen alone, to try all this.

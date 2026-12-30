@@ -34,11 +34,12 @@ static void shot(const char *dir, const char *name)
     uint32_t sz = sizeof(fb), h[13] = {54 + sz, 0, 54, 40, W, (uint32_t)-H, 1 | 24 << 16, 0, sz, 0, 0, 0, 0};
     fwrite("BM", 1, 2, o); fwrite(h, 4, 13, o); fwrite(fb, 1, sz, o); fclose(o);
 }
+static int A = 4;
 static void fill(int bays)
 {
     static const struct { const char *n, *m; uint32_t c; } K[] = {{"PLA Basic", "PLA", 0xFFFFFF}, {"PolyTerra Charcoal Black", "PLA", 0x26282A}, {"PETG HF Red", "PETG", 0xBC0900}, {"Prusament Galaxy Silver", "PLA", 0x9A9CA0}, {"PAHT-CF Black", "PAHT-CF", 0x111111}, {"Support for PLA/PETG", "PLA-S", 0x30A060}};
     uint32_t was = D.version;
-    memset(&D, 0, sizeof(D)); D.version = was; D.power = true; D.bays = bays;
+    memset(&D, 0, sizeof(D)); D.version = was; D.power = true; D.bays = bays; D.across = A;
     for (int i = 0; i < bays; i++) D.bay[i] = (shelf_bay_t){.online = true, .node = (uint8_t)(i + 1), .fw = 1, .flags = SP_S_NFC | SP_S_LOOP};
     for (int i = 0; i < bays * 2; i++) {
         shelf_slot_t *s = &D.slot[i];
@@ -58,7 +59,7 @@ int main(int c, char **v)
     lv_display_set_color_format(d, LV_COLOR_FORMAT_RGB888);
     lv_display_set_buffers(d, fb, NULL, sizeof(fb), LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(d, flush);
-    shelf_ui_build(lv_screen_active(), NULL);
+    shelf_ui_build(lv_screen_active(), NULL, NULL);
     shelf_ui_codes();
     lv_obj_t *bays = box(lv_layer_top(), 0, 0, W, H, C_BG, 0); shelf_ui_bays(box(bays, 100, 60, 572, 366, C_BG, 0), 572, 366); show(bays, false);
     memset(&D, 0, sizeof(D)); shot(dir, "1-no-power");
@@ -71,7 +72,10 @@ int main(int c, char **v)
     D.slot[1] = (shelf_slot_t){.state = SL_FULL, .sensor = true, .taught = true, .mm = 140, .tagged = true, .uid = "EDF47536"}; shot(dir, "5c-offline");
     s_open = 2; shot(dir, "5d-offline-slot"); s_open = 0; N.cloud = true; strcpy(N.ip, "192.168.1.40");
     fill(9); D.bay[3].online = false; D.slot[6].state = D.slot[7].state = SL_OFFLINE; strcpy(D.note, "Programming bay board 4 on chain A"); shot(dir, "6-nine-bays");
-    fill(24); shot(dir, "7-24-bays");
+    fill(6); shot(dir, "6a-six-bays"); fill(4); shot(dir, "6b-four-bays");
+    fill(24); shot(dir, "7-24-bays"); show_slot(30, LV_ANIM_OFF); shot(dir, "7a-scrolled"); show_slot(47, LV_ANIM_OFF); shot(dir, "7b-end");
+    A = 6; fill(6); shot(dir, "7c-6-across"); fill(24); shot(dir, "7d-6-across-48"); show_slot(29, LV_ANIM_OFF); shot(dir, "7e-moved"); A = 12; fill(24); shot(dir, "7f-12-across"); A = 2; fill(2); shot(dir, "7g-2-across"); A = 4;
+    fill(2); shelf_ui_machine("Makera_Z1P_000001", "Running  42%", 0x3DDC84); shot(dir, "11-machine"); strcpy(D.note, "Programming bay board 4 on chain A"); shot(dir, "11a-machine-note"); D.note[0] = 0; N.cloud = false; shot(dir, "11b-machine-offline"); N.cloud = true; shelf_ui_machine(NULL, "", 0);
     fill(2); strcpy(D.slot[0].label, "Top left"); D.slot[1] = (shelf_slot_t){.state = SL_EMPTY, .off = true, .sensor = true}; shot(dir, "8-named"); open_card(1, true); shot(dir, "8a-set-up"); keyboard(s_c_name, NULL); shot(dir, "8b-typing"); keyboard(NULL, NULL); s_open = 0;
     D.bay[1].flags = SP_S_NFC; show(bays, true); shelf_ui_bays_refresh(); shot(dir, "9-bays"); show(bays, false);
     C = (code_t){.state = CODE_FOUND, .code = "6938936716785", .name = "PLA Basic", .brand = "Bambu Lab", .material = "PLA", .color = "Bambu Green", .has_color = true, .r = 0, .g = 0xAE, .b = 0x42, .have = 3, .where = "Garage \u00b7 Rack \u00b7 Shelf 2"};
