@@ -31,7 +31,7 @@ typedef struct {
 } board_t;
 static board_t ch[2][SP_CHAIN_MAX];
 static int len_[2], drop, frames, programmed, cloned;
-static bool sel[2], can, power = true, never_read;
+static bool sel[2], can, power = true, never_read, deaf;
 static int poor_reads;                                      // this many come without the first two sectors
 static bus_frame_t fq[4096]; static int fi, fo;
 
@@ -99,7 +99,7 @@ static void run_boards(void)
             if (t->len == 4 && !t->waiting) { uint8_t m[5]; memcpy(m, t->uid, 4); m[4] = 0; t->waiting = true; t->asked = now; up_msg(b, SP_MSG_NEED_KEYS, m, 5); }
             else if (t->len != 4 || now - t->asked > 6000) tag_msg(b, t, t->len == 4 ? 1 : 135);
         }
-        sp_state_t s = {.flags = (uint8_t)(b->occ[0] | b->occ[1] << 1 | 0x0C | (next ? 0 : SP_S_LAST)), .sensors = 0x0F, .mm = {50, 50}, .tags = (uint8_t)n, .fw = b->fw};
+        sp_state_t s = {.flags = (uint8_t)(b->occ[0] | b->occ[1] << 1 | 0x0C | (next ? 0 : SP_S_LAST)), .sensors = (uint8_t)(deaf ? 0x0C : 0x0F), .mm = {50, 50}, .tags = (uint8_t)n, .fw = b->fw};
         sp_state_pack(&s, d); up(SP_ID(SP_K_STATE, b->node), false, d, 8);
     }
 }
@@ -275,6 +275,9 @@ int main(void)
     CHECK(slot(4)->info.nozzle_min == 190 && slot(4)->info.bed == 35 && !strcmp(slot(4)->info.code, "A00-R0") && !strcmp(slot(4)->info.brand, "Bambu Lab"));
     // A board restarts by itself.
     restart(&ch[0][1]); run(40); CHECK(in_order()); CHECK(!strcmp(slot(3)->name, "Spool C3") && !strcmp(slot(4)->name, "Spool A1")); CHECK(posts == 3);
+    // Its distance sensors stop answering: not known, rather than what they said last.
+    CHECK(slot(6)->state == SL_EMPTY); deaf = true; run(5); CHECK(slot(3)->state == SL_OFFLINE && slot(6)->state == SL_OFFLINE);
+    deaf = false; run(5); CHECK(slot(3)->state == SL_FULL && !strcmp(slot(3)->name, "Spool C3") && slot(6)->state == SL_EMPTY); CHECK(posts == 3);
     // A board is unplugged: said to be offline.
     len_[1] = 0; run(15); CHECK(slot(5)->state == SL_OFFLINE);
 

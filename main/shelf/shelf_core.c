@@ -351,7 +351,9 @@ static void publish(void)
             o->taught = c->st.sensors & SP_N_CAL(s);
             o->learned = !o->taught && s_learned.full_mm;
             o->mm = c->have_st ? c->st.mm[s] : SP_MM_NONE;
-            o->state = !c->online || !c->map.known[s] ? SL_OFFLINE : c->map.occ[s] ? SL_FULL : SL_EMPTY;
+            // A sensor that stopped answering says nothing about the slot, whatever it said last.
+            bool deaf = c->have_st && !(c->st.sensors & SP_N_TOF(s));
+            o->state = !c->online || !c->map.known[s] || deaf ? SL_OFFLINE : c->map.occ[s] ? SL_FULL : SL_EMPTY;
             o->off = c->off[s];
             if (o->off && c->online) o->state = SL_EMPTY;
             memcpy(o->label, c->label[s], sizeof(o->label));
