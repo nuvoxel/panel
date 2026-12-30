@@ -34,12 +34,15 @@ static void shot(const char *dir, const char *name)
     uint32_t sz = sizeof(fb), h[13] = {54 + sz, 0, 54, 40, W, (uint32_t)-H, 1 | 24 << 16, 0, sz, 0, 0, 0, 0};
     fwrite("BM", 1, 2, o); fwrite(h, 4, 13, o); fwrite(fb, 1, sz, o); fclose(o);
 }
-static int A = 4;
+static int A = 4; static rack_map_t M;
 static void fill(int bays)
 {
     static const struct { const char *n, *m; uint32_t c; } K[] = {{"PLA Basic", "PLA", 0xFFFFFF}, {"PolyTerra Charcoal Black", "PLA", 0x26282A}, {"PETG HF Red", "PETG", 0xBC0900}, {"Prusament Galaxy Silver", "PLA", 0x9A9CA0}, {"PAHT-CF Black", "PAHT-CF", 0x111111}, {"Support for PLA/PETG", "PLA-S", 0x30A060}};
     uint32_t was = D.version;
     memset(&D, 0, sizeof(D)); D.version = was; D.power = true; D.bays = bays; D.across = A;
+    uint32_t id[24]; for (int i = 0; i < bays; i++) id[i] = (uint32_t)i + 1;
+    static rack_placed_t P; rack_place(&M, id, bays, A, &P); D.cols = P.cols; D.cells = P.cells; strcpy(D.rack, M.name);
+    for (int i = 0; i < bays * 2; i++) { D.slot[i].cell = P.cell[i]; strcpy(D.slot[i].at, P.at[i]); }
     for (int i = 0; i < bays; i++) D.bay[i] = (shelf_bay_t){.online = true, .node = (uint8_t)(i + 1), .fw = 1, .flags = SP_S_NFC | SP_S_LOOP};
     for (int i = 0; i < bays * 2; i++) {
         shelf_slot_t *s = &D.slot[i];
@@ -77,6 +80,10 @@ int main(int c, char **v)
     A = 6; fill(6); shot(dir, "7c-6-across"); fill(24); shot(dir, "7d-6-across-48"); show_slot(29, LV_ANIM_OFF); shot(dir, "7e-moved"); A = 12; fill(24); shot(dir, "7f-12-across"); fill(4); shot(dir, "7h-first-4"); fill(3); shot(dir, "7i-first-3"); fill(12); shot(dir, "7j-chain-a"); A = 2; fill(2); shot(dir, "7g-2-across"); A = 4;
     fill(2); shelf_ui_machine("Makera_Z1P_000001", "Running  42%", 0x3DDC84); shot(dir, "11-machine"); strcpy(D.note, "Programming bay board 4 on chain A"); shot(dir, "11a-machine-note"); D.note[0] = 0; N.cloud = false; shot(dir, "11b-machine-offline"); N.cloud = true; shelf_ui_machine(NULL, "", 0);
     fill(2); strcpy(D.slot[0].label, "Top left"); D.slot[1] = (shelf_slot_t){.state = SL_EMPTY, .off = true, .sensor = true}; shot(dir, "8-named"); open_card(1, true); shot(dir, "8a-set-up"); keyboard(s_c_name, NULL); shot(dir, "8b-typing"); keyboard(NULL, NULL); s_open = 0;
+    // In a rack nuvoxel.com describes, its lowest row A: boards 1 to 5 placed, 6 not yet.
+    strcpy(M.name, "Spool Rack"); M.cols = 12; M.rows = 4;
+    for (int i = 0; i < 5; i++) { rack_bay_t *r = &M.bay[M.n++]; r->board = (uint32_t)i + 1; r->col = i % 3 * 2; r->row = 3 - i / 3; for (int k = 0; k < 2; k++) snprintf(r->at[k], 8, "%c%d", 'A' + i / 3, r->col + k + 1); }
+    fill(6); shot(dir, "12-rack"); D.slot[2].located = D.slot[3].located = true; show(bays, true); shelf_ui_bays_refresh(); shot(dir, "12a-rack-bays"); show(bays, false); memset(&M, 0, sizeof(M)); fill(2);
     D.bay[1].flags = SP_S_NFC; show(bays, true); shelf_ui_bays_refresh(); shot(dir, "9-bays"); show(bays, false);
     C = (code_t){.state = CODE_FOUND, .code = "6938936716785", .name = "PLA Basic", .brand = "Bambu Lab", .material = "PLA", .color = "Bambu Green", .has_color = true, .r = 0, .g = 0xAE, .b = 0x42, .have = 3, .where = "Garage \u00b7 Rack \u00b7 Shelf 2"};
     s_cv++; shot(dir, "10-scanned"); on_code_print(NULL); shot(dir, "10a-pick"); show(s_pick, false);

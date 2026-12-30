@@ -169,6 +169,7 @@ static void command(const uint8_t *d, uint8_t n, bool mine)
     case SP_CMD_READ: if (mine && n > 7) tags_resend(d + 1); break;
     case SP_CMD_CALIBRATE: if (mine && n > 2) calibrate(d[1], d[2]); break;
     case SP_CMD_COLOR: if (mine && n > 1 && d[1] < 2) s_do_color = (int8_t)d[1]; break;
+    case SP_CMD_BLINK: if (mine && n > 2) { white_blink(d[1], d[2]); ack(SP_CMD_BLINK, SP_OK); } break;
     case SP_CMD_NO_KEYS: if (mine && n > 4) tags_no_keys(d + 1); break;
     case SP_CMD_CLONE: if (mine) s_do_clone = n > 1 && d[1] ? 1 : 0; break;
     case SP_CMD_REBOOT: NVIC_SystemReset(); break;
@@ -202,6 +203,7 @@ void service()
         s_mm[i] = mm;
         if (ss_feed(&s_slot[i], mm)) s_state_due = true;
     }
+    white_poll();
     uint32_t now = millis();
     if (now - second >= 1000) { second = now; s_state_due = true; end_resistor(); }
     // Until both sensors have settled, a full slot would be reported empty.
@@ -216,7 +218,9 @@ void service()
     }
     // Steady: numbered and well. Slow blink: no controller. Fast: something on it does not work.
     bool well = tags_ok() && tof_ok(0) && tof_ok(1);
-    digitalWrite(PIN_LED, !(s_node && well ? true : s_node ? (now / 125) & 1 : now % 1000 < 100));
+    bool lit;
+    if (white_blinking(&lit)) digitalWrite(PIN_LED, !lit);              // somebody is looking for it
+    else digitalWrite(PIN_LED, !(s_node && well ? true : s_node ? (now / 125) & 1 : now % 1000 < 100));
     s_busy = false;
 }
 
@@ -242,6 +246,7 @@ static void clone(bool force)
 {
     static const swd_pins_t pins = {c_drive, c_dio, c_read, c_clk, c_us, c_idle};
     if (!next_there()) { ack(SP_CMD_CLONE, SP_E_NO_NEXT); return; }
+    white_off();
     s_busy = true;                         // service() looks at the same wires
     // Everything up to the last byte in use is this firmware.
     const uint8_t *me = (const uint8_t *)SWD_FLASH_BASE;

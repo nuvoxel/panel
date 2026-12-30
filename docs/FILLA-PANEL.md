@@ -917,3 +917,13 @@ or goes brings its card into view.
 
 **Speed:** `perf` on the console measures drawing. In a build with `sdkconfig.defaults.perf`,
 `perf ui idle|run|change|alarm|off` makes a machine up on the screen alone, to try all this.
+
+**Which board is which.** Each bay board has a permanent id. In Settings > Shelf, touch Flash beside a
+board and its two white lights blink for 15 seconds (touch again to stop). The same over HTTP:
+`{"do": "identify", "board": "<id>", "seconds": 15}`. Finding a slot blinks that slot's light alone.
+
+**The rack it is in.** nuvoxel.com can say which bay of a rack each board serves, on
+`fiq/s/<hw>/shelf/layout` (retained; see `shelf_message` in `main/shelf/shelf_api.c`). The slots are then
+shown where they stand and named as they are there; it is kept across restarts. Boards nobody placed
+are shown underneath as "New 1", "New 2". Without a rack, slots are named in the order the boards are
+wired, by "slots across".

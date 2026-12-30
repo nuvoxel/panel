@@ -27,6 +27,29 @@ int main(void)
     CHECK(!strcmp(slot_name(1, 4, t), "A1")); CHECK(!strcmp(slot_name(4, 4, t), "A4"));
     CHECK(!strcmp(slot_name(5, 4, t), "B1")); CHECK(!strcmp(slot_name(48, 12, t), "D12"));
     CHECK(!strcmp(slot_name(48, 2, t), "X2")); CHECK(!strcmp(slot_name(3, 0, t), "A3"));
+
+    // In a rack nuvoxel.com describes: 4 rows of 6 bays, its lowest row A.
+    static rack_map_t m = {.cols = 12, .rows = 4, .name = "Spool Rack"};
+    static rack_placed_t p;
+    static uint32_t id[24];
+    for (int i = 0; i < 24; i++) {
+        id[i] = 100 + i;
+        rack_bay_t *b = &m.bay[m.n++];
+        *b = (rack_bay_t){.board = id[i], .col = i % 6 * 2, .row = 3 - i / 6};
+        for (int k = 0; k < 2; k++) snprintf(b->at[k], 8, "%c%u", 'A' + i / 6, (unsigned char)(i % 6 * 2 + k + 1));
+    }
+    rack_place(&m, id, 24, 4, &p);
+    CHECK(p.cols == 12 && p.cells == 48 && p.cell[0] == 36 && !strcmp(p.at[0], "A1") && p.cell[47] == 11 && !strcmp(p.at[47], "D12"));
+    bool seen[96] = {0}; for (int i = 0; i < 48; i++) { CHECK(p.cell[i] < p.cells && !seen[p.cell[i]]); seen[p.cell[i]] = true; }
+    rack_place(&m, id, 1, 4, &p); CHECK(p.cols == 2 && p.cells == 2 && p.cell[1] == 1 && !strcmp(p.at[1], "A2"));     // one bay so far
+    uint32_t far[2] = {100, 100 + 6 + 2};                                                    // A1 and B5: the part between them
+    rack_place(&m, far, 2, 4, &p); CHECK(p.cols == 6 && p.cells == 12 && p.cell[0] == 6 && p.cell[2] == 4 && !strcmp(p.at[2], "B5"));
+    uint32_t mix[3] = {7, 100, 101};                                                         // the first is not placed yet
+    rack_place(&m, mix, 3, 4, &p); CHECK(p.cols == 4 && p.cells == 8 && p.cell[2] == 0 && p.cell[0] == 4 && !strcmp(p.at[0], "New 1") && !strcmp(p.at[2], "A1"));
+    uint32_t none[2] = {7, 8}; rack_place(&m, none, 2, 2, &p); CHECK(p.cols == 2 && p.cells == 4 && !strcmp(p.at[2], "B1"));
+    m.bay[1].col = 1; rack_place(&m, id, 2, 4, &p); CHECK(p.cell[0] != p.cell[2] && !strcmp(p.at[2], "New 1"));      // two boards in one place
+    m.cols = 0; rack_place(&m, id, 3, 4, &p); CHECK(p.cols == 4 && p.cells == 6 && p.cell[5] == 5 && !strcmp(p.at[5], "B2"));
+    rack_place(&m, id, 0, 4, &p); CHECK(p.cells == 0);
     printf("rack: %d checks, %d failed\n", g_run, g_fail);
     return g_fail != 0;
 }

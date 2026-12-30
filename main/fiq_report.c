@@ -560,6 +560,13 @@ static void on_message(const char *channel, const char *data, int len)
         cJSON_Delete(o);
         return;
     }
+#if CONFIG_FILLA_PANEL_SHELF
+    if (!strncmp(channel, "shelf/", 6)) {           // the rack it is in, or a board to light up
+        shelf_message(channel + 6, o);
+        cJSON_Delete(o);
+        return;
+    }
+#endif
     if (!strcmp(channel, "spoolman/request")) {
         spoolman_request(o);
         cJSON_Delete(o);

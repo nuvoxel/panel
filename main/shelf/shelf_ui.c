@@ -42,8 +42,7 @@ static shelf_printer_t s_printer[SHELF_PRINTERS];
 static char s_last[40];                           // the one used last: first and blue
 static bool s_setup;                              // the card shows how to teach the slot, not its spool
 static shelf_view_t *s_v;
-static int s_across;                             // slots in a row of the rack
-static const char *sn(int slot) { static char t[8]; return slot_name(slot, s_across, t); }
+static const char *sn(int slot) { return s_v->slot[slot - 1].at; }
 static bool s_all;                                // the cards show all that is known
 static int s_mat_w;                               // room for the material on one, and its type
 static const lv_font_t *s_mat_f;
@@ -477,6 +476,8 @@ void shelf_ui_codes(void) { fonts(); lv_timer_create(code_tick, 200, NULL); }
 // ── the rack ─────────────────────────────────────────────────────────────────
 #define RACK_H (H - BAR)
 static rack_layout_t s_lay;
+static uint16_t s_cell[SLOTS_MAX];                          // where each stands
+static int s_cols, s_cells;
 static int pitch_x(void) { return s_lay.w + s_lay.gap; }
 static int pitch_y(void) { return s_lay.h + s_lay.gap; }
 static int cell_w(void) { return LV_MIN((RACK_MAP_W - 14) / s_lay.cols, 24); }
@@ -503,7 +504,7 @@ static void map_draw(lv_event_t *e)
     lv_draw_rect(l, &d, &a);
     for (int i = 0; i < s_tiles; i++) {
         const shelf_slot_t *s = &s_v->slot[i];
-        a.x1 = o.x1 + MAP_X + i % s_lay.cols * cw; a.y1 = o.y1 + 1 + i / s_lay.cols * ch;
+        a.x1 = o.x1 + MAP_X + s->cell % s_lay.cols * cw; a.y1 = o.y1 + 1 + s->cell / s_lay.cols * ch;
         a.x2 = a.x1 + cw - gap - 1; a.y2 = a.y1 + ch - 4;
         lv_draw_rect_dsc_init(&d);
         d.radius = cw > 10 ? 3 : 1;
@@ -518,7 +519,7 @@ static void map_draw(lv_event_t *e)
 static void show_slot(int i, lv_anim_enable_t anim)         // bring its card into view
 {
     if (!s_lay.scrolls || i < 0 || i >= s_tiles) return;
-    int x = RACK_GAP + i % s_lay.cols * pitch_x(), y = i / s_lay.cols * pitch_y(), sx = lv_obj_get_scroll_x(s_grid), sy = lv_obj_get_scroll_y(s_grid);
+    int x = RACK_GAP + s_cell[i] % s_lay.cols * pitch_x(), y = s_cell[i] / s_lay.cols * pitch_y(), sx = lv_obj_get_scroll_x(s_grid), sy = lv_obj_get_scroll_y(s_grid);
     bool in_x = x >= sx && x + s_lay.w <= sx + s_lay.map_x, in_y = y >= sy && y + s_lay.h <= sy + RACK_H;
     if (!in_x || !in_y) rack_to(in_x ? sx : x - (s_lay.map_x - s_lay.w) / 2, in_y ? sy : y - (RACK_H - s_lay.h) / 2, anim);
 }
@@ -533,13 +534,21 @@ static void on_map(lv_event_t *e)                           // touch or drag: go
 }
 static void on_scroll(lv_event_t *e) { (void)e; lv_obj_invalidate(s_map); }
 
-static void make_tiles(int n, int across)
+static bool same_grid(void)
+{
+    if (s_v->bays * 2 != s_tiles || s_v->cols != s_cols || s_v->cells != s_cells) return false;
+    for (int i = 0; i < s_tiles; i++) if (s_v->slot[i].cell != s_cell[i]) return false;
+    return true;
+}
+static void make_tiles(void)
 {
     lv_obj_clean(s_grid);
     memset(s_tile, 0, sizeof(s_tile));
-    s_tiles = n;
-    s_across = across;
-    s_lay = rack_layout(n, across, W, RACK_H);
+    const int n = s_tiles = s_v->bays * 2;
+    s_cols = s_v->cols;
+    s_cells = s_v->cells;
+    for (int i = 0; i < n; i++) s_cell[i] = s_v->slot[i].cell;
+    s_lay = rack_layout(s_cells, s_cols, W, RACK_H);
     show(s_map, s_lay.scrolls);
     lv_obj_set_width(s_grid, s_lay.scrolls ? s_lay.map_x : W);
     lv_obj_scroll_to(s_grid, 0, 0, LV_ANIM_OFF);
@@ -554,7 +563,7 @@ static void make_tiles(int n, int across)
         s_mat_f = F_S;
         for (int i = 0; i < n; i++) {
             tile_t *t = &s_tile[i];
-            t->box = box(s_grid, s_lay.gap + (i % s_lay.cols) * pitch_x(), (i / s_lay.cols) * pitch_y(), w, h, C_TILE, 8);
+            t->box = box(s_grid, s_lay.gap + (s_cell[i] % s_lay.cols) * pitch_x(), (s_cell[i] / s_lay.cols) * pitch_y(), w, h, C_TILE, 8);
             lv_obj_set_style_border_width(t->box, 2, 0);
             lv_obj_add_flag(t->box, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(t->box, on_tile, LV_EVENT_CLICKED, (void *)(intptr_t)(i + 1));
@@ -582,7 +591,7 @@ static void make_tiles(int n, int across)
     s_mat_f = tall || big ? F_L : F_M;
     for (int i = 0; i < n; i++) {
         tile_t *t = &s_tile[i];
-        t->box = box(s_grid, RACK_GAP + (i % s_lay.cols) * pitch_x(), (i / s_lay.cols) * pitch_y(), w, h, C_TILE, 10);
+        t->box = box(s_grid, RACK_GAP + (s_cell[i] % s_lay.cols) * pitch_x(), (s_cell[i] / s_lay.cols) * pitch_y(), w, h, C_TILE, 10);
         lv_obj_set_style_border_width(t->box, 2, 0);
         lv_obj_add_flag(t->box, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(t->box, on_tile, LV_EVENT_CLICKED, (void *)(intptr_t)(i + 1));
@@ -616,12 +625,13 @@ static void put_mat(lv_obj_t *l, const char *m)             // in the smaller ty
 
 #define BH 52
 // ── Bays ─────────────────────────────────────────────────────────────────────
-static lv_obj_t *s_b_list, *s_b_none, *s_b_text[BAYS_MAX], *s_b_slot[SLOTS_MAX];
+static lv_obj_t *s_b_list, *s_b_none, *s_b_text[BAYS_MAX], *s_b_slot[SLOTS_MAX], *s_b_blink[BAYS_MAX];
 static int s_b_n = -1, s_b_w;
 static lv_obj_t *s_b_across;                       // touch: the next even number, and round again
-static void on_across(lv_event_t *e) { (void)e; shelf_do(SHELF_ACROSS, 0, s_v->across >= RACK_ACROSS_MAX ? 2 : s_v->across + 2); }
+static void on_across(lv_event_t *e) { (void)e; if (s_v->rack[0]) return; shelf_do(SHELF_ACROSS, 0, s_v->across >= RACK_ACROSS_MAX ? 2 : s_v->across + 2); }
 static void on_find(lv_event_t *e) { shelf_do(lv_event_get_user_data(e) ? SHELF_RESCAN : SHELF_ENUMERATE, 0, 0); }
 static void on_slot(lv_event_t *e) { open_card((int)(intptr_t)lv_event_get_user_data(e), true); }
+static void on_blink(lv_event_t *e) { int n = (int)(intptr_t)lv_event_get_user_data(e); shelf_do(SHELF_BLINK, n, s_v->slot[n - 1].located ? 0 : 15); }   // again: stop
 static lv_obj_t *s_b_remove;
 static void on_remove(lv_event_t *e) { (void)e; shelf_do(SHELF_REMOVE, 0, 0); }
 void shelf_ui_bays(lv_obj_t *p, int w, int h)
@@ -642,8 +652,8 @@ void shelf_ui_bays_refresh(void)
 {
     const shelf_view_t *v = s_v;
     if (!v || !s_b_list) return;
-    char ac[24];
-    snprintf(ac, sizeof(ac), "%d slots across", v->across);
+    char ac[48];
+    if (v->rack[0]) strlcpy(ac, v->rack, sizeof(ac)); else snprintf(ac, sizeof(ac), "%d slots across", v->across);
     button_put(s_b_across, ac);
     show(s_b_none, !v->bays);
     show(s_b_remove, !v->bays && !v->power);
@@ -654,8 +664,9 @@ void shelf_ui_bays_refresh(void)
         for (int i = 0; i < s_b_n; i++) {
             lv_obj_t *r = box(s_b_list, 0, i * 74, s_b_w, 66, C_TILE, 10);
             s_b_text[i] = text(r, 12, 9, 0, F_S, C_TEXT);
-            lv_obj_set_width(s_b_text[i], s_b_w - 336);
-            for (int s = 0; s < 2; s++) s_b_slot[i * 2 + s] = button_at(r, s_b_w - 316 + s * 156, 8, 148, 50, "", C_LINE, on_slot, i * 2 + s + 1);
+            lv_obj_set_width(s_b_text[i], s_b_w - 392);
+            s_b_blink[i] = button_at(r, s_b_w - 376, 8, 84, 50, "Flash", C_LINE, on_blink, i * 2 + 1);
+            for (int s = 0; s < 2; s++) s_b_slot[i * 2 + s] = button_at(r, s_b_w - 284 + s * 140, 8, 132, 50, "", C_LINE, on_slot, i * 2 + s + 1);
         }
     }
     for (int i = 0; i < s_b_n; i++) {
@@ -669,11 +680,12 @@ void shelf_ui_bays_refresh(void)
         else if (!(b->flags & SP_S_LOOP)) strcpy(how, "No loop board");
         else if ((!k[0].sensor && !k[0].off) || (!k[1].sensor && !k[1].off)) snprintf(how, sizeof(how), "Slot %s: no distance", sn(i * 2 + (k[0].off ? 2 : bad)));
         else { ok = true; strcpy(how, taught ? "Working" : "Working, not taught"); }
-        snprintf(t, sizeof(t), "Bay %d (chain %c, board %d)\n%s", i + 1, b->node > SP_CHAIN_MAX ? 'B' : 'A', (b->node - 1) % SP_CHAIN_MAX + 1, how);
+        snprintf(t, sizeof(t), "Chain %c, board %d\n%s", b->node > SP_CHAIN_MAX ? 'B' : 'A', (b->node - 1) % SP_CHAIN_MAX + 1, how);
         put(s_b_text[i], t);
         lv_obj_set_style_text_color(s_b_text[i], ok ? C_TEXT : C_WARN, 0);
+        lv_obj_set_style_bg_color(s_b_blink[i], k[0].located && k[1].located ? C_BLUE : C_LINE, 0);
         for (int s = 0; s < 2; s++) {
-            if (k[s].label[0]) snprintf(t, sizeof(t), "%s  %.12s", sn(i * 2 + s + 1), k[s].label);
+            if (k[s].label[0]) snprintf(t, sizeof(t), "%s  %.10s", sn(i * 2 + s + 1), k[s].label);
             else snprintf(t, sizeof(t), "Slot %s", sn(i * 2 + s + 1));
             button_put(s_b_slot[i * 2 + s], t);
         }
@@ -721,7 +733,7 @@ static void draw_pair(void)
 static void draw(void)
 {
     char t[256];
-    if (s_v->bays * 2 != s_tiles || s_v->across != s_across) make_tiles(s_v->bays * 2, s_v->across);
+    if (!same_grid()) make_tiles();
     int full = 0, unused = 0;
     for (int i = 0; i < s_tiles; i++) {
         const shelf_slot_t *s = &s_v->slot[i];
@@ -791,7 +803,7 @@ static void tick(lv_timer_t *t)
     bool hands = lv_display_get_inactive_time(NULL) < 4000 && s_lay.scrolls;     // somebody is looking through it
     if (now != was || s_v->note[0]) lv_display_trigger_activity(NULL);
     was = now;
-    bool same = s_v->bays * 2 == s_tiles && s_v->across == s_across;
+    bool same = same_grid();
     draw();
     if (moved >= 0 && same && !hands) show_slot(moved, LV_ANIM_ON);
 }

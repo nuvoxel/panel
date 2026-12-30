@@ -19,6 +19,8 @@ static TwoWire *const s_bus[2] = {&Wire, &s_i2c2};
 static bool s_tof[2], s_color[2], s_running[2];
 static uint32_t s_started[2];
 static uint8_t s_raw[2][3], s_miss[2];
+static uint32_t s_blink_at[2], s_blink_ms[2];   // since when, and how long. 0: not
+static bool s_lit;                         // blinking, and on now
 static bool s_hold;                        // no distance readings while a white light is on
 
 static bool wr(int s, uint8_t dev, uint8_t reg, uint8_t v)
@@ -103,7 +105,7 @@ bool tof_poll(int s, uint16_t *mm)
     if (!s_tof[s]) return false;
     uint32_t now = millis();
     if (!s_running[s]) {
-        if (s_hold || now - s_started[s] < 100) return false;
+        if (s_hold || s_lit || now - s_started[s] < 100) return false;
         s_started[s] = now;
         s_running[s] = wr(s, TOF, 0x01, 0x0D) && wr(s, TOF, 0x00, 0x80);
         if (!s_running[s] && ++s_miss[s] > 20) s_tof[s] = false;
@@ -149,11 +151,35 @@ static bool sample(int s, uint32_t v[4])
     return true;
 }
 
+#define BLINK_MS     500
+#define BLINK_LIT_MS 150                   // dark for long enough to read both distances
+void white_off()
+{
+    for (int s = 0; s < 2; s++) digitalWrite(PIN_WHITE[s], HIGH);
+    s_lit = false;
+}
+void white_blink(uint8_t slots, uint8_t seconds)
+{
+    for (int s = 0; s < 2; s++) if (slots & (1 << s)) { s_blink_at[s] = millis(); s_blink_ms[s] = seconds * 1000u; }
+}
+bool white_blinking(bool *lit) { *lit = s_lit; return s_blink_ms[0] || s_blink_ms[1]; }
+void white_poll()
+{
+    if (s_hold) return;                                        // a color is being measured
+    uint32_t now = millis();
+    for (int s = 0; s < 2; s++) if (s_blink_ms[s] && now - s_blink_at[s] >= s_blink_ms[s]) s_blink_ms[s] = 0;
+    bool lit = (s_blink_ms[0] || s_blink_ms[1]) && now % BLINK_MS < BLINK_LIT_MS;
+    if (lit && !s_lit && (s_running[0] || s_running[1])) return;   // let a distance reading finish
+    for (int s = 0; s < 2; s++) digitalWrite(PIN_WHITE[s], lit && s_blink_ms[s] ? LOW : HIGH);
+    s_lit = lit;
+}
+
 bool color_read(int s, uint32_t out[4])
 {
     if (!s_color[s]) return false;
     uint32_t dark[4], lit[4];
     s_hold = true;
+    white_off();
     wait_ms(60);                                               // let a distance reading finish
     bool ok = sample(s, dark);
     digitalWrite(PIN_WHITE[s], LOW);

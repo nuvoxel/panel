@@ -10,7 +10,7 @@ extern "C" {
 
 #define SP_BITRATE        250000
 #define SP_VERSION        1          // a card with another protocol version is flashed, not talked to
-#define SP_BAY_FW         24          // the bay firmware's version: raise it with every change to the bay code
+#define SP_BAY_FW         25          // the bay firmware's version: raise it with every change to the bay code
 
 // ── Identifiers ──────────────────────────────────────────────────────────────
 // 11-bit: kind (6 bits) then node (5 bits). Node 0 is every card; 1-12 are the bays
@@ -60,6 +60,7 @@ enum {
     SP_CMD_REBOOT     = 0x0A,
     SP_CMD_RESEND     = 0x0B,  // one: send every tag you hold again
     SP_CMD_DEFAULTS   = 0x0D,  // {empty, full as u16 mm}: for slots nobody taught, from those somebody did
+    SP_CMD_BLINK      = 0x0E,  // one, {slots as bits, seconds}: blink their white lights and the status light, 0 seconds to stop
     SP_CMD_READ       = 0x0C,  // one, {the first 7 bytes of an id, or it and zeros}: read that tag again
 };
 enum { SP_CAL_EMPTY = 0, SP_CAL_FULL = 1, SP_CAL_CLEAR = 2 };

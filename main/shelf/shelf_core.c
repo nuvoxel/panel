@@ -111,7 +111,9 @@ typedef struct { uint8_t cmd; int16_t slot, arg; char text[16]; } ask_t;
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000) | 1; }
 
 static int s_across = RACK_ACROSS;
-static const char *sn(int slot) { static char t[8]; return slot_name(slot, s_across, t); }   // the shelf's task only
+static rack_map_t    s_rack, *s_rack_next;                // s_rack_next: said, and not taken yet (s_mx)
+static rack_placed_t s_placed;
+static const char *sn(int slot) { static char t[8]; return slot >= 1 && slot <= s_n * 2 && s_placed.at[slot - 1][0] ? s_placed.at[slot - 1] : slot_name(slot, s_across, t); }   // the shelf's task only
 static void note(const char *fmt, ...)
 {
     char b[96];
@@ -138,6 +140,45 @@ bool shelf_do(shelf_cmd_t cmd, int slot, int arg)
 {
     ask_t a = {.cmd = cmd, .slot = (int16_t)slot, .arg = (int16_t)arg};
     return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
+}
+bool shelf_blink_board(uint32_t board, int seconds)
+{
+    int slot = 0;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    for (int i = 0; i < s_view->bays; i++) if (s_view->bay[i].id == board) slot = i * 2 + 1;
+    xSemaphoreGive(s_mx);
+    return slot && shelf_do(SHELF_BLINK, slot, seconds);
+}
+void shelf_set_rack(const rack_map_t *m)
+{
+    rack_map_t *n = heap_caps_malloc(sizeof(*n), MALLOC_CAP_SPIRAM);
+    if (!n) return;
+    memcpy(n, m, sizeof(*n));
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    rack_map_t *was = s_rack_next;
+    s_rack_next = n;
+    xSemaphoreGive(s_mx);
+    free(was);
+}
+static void rack_load(void)
+{
+    size_t n = sizeof(s_rack);
+    if (nvs_get_blob(s_nvs, "rack", &s_rack, &n) != ESP_OK || n != sizeof(s_rack)) memset(&s_rack, 0, sizeof(s_rack));
+}
+static void rack_take(void)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    rack_map_t *n = s_rack_next;
+    s_rack_next = NULL;
+    xSemaphoreGive(s_mx);
+    if (!n) return;
+    if (memcmp(n, &s_rack, sizeof(s_rack))) {              // said again at every connection
+        memcpy(&s_rack, n, sizeof(s_rack));
+        if (s_rack.cols) ESP_LOGI(TAG, "in the rack \"%s\", %d of its bays placed", s_rack.name, s_rack.n);
+        else ESP_LOGI(TAG, "not in a rack");
+        if (nvs_set_blob(s_nvs, "rack", &s_rack, sizeof(s_rack)) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) ESP_LOGW(TAG, "could not save the rack");
+    }
+    free(n);
 }
 bool shelf_name(int slot, const char *name)
 {
@@ -283,6 +324,7 @@ static void card_save(const card_t *c)
 // ── the picture others see ───────────────────────────────────────────────────
 static void publish(void)
 {
+    rack_take();
     static shelf_view_t *v;
     if (!v) v = heap_caps_calloc(1, sizeof(*v), MALLOC_CAP_SPIRAM);
     if (!v) return;
@@ -292,6 +334,12 @@ static void publish(void)
     v->power = s_power;
     v->bays = s_n;
     v->across = s_across;
+    uint32_t id[BAYS_MAX];
+    for (int i = 0; i < s_n; i++) id[i] = s_card[i].id;
+    rack_place(&s_rack, id, s_n, s_across, &s_placed);
+    memcpy(v->rack, s_rack.name, sizeof(v->rack));
+    v->cols = s_placed.cols;
+    v->cells = s_placed.cells;
     for (int i = 0; i < s_n; i++) {
         const card_t *c = &s_card[i];
         v->bay[i] = (shelf_bay_t){.online = c->online, .node = c->node, .fw = c->fw, .type = c->type, .flags = c->st.flags, .id = c->id,
@@ -307,6 +355,8 @@ static void publish(void)
             o->off = c->off[s];
             if (o->off && c->online) o->state = SL_EMPTY;
             memcpy(o->label, c->label[s], sizeof(o->label));
+            memcpy(o->at, s_placed.at[i * 2 + s], sizeof(o->at));
+            o->cell = s_placed.cell[i * 2 + s];
             o->located = s_locate[i * 2 + s] && (int32_t)(s_locate[i * 2 + s] - now) > 0;
             o->measured = c->measured[s];
             o->white_taught = c->white[s][0];
@@ -751,7 +801,12 @@ static void do_ask(const ask_t *a)
         s_card[i].white_asked[s] = now_ms();
         cmd(node, SP_CMD_COLOR, &s, 1);
         note("Slot %s: reading the white paper", sn(a->slot));
-    } else if (a->cmd == SHELF_LOCATE) s_locate[a->slot - 1] = a->arg ? now_ms() + (uint32_t)a->arg * 1000 : 0;
+    } else if (a->cmd == SHELF_LOCATE || a->cmd == SHELF_BLINK) {
+        uint8_t d[2] = {a->cmd == SHELF_BLINK ? 3 : (uint8_t)(1 << s), (uint8_t)(a->arg > 255 ? 255 : a->arg)};
+        for (int k = 0; k < 2; k++) if (d[0] & 1 << k) s_locate[i * 2 + k] = a->arg ? now_ms() + (uint32_t)a->arg * 1000 : 0;
+        if (a->cmd == SHELF_LOCATE) cmd(node, SP_CMD_BLINK, d, 2);
+        else if (!ask(node, node, SP_CMD_BLINK, d, 2, 2, 400)) note("Bay board %d on chain %c did not answer", (node - 1) % SP_CHAIN_MAX + 1, node > SP_CHAIN_MAX ? 'B' : 'A');
+    }
     else if (a->cmd == SHELF_COLOR) cmd(node, SP_CMD_COLOR, &s, 1);
     else if (a->cmd == SHELF_CALIBRATE) {
         uint8_t d[2] = {s, (uint8_t)a->arg};
@@ -984,6 +1039,7 @@ void shelf_start(void)
     assert(s_view && s_tags && b);
     for (int i = 0; i <= SP_NODES; i++) s_rx[i] = (sp_rx_t){.buf = b + i * SP_MSG_MAX, .cap = SP_MSG_MAX};
     ESP_ERROR_CHECK(nvs_open("shelf", NVS_READWRITE, &s_nvs));
+    rack_load();
     bus_init();
     cloud_start();
     xTaskCreatePinnedToCore(task, "shelf", 8192, NULL, 6, NULL, 1);   // writes flash: an internal stack

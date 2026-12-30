@@ -7,7 +7,7 @@ int64_t g_us;
 const uint8_t BAY_IMAGE[4] = {1, 2, 3, 4}, BAY_IMAGE_END[1];
 
 // ── flash that remembers ─────────────────────────────────────────────────────
-static struct { char k[16]; size_t n; uint8_t d[400]; } kv[64];
+static struct { char k[16]; size_t n; uint8_t d[1024]; } kv[64];
 static int writes;
 int nvs_get_blob(nvs_handle_t h, const char *k, void *d, size_t *n)
 {
@@ -27,7 +27,7 @@ int nvs_set_blob(nvs_handle_t h, const char *k, const void *d, size_t n)
 typedef struct { uint8_t uid[8], len; bool in, sent, waiting, seen; int slot; uint32_t asked; } ftag_t;
 static uint32_t paint[2][SP_CHAIN_MAX][2][4]; static bool no_color;
 typedef struct {
-    bool blank, other, passing; uint8_t fw, node, type; uint32_t id, boot, sec; ftag_t t[4]; bool occ[2]; uint16_t cal[4], learned[2]; int keysets; sp_rx_t rx; uint8_t buf[SP_KEYS_LEN];
+    bool blank, other, passing; uint8_t fw, node, type; uint32_t id, boot, sec; ftag_t t[4]; bool occ[2]; uint16_t cal[4], learned[2]; uint8_t blink[2]; int keysets; sp_rx_t rx; uint8_t buf[SP_KEYS_LEN];
 } board_t;
 static board_t ch[2][SP_CHAIN_MAX];
 static int len_[2], drop, frames, programmed, cloned;
@@ -135,6 +135,7 @@ bool bus_send(uint32_t id, const uint8_t *d, int n)
             break;
         case SP_CMD_PASS: b->passing = d[1]; b_ack(b, SP_CMD_PASS, 0, 0); break;
         case SP_CMD_ENUM_END: b->passing = false; break;
+        case SP_CMD_BLINK: b->blink[0] = d[1]; b->blink[1] = d[2]; b_ack(b, SP_CMD_BLINK, SP_OK, 0); break;
         case SP_CMD_DEFAULTS: memcpy(b->learned, d + 1, 4); break;
         case SP_CMD_RESCAN: case SP_CMD_RESEND: if (d[0] == SP_CMD_RESEND) up_msg(b, SP_MSG_CAL, (const uint8_t *)b->cal, 8); for (int k = 0; k < 4; k++) b->t[k].sent = b->t[k].waiting = b->t[k].seen = false; break;
         case SP_CMD_READ: for (int k = 0; k < 4; k++) if (!memcmp(b->t[k].uid, d + 1, 7)) b->t[k].sent = b->t[k].waiting = b->t[k].seen = false; break;
@@ -304,6 +305,21 @@ int main(void)
     boot(); run(5); CHECK(!strcmp(slot(1)->label, "Top l\303\251ft, by t") && slot(2)->off && !slot(1)->off);
     shelf_do(SHELF_USE, 2, 1); run(20); CHECK(!slot(2)->off && slot(2)->state == SL_FULL && slot(2)->tagged);
     shelf_name(1, "123456789012345\303\251"); run(1); CHECK(!strcmp(slot(1)->label, "123456789012345")); shelf_name(1, "12345678901234\303\251"); run(1); CHECK(!strcmp(slot(1)->label, "12345678901234"));
+
+    // Which board is it: both its slots blink, for as long as asked; one slot alone; and one not there.
+    shelf(2, 1); boot(); run(5); CHECK(shelf_blink_board(ch[0][1].id, 15)); run(2);
+    CHECK(ch[0][1].blink[0] == 3 && ch[0][1].blink[1] == 15 && !ch[0][0].blink[0] && !ch[1][0].blink[0]); CHECK(slot(3)->located && slot(4)->located && !slot(1)->located && !slot(5)->located);
+    run(15); CHECK(!slot(3)->located && !slot(4)->located); shelf_do(SHELF_LOCATE, 6, 30); run(1); CHECK(ch[1][0].blink[0] == 2 && slot(6)->located && !slot(5)->located);
+    shelf_do(SHELF_LOCATE, 6, 0); run(1); CHECK(ch[1][0].blink[1] == 0 && !slot(6)->located); CHECK(!shelf_blink_board(0xDEAD, 15));
+
+    // The rack it is in, from nuvoxel.com: names and places at once, kept over a restart, saved once, and forgotten.
+    static rack_map_t rm; memset(&rm, 0, sizeof(rm)); rm.cols = 12; rm.rows = 4; rm.n = 2; strcpy(rm.name, "Spool Rack");
+    rm.bay[0].board = ch[0][0].id; rm.bay[0].col = 2; rm.bay[0].row = 3; strcpy(rm.bay[0].at[0], "A3"); strcpy(rm.bay[0].at[1], "A4");
+    rm.bay[1].board = ch[0][1].id; rm.bay[1].col = 0; rm.bay[1].row = 3; strcpy(rm.bay[1].at[0], "A1"); strcpy(rm.bay[1].at[1], "A2");
+    CHECK(!strcmp(slot(1)->at, "A1")); shelf_set_rack(&rm); run(1); CHECK(!strcmp(slot(1)->at, "A3") && slot(1)->cell == 2 && slot(3)->cell == 0 && !strcmp(slot(5)->at, "New 1"));
+    int saved = writes; shelf_set_rack(&rm); shelf_set_rack(&rm); run(1); CHECK(writes == saved);
+    boot(); run(2); CHECK(!strcmp(slot(2)->at, "A4") && !strcmp(s_view->rack, "Spool Rack") && s_view->cols == 4);
+    memset(&rm, 0, sizeof(rm)); shelf_set_rack(&rm); run(1); CHECK(!strcmp(slot(1)->at, "A1") && !s_view->rack[0]); boot(); run(2); CHECK(!s_view->rack[0]);
 
     // Not paired yet: read without keys, then again with them once it is.
     shelf(1, 0); online = false; boot(); run(5); put_in(0, 0, 0, 0xD4, 4); run(20); CHECK(posts == 0); CHECK(slot(1)->tagged && !slot(1)->looked_up);
