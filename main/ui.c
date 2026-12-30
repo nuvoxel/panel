@@ -18,6 +18,7 @@
 #include "panel_model.h"
 #include "panel_id.h"
 #include "machine_choice.h"
+#include "main_screen.h"
 #include "machine_view.h"
 #include "fiq_report.h"
 #include "panel_wifi.h"
@@ -29,6 +30,8 @@
 #include "halo.h"
 #include "gamepad.h"
 #include "lp.h"
+#include "usb_port.h"
+#include "usb_printer.h"
 #include "crash.h"
 #include "esp_timer.h"
 #include "esp_system.h"
@@ -43,6 +46,9 @@
 #include <math.h>
 #include "esp_log.h"
 #include "sdkconfig.h"
+#if CONFIG_FILLA_PANEL_SHELF
+#include "shelf_ui.h"
+#endif
 #if CONFIG_FILLA_PANEL_WIFI_SETUP
 #include "relay.h"
 #endif
@@ -801,7 +807,7 @@ static const char *job_name(const panel_model_t *m)
 }
 
 // ── State ───────────────────────────────────────────────────────────────────
-typedef enum { SCR_CONN = 0, SCR_IDLE, SCR_RUN, SCR_CHANGE, SCR_ALARM, SCR_LINKED, SCR_SETUP, SCR_N } scr_t;
+typedef enum { SCR_CONN = 0, SCR_IDLE, SCR_RUN, SCR_CHANGE, SCR_ALARM, SCR_LINKED, SCR_SETUP, SCR_SHELF, SCR_N } scr_t;
 
 static const machine_adapter_t *s_adapter;
 static lv_obj_t *s_root;
@@ -880,6 +886,7 @@ static void strip(lv_obj_t *parent, int x, int y, int w, int h, int n, const cha
     }
 }
 
+static void bar_shown(void);
 static void open_settings(lv_event_t *e);
 static void open_controls(lv_event_t *e);
 static void open_choose(lv_event_t *e);
@@ -902,6 +909,10 @@ static void sb_hold_cb(lv_event_t *e)
     }
 }
 
+#if CONFIG_FILLA_PANEL_SHELF
+static lv_obj_t *s_sb_shelf;
+static void to_shelf(lv_event_t *e);
+#endif
 static void build_status_bar(void)
 {
     s_sb = box(s_root, 0, 0, W_SCR, BAR_H);
@@ -939,6 +950,12 @@ static void build_status_bar(void)
     lv_obj_set_style_pad_column(s_sb_right, X(8), 0);
     lv_obj_align(s_sb_right, LV_ALIGN_RIGHT_MID, -PAD, 0);
 
+#if CONFIG_FILLA_PANEL_SHELF
+    s_sb_shelf = button(s_sb_right, 0, 0, 92, 40, "Shelf", to_shelf);
+    lv_obj_set_style_text_font(lv_obj_get_child(s_sb_shelf, 0), T_SMALL, 0);
+    lv_obj_set_style_margin_right(s_sb_shelf, 10, 0);
+    lv_obj_add_flag(s_sb_shelf, LV_OBJ_FLAG_HIDDEN);
+#endif
     s_sb_demo = lbl(s_sb_right, T_SMALL, 0x000000, "DEMO");
     lv_obj_set_style_bg_color(s_sb_demo, lv_color_hex(C_WARN), 0);
     lv_obj_set_style_bg_opa(s_sb_demo, LV_OPA_COVER, 0);
@@ -1253,7 +1270,7 @@ static void update_status_bar(const panel_model_t *m, const char *state, uint32_
         snprintf(b, sizeof(b), "Update ready \xC2\xB7 %s", m->sys_msg);
         line1 = warn;
     } else {
-        if (mc_is(MC_NONE)) strlcpy(b, "NuVoxel Panel", sizeof(b));
+        if (mc_is(MC_NONE) || (mc_is(MC_USB) && !mc_has_machine(m))) strlcpy(b, "NuVoxel Panel", sizeof(b));
         else snprintf(b, sizeof(b), "Panel for %s", m->machine_name);
     }
     set_text(s_sb_name, b);
@@ -1270,7 +1287,7 @@ static void update_status_bar(const panel_model_t *m, const char *state, uint32_
     set_text(s_sb_app, b);
     set_vis(s_sb_app, m->client);
     set_vis(s_sb_app_i, m->client);
-    bool usb = !strncmp(m->link_desc, "USB", 3), direct = mc_is(MC_USB) || mc_is(MC_NET);
+    bool usb = !strncmp(m->link_desc, "USB", 3), direct = mc_has_machine(m);
     set_vis(s_sb_link_i, direct);
     set_vis(s_sb_link, direct);
     set_text(s_sb_link_i, usb ? G_PLUG : G_WIFI);
@@ -1321,12 +1338,12 @@ static void update_status_bar(const panel_model_t *m, const char *state, uint32_
 static void refresh_conn(const panel_model_t *m)
 {
     char b[160];
-    bool none = mc_is(MC_NONE);
+    bool unplugged = mc_is(MC_USB) && !mc_has_machine(m), none = mc_is(MC_NONE) || unplugged;
     set_vis(s_cn_pick, none);
     // The paired machine's name once known ("Looking for Makera_Z1P_000123").
     const char *name = strcmp(m->machine_name, "Machine") ? m->machine_name : s_adapter->display_name;
     if (none) {
-        snprintf(b, sizeof(b), "No machine chosen");
+        snprintf(b, sizeof(b), unplugged ? "No machine connected" : "No machine chosen");
         set_text(s_cn_icon, G_INFO);
     } else if (m->link == PM_LINK_DOWN) {
         snprintf(b, sizeof(b), "Looking for the %s", name);
@@ -1755,7 +1772,9 @@ static void build_splash(void)
     lv_obj_t *name = lbl(s_sp, T_HEAD, C_TEXT, "NuVoxel Panel");
     lv_obj_align(name, LV_ALIGN_TOP_MID, 0, Y(238));
     char b[64];
-    if (mc_is(MC_USB) || mc_is(MC_NET))
+    panel_model_t pm;
+    panel_model_snapshot(&pm);
+    if (mc_has_machine(&pm))
         snprintf(b, sizeof(b), "Firmware %s  \xC2\xB7  %s", esp_app_get_description()->version, s_adapter->display_name);
     else snprintf(b, sizeof(b), "Firmware %s", esp_app_get_description()->version);
     lv_obj_t *ver = lbl(s_sp, T_BODY, C_MUTED, b);
@@ -1855,8 +1874,8 @@ static lv_obj_t *text_block(lv_obj_t *parent, int x, int y, int w)
 }
 
 // ── pages ──
-enum { PG_DISPLAY, PG_NETWORK, PG_MACHINE, PG_PRINTER, PG_DIAG, PG_FIRMWARE, PG_ABOUT, PG_N };
-static const char *const PG_NAME[PG_N] = {"Display", "Network", "Machine", "Printer", "Diagnostics", "Firmware", "About"};
+enum { PG_DISPLAY, PG_NETWORK, PG_SHELF, PG_MACHINE, PG_PRINTER, PG_DIAG, PG_FIRMWARE, PG_ABOUT, PG_N };
+static const char *const PG_NAME[PG_N] = {"Display", "Network", "Shelf", "Machine", "Printer", "Diagnostics", "Firmware", "About"};
 #define RAIL_X  PAD
 #define RAIL_W  L(180, 84)
 #define PG_X    (RAIL_X + RAIL_W + PAD)
@@ -1878,6 +1897,23 @@ static void show_page(int p)
     if (p == PG_FIRMWARE) update_list_now();
 }
 
+// The tabs, without the one about a shelf when there is none.
+static void rail(void)
+{
+#if CONFIG_FILLA_PANEL_SHELF
+    bool shelf = shelf_present();
+#else
+    bool shelf = false;
+#endif
+    const int step = shelf ? 45 : L(52, 26);
+    for (int i = 0, n = 0; i < PG_N; i++) {
+        set_vis(s_tab[i], i != PG_SHELF || shelf);
+        lv_obj_set_y(s_tab[i], PG_Y + n * step);
+        lv_obj_set_height(s_tab[i], step - L(5, 2));
+        n += i != PG_SHELF || shelf;
+    }
+}
+
 static void tab_cb(lv_event_t *e) { show_page((int)(intptr_t)lv_event_get_user_data(e)); }
 
 // ── Display: brightness, dimming when idle, orientation, halo ──
@@ -1886,6 +1922,13 @@ static const char *const OPT_IDLE[PREFS_IDLE_N] = {"Screen off", "5%", "10%", "2
 static const uint8_t HALO_STEPS[] = {0, 10, 25, 50, 75, 100};
 #define HALO_STEPS_N (sizeof(HALO_STEPS) / sizeof(HALO_STEPS[0]))
 static lv_obj_t *s_d_slider, *s_d_bval, *s_d_dim, *s_d_idle, *s_d_flip, *s_d_halo;
+#if CONFIG_FILLA_PANEL_SHELF
+static const char *const OPT_MAIN[MAIN_N] = {"Automatic", "Shelf", "Machine"};
+static const char *const OPT_MAIN_SAYS[MAIN_N] = {"The machine during a job",
+                                                  "Also during a job", "Also when it is idle"};
+static lv_obj_t *s_d_main, *s_d_main_says, *s_d_row[4], *s_d_row_l[4];
+#endif
+static main_state_t s_main;          // the shelf or the machine (main_screen.h)
 static bool s_dimmed;                // the screen is at its idle level now
 
 static void display_show(const prefs_t *p)
@@ -1899,6 +1942,19 @@ static void display_show(const prefs_t *p)
     if (p->halo == 0) snprintf(b, sizeof(b), "Off");
     else snprintf(b, sizeof(b), "%u%%", p->halo);
     button_text(s_d_halo, b);
+#if CONFIG_FILLA_PANEL_SHELF
+    // Only a Panel with a shelf has two things to show. The rows close up to fit one more.
+    bool two = shelf_present();
+    button_text(s_d_main, OPT_MAIN[p->main_screen]);
+    set_text(s_d_main_says, OPT_MAIN_SAYS[p->main_screen]);
+    set_vis(lv_obj_get_parent(s_d_main_says), two);
+    set_vis(s_d_main, two);
+    for (int i = 0; i < 4; i++) {
+        int y = two ? 130 + 58 * i : 84 + 64 * i;
+        lv_obj_set_y(s_d_row[i], y);
+        lv_obj_set_y(s_d_row_l[i], y + 12);
+    }
+#endif
 }
 
 static void bright_cb(lv_event_t *e)
@@ -1925,6 +1981,9 @@ static void cycle_cb(lv_event_t *e)
         p.halo = HALO_STEPS[(i + 1) % HALO_STEPS_N];
         halo_set_brightness(p.halo);
     }
+#if CONFIG_FILLA_PANEL_SHELF
+    else if (t == s_d_main) { p.main_screen = (p.main_screen + 1) % MAIN_N; s_main.peek = PEEK_NONE; s_seen_version = UINT32_MAX; }
+#endif
     prefs_set(&p);
     display_show(&p);
 }
@@ -1955,6 +2014,15 @@ static void build_display(lv_obj_t *pg)
     s_d_idle = cycler(pg, Y(148), "Dimmed level");
     s_d_flip = cycler(pg, Y(212), "Screen");
     s_d_halo = cycler(pg, Y(276), "Halo light");
+#if CONFIG_FILLA_PANEL_SHELF
+    lv_obj_t *const rows[] = {s_d_dim, s_d_idle, s_d_flip, s_d_halo};
+    for (int i = 0; i < 4; i++) { s_d_row[i] = rows[i]; s_d_row_l[i] = lv_obj_get_child(pg, lv_obj_get_index(rows[i]) - 1); }
+    lv_obj_t *t = box(pg, 0, 72, PG_W - 270, 52);
+    lbl(t, T_BODY, C_SUBTLE, "Main screen");
+    s_d_main_says = lbl(t, T_SMALL, C_MUTED, "");
+    lv_obj_set_y(s_d_main_says, 28);
+    s_d_main = button(pg, PG_W - 260, 72, 260, 52, "", cycle_cb);
+#endif
 #if CONFIG_FILLA_PANEL_SCREEN_320
     lv_obj_add_flag(s_d_halo, LV_OBJ_FLAG_HIDDEN);              // it has no light ring
     lv_obj_add_flag(lv_obj_get_child(pg, -2), LV_OBJ_FLAG_HIDDEN);
@@ -2728,7 +2796,7 @@ static void refresh_machine(const panel_model_t *m)
 }
 
 // ── Printer: a Bluetooth label printer (lp.c) ──
-static lv_obj_t *s_lp_info, *s_lp_pair, *s_lp_forget, *s_lp_test, *s_lp_msg;
+static lv_obj_t *s_lp_info, *s_lp_pair, *s_lp_forget, *s_lp_test, *s_lp_msg, *s_up_info, *s_up_test, *s_up_width;
 
 static void lp_pair_cb(lv_event_t *e)
 {
@@ -2754,6 +2822,15 @@ static void lp_test_cb(lv_event_t *e)
     msg(s_lp_msg, m, ok ? C_GREEN : C_WARN);
 }
 
+static void up_test_cb(lv_event_t *e)
+{
+    (void)e;
+    char m[120];
+    bool ok = usb_printer_test(m, sizeof(m));
+    msg(s_lp_msg, m, ok ? C_GREEN : C_WARN);
+}
+static void up_width_cb(lv_event_t *e) { (void)e; usb_printer_width(0); }
+
 static void build_printer(lv_obj_t *pg)
 {
     lv_obj_set_pos(lbl(pg, T_CAPTION, C_MUTED, "LABEL PRINTER"), 0, 0);
@@ -2762,7 +2839,11 @@ static void build_printer(lv_obj_t *pg)
     s_lp_pair = button(pg, 0, Y(150), L(w, PG_W), Y(52), "Pair printer", lp_pair_cb);
     s_lp_test = button(pg, w + X(12), Y(150), w, Y(52), "Test label", lp_test_cb);
     s_lp_forget = button(pg, 2 * (w + X(12)), Y(150), w, Y(52), "Forget", lp_forget_cb);
-    s_lp_msg = text_block(pg, 0, Y(214), PG_W);
+    s_lp_msg = text_block(pg, 0, Y(210), PG_W);
+    lv_obj_set_pos(lbl(pg, T_CAPTION, C_MUTED, "USB PORT"), 0, Y(240));
+    s_up_info = text_block(pg, 0, Y(262), PG_W - w - X(12));
+    s_up_test = button(pg, 2 * (w + X(12)), Y(240), w, Y(48), "Test label", up_test_cb);
+    s_up_width = button(pg, 2 * (w + X(12)), Y(296), w, Y(48), "Label width", up_width_cb);
 }
 
 static void refresh_printer(void)
@@ -2786,6 +2867,23 @@ static void refresh_printer(void)
     set_vis(s_lp_pair, !p.searching);
     set_vis(s_lp_test, p.paired && !p.searching);
     set_vis(s_lp_forget, p.paired);
+
+    usb_info_t u[USB_DEVS];
+    int n = usb_port_list(u), at = 0;
+    usb_printer_info_t up;
+    usb_printer_info(&up);
+    strcpy(b, "Nothing plugged in. A label printer or a barcode scanner works here.");
+    for (int i = 0; i < n && at < (int)sizeof(b); i++) {
+        static const char *const what[] = {"Unknown USB device", "Machine", "Label printer", "Barcode scanner", "Hub"};
+        bool pr = u[i].kind == USB_PRINTER && up.connected;
+        const char *name = pr ? up.name : u[i].name[0] ? u[i].name : u[i].maker;
+        at += snprintf(b + at, sizeof(b) - (size_t)at, "%s%s%s%s", at ? "\n" : "", what[u[i].kind == USB_MAKERA && !u[i].working ? 0 : u[i].kind], name[0] ? ": " : "", name);
+        if (at < (int)sizeof(b) && pr) at += snprintf(b + at, sizeof(b) - (size_t)at, ", %d mm. %s", (up.width_dots * 254 / up.dpi + 5) / 10, up.printing ? "Printing" : up.note);
+        else if (at < (int)sizeof(b) && u[i].note[0]) at += snprintf(b + at, sizeof(b) - (size_t)at, ". %s", u[i].note);
+    }
+    set_text(s_up_info, b);
+    set_vis(s_up_test, up.connected);
+    set_vis(s_up_width, up.connected && strcmp(up.language, "ZPL"));      // a Zebra says how wide it is
 }
 
 // ── Diagnostics: reconnect to the machine, restart the panel ──
@@ -3042,7 +3140,7 @@ static void build_linked(void)
 }
 
 // The chosen linked machine's status; what it is called and its state for the bar.
-static const char *refresh_linked(char *name, size_t nn, uint32_t *color)
+static const char *refresh_linked(char *name, size_t nn, uint32_t *color, mv_state_t *is)
 {
     static mv_machine_t v[MV_MAX];              // the LVGL task only
     mc_machine_t c;
@@ -3056,6 +3154,7 @@ static const char *refresh_linked(char *name, size_t nn, uint32_t *color)
     if (at >= 0) strlcpy(name, v[at].name, nn);
     const char *st = at < 0 ? "Not linked now" : mv_state_text(v[at].proto, s->state);
     *color = mv_color(s->state);
+    if (is) *is = s->state;
     set_text(s_ln_state, st);
     lv_obj_set_style_text_color(s_ln_state, lv_color_hex(*color), 0);
     bool prog = s->percent >= 0;
@@ -3264,6 +3363,7 @@ static void build_settings(void)
     build_display(s_pg[PG_DISPLAY]);
     build_network(s_pg[PG_NETWORK]);
     build_machine(s_pg[PG_MACHINE]);
+    rail();
     build_printer(s_pg[PG_PRINTER]);
     build_diag(s_pg[PG_DIAG]);
     build_firmware(s_pg[PG_FIRMWARE]);
@@ -3316,8 +3416,10 @@ static void open_settings(lv_event_t *e)
     prefs_get(&p);
     lv_slider_set_value(s_d_slider, p.brightness, LV_ANIM_OFF);
     display_show(&p);
+    rail();
     show_page(PG_DISPLAY);
     set_vis(s_set, true);
+    bar_shown();
 }
 
 static void refresh_settings(const panel_model_t *m)
@@ -3327,6 +3429,9 @@ static void refresh_settings(const panel_model_t *m)
     switch (s_page) {
         case PG_NETWORK:  refresh_network(m); break;
         case PG_MACHINE:  refresh_machine(m); break;
+#if CONFIG_FILLA_PANEL_SHELF
+        case PG_SHELF:    shelf_ui_bays_refresh(); break;
+#endif
         case PG_PRINTER:  refresh_printer(); break;
         case PG_DIAG:     refresh_diag(m); break;
         case PG_FIRMWARE: refresh_firmware(); break;
@@ -3346,11 +3451,81 @@ static void touch_log_cb(lv_event_t *e)
              o == s_sb ? "status bar" : o ? "a control" : "nothing");
 }
 
+// One of the pages that cover the main ones is open.
+static bool over_pages(void)
+{
+    lv_obj_t *const o[] = {s_set, s_ct, s_dg, s_pk};
+    for (size_t i = 0; i < sizeof(o) / sizeof(o[0]); i++) if (!lv_obj_has_flag(o[i], LV_OBJ_FLAG_HIDDEN)) return true;
+    return false;
+}
+
+// The shelf's page has a bar of its own, with the way to the settings on it.
+static void bar_shown(void)
+{
+    set_vis(s_sb, s_cur_scr != SCR_SHELF || over_pages());
+}
+
+#if CONFIG_FILLA_PANEL_SHELF
+#define PEEK_MS 60000            // the other screen, asked for by hand, stays this long after the last touch
+static void shelf_settings(void) { open_settings(NULL); }
+static void to_machine(void) { s_main.peek = PEEK_MACHINE; s_seen_version = UINT32_MAX; }
+static void to_shelf(lv_event_t *e) { (void)e; s_main.peek = PEEK_SHELF; s_seen_version = UINT32_MAX; }
+
+// The shelf or the machine: what the owner chose, and what the machine is at (main_screen.h).
+static bool shelf_home(bool need, bool busy)
+{
+    prefs_t p;
+    prefs_get(&p);
+    bool away = lv_display_get_inactive_time(NULL) >= PEEK_MS && !over_pages();
+    if (!main_is_shelf(&s_main, (main_screen_t)p.main_screen, shelf_present(), need, busy, away)) return false;
+    if (!s_scr[SCR_SHELF]) {
+        s_scr[SCR_SHELF] = page();
+        lv_obj_move_background(s_scr[SCR_SHELF]);           // under the settings and the overlays
+        shelf_ui_build(s_scr[SCR_SHELF], shelf_settings, to_machine);
+        shelf_ui_bays(s_pg[PG_SHELF], PG_W, PG_H);
+    }
+    return true;
+}
+#endif
+
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+// Bench builds only (sdkconfig.defaults.perf): "perf ui <what>" makes a machine up, on this screen
+// and nowhere else, and touches what a finger would.
+static int s_bench = -1;             // its pm_state_t
+static void bench_machine(panel_model_t *m)
+{
+    if (s_bench < 0) return;
+    m->link = PM_LINK_UP; m->have_status = true; m->status_age_ms = 0; m->state = (pm_state_t)s_bench;
+    strcpy(m->machine_name, "Bench machine"); strcpy(m->link_desc, "USB bench");
+    m->job_active = s_bench == PM_RUNNING; m->percent = 42; m->current = 1; m->to_load = s_bench == PM_CHANGE ? 2 : -1;
+}
+void ui_bench(const char *w)
+{
+    static const struct { const char *n; int s; } st[] = {{"off", -1}, {"idle", PM_IDLE}, {"run", PM_RUNNING}, {"change", PM_CHANGE}, {"alarm", PM_ALARM}};
+    for (size_t i = 0; i < sizeof(st) / sizeof(st[0]); i++) if (!strcmp(w, st[i].n)) s_bench = st[i].s;
+#if CONFIG_FILLA_PANEL_SHELF
+    if (!strcmp(w, "main")) lv_obj_send_event(s_d_main, LV_EVENT_CLICKED, NULL);
+    if (!strcmp(w, "machine") || !strcmp(w, "shelf")) lv_display_trigger_activity(NULL);
+    if (!strcmp(w, "machine")) to_machine();
+    if (!strcmp(w, "shelf")) to_shelf(NULL);
+#endif
+    if (!strcmp(w, "settings")) open_settings(NULL);
+    if (!strcmp(w, "controls")) open_controls(NULL);
+    if (!strcmp(w, "close")) { close_settings(NULL); set_vis(s_ct, false); }
+    s_seen_version = UINT32_MAX;
+    ESP_LOGI("bench", "%s: screen %d, main %d", w, (int)s_cur_scr, (int)s_main.peek);
+}
+#endif
+
 static void refresh(lv_timer_t *timer)
 {
     (void)timer;
+    bar_shown();
     panel_model_t m;
     panel_model_snapshot(&m);
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS
+    bench_machine(&m);
+#endif
     // Ages and the demo's creeping values change every tick; redraw at least once a second.
     static uint32_t ticks;
     if (m.version == s_seen_version && (++ticks % 5)) return;
@@ -3378,9 +3553,31 @@ static void refresh(lv_timer_t *timer)
 #if CONFIG_FILLA_PANEL_WIFI_SETUP
     if (s == SCR_CONN || s == SCR_LINKED) if (refresh_setup(&m)) { s = SCR_SETUP; state = "Setup"; }
 #endif
+#if CONFIG_FILLA_PANEL_SHELF
+    bool need = s == SCR_ALARM || s == SCR_CHANGE, busy = s == SCR_RUN;
+    const char *ln_state = NULL;
+    if (s == SCR_LINKED) {
+        mv_state_t v;
+        ln_state = refresh_linked(m.machine_name, sizeof(m.machine_name), &dotc, &v);
+        need = v == MV_ERROR || v == MV_PAUSED;
+        busy = v == MV_RUNNING || v == MV_BUSY;
+    }
+    if (shelf_home(need, busy)) {
+        // Its button says how the machine is.
+        bool has = mc.kind == MC_LINKED || mc_has_machine(&m);
+        uint32_t c = ln_state ? dotc : s == SCR_ALARM ? C_RED : s == SCR_CHANGE ? C_WARN : s == SCR_RUN ? (m.state == PM_RUNNING ? C_GREEN : C_WARN) : C_SUBTLE;
+        char t[40];
+        if (s == SCR_RUN && m.job_active) snprintf(t, sizeof(t), "%s  %d%%", state, m.percent);
+        else strlcpy(t, ln_state ? ln_state : state, sizeof(t));
+        shelf_ui_machine(has ? m.machine_name : NULL, t, c);
+        s = SCR_SHELF;
+    }
+    set_vis(s_sb_shelf, shelf_present() && s != SCR_SHELF && !over_pages());
+#endif
     switch (s) {
+    case SCR_SHELF: state = "Shelf"; dotc = C_MUTED; set_ground(UINT32_MAX); break;
     case SCR_SETUP: set_ground(UINT32_MAX); break;
-    case SCR_LINKED: set_ground(UINT32_MAX); state = refresh_linked(m.machine_name, sizeof(m.machine_name), &dotc); break;
+    case SCR_LINKED: set_ground(UINT32_MAX); state = refresh_linked(m.machine_name, sizeof(m.machine_name), &dotc, NULL); break;
     case SCR_CHANGE: {
         uint32_t bg = item_color(m.kind, m.to_load);
         fg = text_on(bg);
@@ -3434,6 +3631,9 @@ void ui_start(lv_display_t *disp, const machine_adapter_t *adapter)
 
     refresh(NULL);
     lv_timer_create(refresh, 200, NULL);
+#if CONFIG_FILLA_PANEL_SHELF
+    shelf_ui_codes();
+#endif
     lv_indev_t *in = lv_indev_get_next(NULL);
     if (in) {
         lv_indev_add_event_cb(in, touch_log_cb, LV_EVENT_PRESSED, in);

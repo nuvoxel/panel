@@ -14,6 +14,7 @@ Target: ESP32-P4, ESP-IDF v5.5.5.
 | PoE panel board (the backbox): PoE, wired Ethernet and the halo light | [Buy](https://shop.nuvoxel.com/products/nuvoxel-poe-panel-board) | [nuvoxel/poe-backbox](https://github.com/nuvoxel/poe-backbox) |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (ws43) | [Buy](https://shop.nuvoxel.com/products/waveshare-esp32-p4-wifi6-touch-lcd-4-3) | Made by Waveshare |
 | Enclosure, table stand and Z1 mount | Print it | [hardware/](hardware/README.md) |
+| NuVoxel Shelf: bay boards, NFC loop, breakout, printed parts and build steps | [2-bay kit](https://shop.nuvoxel.com/products/nuvoxel-shelf-2-bay-kit) | [hardware/shelf/](hardware/shelf/README.md) |
 
 Read the board's
 [known issues](https://github.com/nuvoxel/poe-backbox/blob/main/docs/KNOWN-ISSUES.md)
@@ -26,6 +27,13 @@ before you power one.
 * **docs/FILLA-PANEL-MAKERA-Z1.md**: the Z1 link and protocol notes.
 * **hardware/**: the printed enclosure (OpenSCAD source and STLs), with a Z1
   mount and a table stand.
+
+## With a filament shelf
+
+[NuVoxel Shelf](hardware/shelf/README.md) is a rack that reads each spool's NFC tag, senses
+which slots are full and lights up the one you want. It plugs into the same Panel and needs
+no other firmware. The bay boards' own firmware is in `bay/`; the Panel carries it and
+updates them.
 
 ## On a small screen
 

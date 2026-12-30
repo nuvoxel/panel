@@ -39,6 +39,9 @@ void gateway_start(void);
 void gateway_config(const char *id, const cJSON *cfg);
 // machine/<id>/print: print job jobId on that machine.
 void gateway_print(const char *id, const char *job_id);
+// The same for a Zebra this panel does not report for: nuvoxel.com says where it is, when
+// the panel that does is offline. Private addresses only.
+void gateway_print_at(const char *id, const char *job_id, const char *ip, int port);
 // machine/<id>/slot: set a Bambu AMS slot's filament (bambu_slot.h); answered on
 // machine/<id>/slot/result.
 void gateway_slot(const char *id, const cJSON *cmd);

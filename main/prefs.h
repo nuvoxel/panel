@@ -10,6 +10,7 @@ typedef struct {
     uint8_t idle_level;     // index into PREFS_IDLE_PCT (0 = screen off)
     bool    flipped;        // landscape upside down
     uint8_t halo;           // halo ring brightness, 0..100 %
+    uint8_t main_screen;    // main_screen_t: what a Panel with a shelf and a machine shows
 } prefs_t;
 
 #define PREFS_DIM_AFTER_N 5

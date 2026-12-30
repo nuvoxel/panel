@@ -888,10 +888,52 @@ Bluetooth, and turns false with the reason in `detail`** (and `/log`) if the C6 
 answer SDIO, refuses to start its controller, or never answers HCI. If that happens on a
 FillaPanel, the fix is the keypad's: update the C6 to an esp_hosted 2.12.x slave with
 Bluetooth (ESP32-C6 `network_adapter.bin`, SDIO, BT over SDIO, NimBLE HCI) — over USB to
-the C6, or host-driven as `c6_ota.c` does. That is a separate, deliberate step; this
-firmware never updates the C6.
+the C6, or host-driven as `c6_ota.c` does. That is a separate, deliberate step:
+`POST /api/v1/c6` with the image as the body (`main/c6_update.c`), refused unless the machine
+is idle; `GET /api/v1/c6` says what the C6 runs. The Panel's firmware carries the matching C6 firmware
+(`main/c6/`, made by `tools/build-c6.sh`) and brings an older C6 up to it by itself, about a
+minute after a start and only while the machine is idle.
 
 **Untested:** all of it on hardware — the factory C6's Bluetooth, pairing and bonding with a
 real Xbox Series or 8BitDo pad, their actual Report Maps and advertising (a pad that puts
 its name only in the scan response is stored as "Bluetooth gamepad"), the reconnect timing,
 and NimBLE's memory alongside Wi-Fi.
+
+## A Panel with a shelf
+
+**Main screen** (Settings > Display, shown when there is a shelf): *Automatic* is the shelf, and
+the machine while it runs a job; *Shelf* and *Machine* stay as they are. A tool change or an alarm
+always shows the machine. A button on each screen leads to the other one, until nobody has touched
+the screen for a minute. The rule is `main/main_screen.h`.
+
+**Slots** are named as nuvoxel.com names bins: a letter for the row from the top, a number across
+(A1, A2 … B1). The wiring does not say where a row ends, so the owner does (Settings > Shelf,
+"slots across"; 4 until then). The first board of chain A holds A1 and A2, and the boards go on
+left to right, row by row. The API's `slot` still counts from 1; `at` is what it is called.
+
+**Cards** stand as the slots do and never get too small to read or touch (`main/shelf/rack_layout.h`):
+up to 12 across and 4 rows show at once as mini cards, and a rack still too big scrolls, beside a map of all of it in its colors. A spool that comes
+or goes brings its card into view.
+
+**Brand logos.** The opened card, and the two large cards of a shelf with one bay board, show the brand's
+logo on a white chip. nuvoxel.com sends it ready to draw (`GET /api/v1/brands/logo`, 148 x 40 RGB565);
+`shelf_logo.c` gets it on a low-priority task of its own, only for a card on the screen, and keeps 12 in
+PSRAM until a restart (`main/shelf/logo_cache.h`: a logo for a day, "it has none" for an hour, no answer
+for a minute). Until there is one, and under a name too long to leave it room, a card shows the words alone.
+
+**Speed:** `perf` on the console measures drawing. In a build with `sdkconfig.defaults.perf`,
+`perf ui idle|run|change|alarm|off` makes a machine up on the screen alone, to try all this.
+
+**Which board is which.** Each bay board has a permanent id. In Settings > Shelf, touch Flash beside a
+board and its two white lights blink for 15 seconds (touch again to stop). The same over HTTP:
+`{"do": "identify", "board": "<id>", "seconds": 15}`. Finding a slot blinks that slot's light alone.
+
+**What is in it.** A few seconds after a spool comes or goes, and on each connection, the Panel tells
+nuvoxel.com which tag is in which slot on `fiq/d/<hw>/shelf/slots` (`shelf_slots_json`), so a spool
+can be recorded where it stands.
+
+**The rack it is in.** nuvoxel.com can say which bay of a rack each board serves, on
+`fiq/s/<hw>/shelf/layout` (retained; see `shelf_message` in `main/shelf/shelf_api.c`). The slots are then
+shown where they stand and named as they are there; it is kept across restarts. Boards nobody placed
+are shown underneath as "New 1", "New 2". Without a rack, slots are named in the order the boards are
+wired, by "slots across".

@@ -4,11 +4,13 @@
 // logical landscape orientation, so the result is what a person facing the panel
 // sees, not the panel's native portrait framebuffer. A top layer with content (the
 // settings page, its keyboard) is rendered separately and blended over it. The
-// image goes out as a bottom-up 24-bit BMP, one row per chunk: LVGL's RGB888 is
-// already in BMP's B,G,R byte order, so no other copy is needed.
+// image goes out as a bottom-up 24-bit BMP, 16 rows per chunk: LVGL's RGB888 is
+// already in BMP's B,G,R byte order, so the rows go as they are.
 #include "screenshot.h"
+#include "bsp.h"
 #include <string.h>
 #include <stdio.h>
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
 #include "lvgl.h"
@@ -36,6 +38,10 @@ static void blend_top(lv_draw_buf_t *base, const lv_draw_buf_t *top)
 esp_err_t screenshot_send(httpd_req_t *req)
 {
     lv_draw_buf_t *img = NULL;
+    if (!bsp_has_display()) {
+        httpd_resp_set_status(req, "404 Not Found");
+        return httpd_resp_sendstr(req, "{\"error\":\"no_screen\",\"message\":\"This Panel has no screen.\"}");
+    }
     if (!lvgl_port_lock(2000)) {
         httpd_resp_set_status(req, "503 Service Unavailable");
         return httpd_resp_sendstr(req, "The screen is busy; try again.");
@@ -75,11 +81,16 @@ esp_err_t screenshot_send(httpd_req_t *req)
     httpd_resp_set_hdr(req, "Access-Control-Expose-Headers", "X-Screen-Seq");
     httpd_resp_set_hdr(req, "X-Screen-Seq", seq);
     esp_err_t e = httpd_resp_send_chunk(req, (const char *)hdr, sizeof(hdr));
-    static const uint8_t zeros[4] = { 0 };
+    // Many rows at a time: each chunk is a round of small packets of its own.
+    uint32_t full = row + pad, at = 0, room = full * 16;
+    uint8_t *some = heap_caps_calloc(1, room, MALLOC_CAP_SPIRAM);
+    if (!some) e = ESP_ERR_NO_MEM;
     for (int32_t y = (int32_t)h - 1; e == ESP_OK && y >= 0; y--) {
-        e = httpd_resp_send_chunk(req, (const char *)img->data + y * img->header.stride, row);
-        if (e == ESP_OK && pad) e = httpd_resp_send_chunk(req, (const char *)zeros, pad);
+        memcpy(some + at, img->data + y * img->header.stride, row);
+        at += full;
+        if (at == room || !y) { e = httpd_resp_send_chunk(req, (const char *)some, at); at = 0; }
     }
+    heap_caps_free(some);
     if (e == ESP_OK) e = httpd_resp_send_chunk(req, NULL, 0);
     lv_draw_buf_destroy(img);
     return e;

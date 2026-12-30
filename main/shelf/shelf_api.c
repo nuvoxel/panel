@@ -1,0 +1,410 @@
+// The shelf over HTTP and on the serial console, beside the Panel's own (webapi.c, console.c).
+//
+//   GET  /api/v1/shelf     what is in it, and how each board is
+//   POST /api/v1/shelf     {"do": "locate"|"teach"|"white"|"color"|"rescan"|"find"|"program"|"name"|"use", ...}
+//                          locate: slot, seconds. teach: slot, as ("empty"|"full"|"nothing").
+//                          white: slot, with white paper in it. color: slot. program: chain ("A"|"B"), bay (from 1).
+//                          name: slot, as (the name, "" for none). use: slot, as ("yes"|"no").
+//                          identify: board (its id) or slot, seconds: blinks that board's white lights.
+//                          Needs the admin token if one is set.
+//   shelf ...              the same on the console; "shelf" alone lists it
+#include "shelf.h"
+#include "rack_layout.h"
+#include "cJSON.h"
+#include "esp_console.h"
+#include "esp_heap_caps.h"
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "fiq_report.h"
+#include "netcfg.h"
+#include "panel_model.h"
+#include "shelf_ui.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static shelf_view_t *view(void)
+{
+    shelf_view_t *v = heap_caps_malloc(sizeof(*v), MALLOC_CAP_SPIRAM);
+    if (v) shelf_view(v);
+    return v;
+}
+static const char *state_word(slot_state_t s) { return s == SL_FULL ? "full" : s == SL_EMPTY ? "empty" : "offline"; }
+
+static esp_err_t h_get(httpd_req_t *req)
+{
+    shelf_view_t *v = view();
+    if (!v) return httpd_resp_send_500(req);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "present", v->present);
+    cJSON_AddBoolToObject(o, "power", v->power);
+    cJSON_AddNumberToObject(o, "across", v->across);
+    if (v->rack[0]) cJSON_AddStringToObject(o, "rack", v->rack);
+    cJSON_AddStringToObject(o, "note", v->note);
+    cJSON_AddNumberToObject(o, "bayFirmware", SP_BAY_FW);
+    cJSON *bays = cJSON_AddArrayToObject(o, "bays"), *slots = cJSON_AddArrayToObject(o, "slots");
+    char t[16];
+    for (int i = 0; i < v->bays; i++) {
+        const shelf_bay_t *b = &v->bay[i];
+        cJSON *j = cJSON_CreateObject();
+        cJSON_AddItemToArray(bays, j);
+        snprintf(t, sizeof(t), "%08lx", (unsigned long)b->id);
+        cJSON_AddStringToObject(j, "id", t);
+        cJSON_AddStringToObject(j, "chain", b->node > SP_CHAIN_MAX ? "B" : "A");
+        cJSON_AddNumberToObject(j, "position", (b->node - 1) % SP_CHAIN_MAX + 1);
+        cJSON_AddBoolToObject(j, "online", b->online);
+        cJSON_AddStringToObject(j, "type", shelf_board_name(b->type));
+        cJSON_AddNumberToObject(j, "firmware", b->fw);
+        cJSON_AddBoolToObject(j, "reader", b->flags & SP_S_NFC);
+        cJSON_AddBoolToObject(j, "loop", b->flags & SP_S_LOOP);
+        cJSON_AddBoolToObject(j, "last", b->flags & SP_S_LAST);
+        cJSON_AddNumberToObject(j, "tags", b->tags);
+        cJSON_AddBoolToObject(j, "tagInEitherSlot", b->unplaced);
+        for (int s = 0; s < 2; s++) {
+            const shelf_slot_t *k = &v->slot[i * 2 + s];
+            j = cJSON_CreateObject();
+            cJSON_AddItemToArray(slots, j);
+            cJSON_AddNumberToObject(j, "slot", i * 2 + s + 1);
+            cJSON_AddStringToObject(j, "at", k->at);
+            cJSON_AddStringToObject(j, "state", state_word(k->state));
+            cJSON_AddBoolToObject(j, "used", !k->off);
+            if (k->label[0]) cJSON_AddStringToObject(j, "label", k->label);
+            cJSON_AddBoolToObject(j, "learned", k->learned);
+            cJSON_AddBoolToObject(j, "taught", k->taught);
+            cJSON_AddBoolToObject(j, "whiteTaught", k->white_taught);
+            if (k->mm != SP_MM_NONE) cJSON_AddNumberToObject(j, "mm", k->mm); else cJSON_AddNullToObject(j, "mm");
+            if (k->measured) {
+                cJSON *l = cJSON_AddObjectToObject(j, "light");
+                static const char *const c[4] = {"r", "g", "b", "ir"};
+                for (int n = 0; n < 4; n++) cJSON_AddNumberToObject(l, c[n], k->light[n]);
+            }
+            if (k->has_color) { snprintf(t, sizeof(t), "#%02x%02x%02x", k->r, k->g, k->b); cJSON_AddStringToObject(j, "color", t); }
+            if (k->plain) cJSON_AddBoolToObject(j, "noTag", true);
+            if (!k->tagged) continue;
+            cJSON_AddStringToObject(j, "tag", k->uid);
+            cJSON_AddStringToObject(j, "name", k->name);
+            cJSON_AddStringToObject(j, "material", k->material);
+            const spool_info_t *f = &k->info;
+            const struct { const char *k; double v; } n[] = {{"nozzleMin", f->nozzle_min}, {"nozzleMax", f->nozzle_max}, {"bed", f->bed}, {"dryTemp", f->dry},
+                {"dryHours", f->dry_hours}, {"grams", f->grams}, {"meters", f->meters}, {"diameter", f->diameter / 100.0}};
+            for (unsigned x = 0; x < sizeof(n) / sizeof(n[0]); x++) if (n[x].v > 0) cJSON_AddNumberToObject(j, n[x].k, n[x].v);
+            if (f->brand[0]) cJSON_AddStringToObject(j, "brand", f->brand);
+            if (f->color[0]) cJSON_AddStringToObject(j, "colorName", f->color);
+            if (f->code[0]) cJSON_AddStringToObject(j, "colorCode", f->code);
+            if (f->made[0]) cJSON_AddStringToObject(j, "made", f->made);
+        }
+    }
+    free(v);
+    char *s = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t e = s ? httpd_resp_sendstr(req, s) : httpd_resp_send_500(req);
+    cJSON_free(s);
+    return e;
+}
+
+void shelf_net(shelf_net_t *o)
+{
+    static panel_model_t m;                       // only the screen's task calls this
+    panel_model_snapshot(&m);
+    strlcpy(o->ip, m.eth_up ? m.my_ip : m.wifi_up ? m.wifi_ip : "", sizeof(o->ip));
+    strlcpy(o->code, m.fiq_code, sizeof(o->code));
+    o->cloud = fiq_report_connected();
+}
+
+static bool allowed(httpd_req_t *req)
+{
+    if (!netcfg_token_configured()) return true;
+    char h[80] = "";
+    if (httpd_req_get_hdr_value_str(req, "Authorization", h, sizeof(h)) != ESP_OK || strncmp(h, "Bearer ", 7)) return false;
+    return netcfg_token_ok(h + 7, strlen(h + 7));
+}
+
+static const char *identify(const char *board, int seconds)
+{
+    char *end;
+    uint32_t id = (uint32_t)strtoul(board, &end, 16);
+    if (!*board || *end) return "Which board? Give its id.";
+    return shelf_blink_board(id, seconds < 0 ? 0 : seconds > 240 ? 240 : seconds) ? NULL : "That board is not on this shelf.";
+}
+
+// From nuvoxel.com. layout: {v: 1, name, cols, rows, bays: [{board, col, row, names: [left, right]}]}, cols 0
+// when the shelf is in no rack. locate: {board, seconds}.
+void shelf_message(const char *what, const cJSON *o)
+{
+    if (!strcmp(what, "locate")) {
+        const char *b = cJSON_GetStringValue(cJSON_GetObjectItem(o, "board"));
+        const cJSON *s = cJSON_GetObjectItem(o, "seconds");
+        const char *why = b ? identify(b, cJSON_IsNumber(s) ? s->valueint : 15) : "no board named";
+        if (why) ESP_LOGW("shelf", "locate: %s", why);
+        return;
+    }
+    const cJSON *v = cJSON_GetObjectItem(o, "v"), *cols = cJSON_GetObjectItem(o, "cols"), *rows = cJSON_GetObjectItem(o, "rows"), *b;
+    if (strcmp(what, "layout") || !cJSON_IsNumber(v) || v->valueint != 1 || !cJSON_IsNumber(cols)) return;
+    rack_map_t *m = calloc(1, sizeof(*m));
+    if (!m) return;
+    if (cols->valueint >= 2 && cols->valueint <= RACK_COLS_MAX && cJSON_IsNumber(rows) && rows->valueint >= 1 && rows->valueint <= RACK_ROWS_MAX) {
+        m->cols = (uint8_t)cols->valueint;
+        m->rows = (uint8_t)rows->valueint;
+        const char *n = cJSON_GetStringValue(cJSON_GetObjectItem(o, "name"));
+        strlcpy(m->name, n && *n ? n : "Rack", sizeof(m->name));
+        cJSON_ArrayForEach(b, cJSON_GetObjectItem(o, "bays")) {
+            const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(b, "board"));
+            const cJSON *c = cJSON_GetObjectItem(b, "col"), *r = cJSON_GetObjectItem(b, "row"), *names = cJSON_GetObjectItem(b, "names");
+            const char *l = cJSON_GetStringValue(cJSON_GetArrayItem(names, 0)), *g = cJSON_GetStringValue(cJSON_GetArrayItem(names, 1));
+            if (m->n == RACK_BAYS) break;
+            if (!id || !l || !g || !cJSON_IsNumber(c) || !cJSON_IsNumber(r) || c->valueint < 0 || c->valueint + 1 >= m->cols || r->valueint < 0 || r->valueint >= m->rows) continue;
+            rack_bay_t *k = &m->bay[m->n++];
+            k->board = (uint32_t)strtoul(id, NULL, 16);
+            k->col = (uint8_t)c->valueint;
+            k->row = (uint8_t)r->valueint;
+            strlcpy(k->at[0], l, sizeof(k->at[0]));
+            strlcpy(k->at[1], g, sizeof(k->at[1]));
+        }
+    } else if (cols->valueint) { free(m); return; }         // not one this can show
+    shelf_set_rack(m);
+    free(m);
+}
+
+// NULL when it was passed on, else what is wrong with it.
+static const char *run(const char *what, int slot, int seconds, const char *as, const char *chain)
+{
+    bool ok;
+    if (!strcmp(what, "rescan")) ok = shelf_do(SHELF_RESCAN, 0, 0);
+    else if (!strcmp(what, "find")) ok = shelf_do(SHELF_ENUMERATE, 0, 0);
+    else if (!strcmp(what, "across")) {
+        int n = atoi(as);
+        shelf_view_t *v = view();
+        bool rack = v && v->rack[0];
+        free(v);
+        if (rack) return "nuvoxel.com says how this rack is laid out.";
+        if (n < 2 || n > RACK_ACROSS_MAX || n % 2) return "How many slots in a row? An even number, 2 to 12.";
+        ok = shelf_do(SHELF_ACROSS, 0, n);
+    } else if (slot < 1 || slot > SLOTS_MAX) return "Which one? Give its number.";
+    else if (!strcmp(what, "locate")) ok = shelf_do(SHELF_LOCATE, slot, seconds < 0 ? 0 : seconds > 240 ? 240 : seconds);
+    else if (!strcmp(what, "identify")) ok = shelf_do(SHELF_BLINK, slot, seconds < 0 ? 0 : seconds > 240 ? 240 : seconds);
+    else if (!strcmp(what, "color")) ok = shelf_do(SHELF_COLOR, slot, 0);
+    else if (!strcmp(what, "white")) ok = shelf_do(SHELF_WHITE, slot, 0);
+    else if (!strcmp(what, "name")) ok = shelf_name(slot, as);
+    else if (!strcmp(what, "use")) {
+        if (strcmp(as, "yes") && strcmp(as, "no")) return "Is it used, yes or no?";
+        ok = shelf_do(SHELF_USE, slot, !strcmp(as, "yes"));
+    } else if (!strcmp(what, "teach")) {
+        int c = !strcmp(as, "empty") ? SP_CAL_EMPTY : !strcmp(as, "full") ? SP_CAL_FULL : !strcmp(as, "nothing") ? SP_CAL_CLEAR : -1;
+        if (c < 0) return "Teach it as empty, full or nothing.";
+        ok = shelf_do(SHELF_CALIBRATE, slot, c);
+    } else if (!strcmp(what, "program")) {
+        int c = !strcasecmp(chain, "A") ? 0 : !strcasecmp(chain, "B") ? 1 : -1;
+        if (c < 0) return "Chain A or B?";
+        ok = shelf_do(SHELF_FLASH, slot, c);
+    } else return "Not something the shelf does.";
+    return ok ? NULL : "Busy. Try again.";
+}
+
+static esp_err_t h_post(httpd_req_t *req)
+{
+    char b[256];
+    if (!allowed(req)) { httpd_resp_set_status(req, "401 Unauthorized"); return httpd_resp_sendstr(req, "{\"error\":\"The admin token is missing or wrong.\"}"); }
+    int n = req->content_len < sizeof(b) ? httpd_req_recv(req, b, req->content_len) : 0;
+    cJSON *o = n > 0 && n == (int)req->content_len ? cJSON_ParseWithLength(b, (size_t)n) : NULL;
+    const char *what = cJSON_GetStringValue(cJSON_GetObjectItem(o, "do"));
+    const char *as = cJSON_GetStringValue(cJSON_GetObjectItem(o, "as")), *chain = cJSON_GetStringValue(cJSON_GetObjectItem(o, "chain"));
+    const cJSON *slot = cJSON_GetObjectItem(o, what && !strcmp(what, "program") ? "bay" : "slot"), *sec = cJSON_GetObjectItem(o, "seconds");
+    const char *board = cJSON_GetStringValue(cJSON_GetObjectItem(o, "board"));
+    const char *why = what && !strcmp(what, "identify") && board ? identify(board, cJSON_IsNumber(sec) ? sec->valueint : 15)
+                    : what ? run(what, cJSON_IsNumber(slot) ? slot->valueint : 0, cJSON_IsNumber(sec) ? sec->valueint : 30, as ? as : "", chain ? chain : "")
+                           : "Send {\"do\": ...}.";
+    cJSON_Delete(o);
+    httpd_resp_set_type(req, "application/json");
+    if (!why) { httpd_resp_set_status(req, "202 Accepted"); return httpd_resp_sendstr(req, "{\"ok\":true}"); }
+    char e[96];
+    snprintf(e, sizeof(e), "{\"error\":\"%s\"}", why);
+    if (e[0] && !what) strcpy(e, "{\"error\":\"Send a JSON body with do in it.\"}");
+    httpd_resp_set_status(req, "400 Bad Request");
+    return httpd_resp_sendstr(req, e);
+}
+
+void shelf_api_register(void *h)
+{
+    const httpd_uri_t u[] = {
+        {.uri = "/api/v1/shelf", .method = HTTP_GET, .handler = h_get},
+        {.uri = "/api/v1/shelf", .method = HTTP_POST, .handler = h_post},
+    };
+    for (size_t i = 0; i < sizeof(u) / sizeof(*u); i++) httpd_register_uri_handler(h, &u[i]);
+}
+
+static int cmd_shelf(int argc, char **argv)
+{
+    if (argc > 1) {
+        bool prog = !strcmp(argv[1], "program");
+        const char *a = argc > 2 ? argv[2] : "", *b = argc > 3 ? argv[3] : "";
+        const char *why = prog ? run("program", atoi(b), 0, "", a) : run(argv[1], atoi(a), *b ? atoi(b) : 30, b, "");
+        printf("%s\n", why ? why : "ok (see \"shelf\" for the outcome)");
+        if (why) printf("usage: shelf | locate <slot> [seconds] | identify <slot> [seconds] | teach <slot> empty|full|nothing | white <slot> | color <slot> | name <slot> <name> | use <slot> yes|no | rescan | find | program A|B <bay>\n");
+        return why != NULL;
+    }
+    shelf_view_t *v = view();
+    if (!v) return 1;
+    printf("5 V %s, %d bays%s%s\n", v->power ? "present" : "MISSING", v->bays, v->note[0] ? ": " : "", v->note);
+    for (int i = 0; i < v->bays; i++) {
+        const shelf_bay_t *b = &v->bay[i];
+        printf("bay %d (chain %c, board %d, id %08lx, firmware %d): %s, reader %s, loop %s, %d tags%s%s\n", i + 1,
+               b->node > SP_CHAIN_MAX ? 'B' : 'A', (b->node - 1) % SP_CHAIN_MAX + 1, (unsigned long)b->id, b->fw, b->online ? "online" : "OFFLINE",
+               b->flags & SP_S_NFC ? "ok" : "FAILED", b->flags & SP_S_LOOP ? "fitted" : "MISSING", b->tags,
+               b->unplaced ? ", one could be in either slot" : "", b->flags & SP_S_LAST ? ", last (end resistor on)" : "");
+        for (int s = 0; s < 2; s++) {
+            const shelf_slot_t *k = &v->slot[i * 2 + s];
+            printf("  slot %d: %s, distance sensor %s", i * 2 + s + 1, state_word(k->state), k->sensor ? "ok" : "FAILED");
+            if (k->mm != SP_MM_NONE) printf(", %d mm", k->mm);
+            printf("%s%s", k->taught ? "" : ", not taught", k->white_taught ? "" : ", white not taught");
+            if (k->measured) printf(", light %lu %lu %lu", (unsigned long)k->light[0], (unsigned long)k->light[1], (unsigned long)k->light[2]);
+            if (k->tagged) printf(", tag %s %s %s", k->uid, k->material, k->name);
+            printf("\n");
+        }
+    }
+    free(v);
+    return 0;
+}
+
+// What nuvoxel.com is told this can do, beside the Panel's own (fiq_report.c calls it), in
+// NuVoxel Scan's words where it has the same thing.
+typedef struct { int readers, distances, colors, used; uint32_t sum; } made_of_t;    // sum: changes when any of it does
+static made_of_t caps_of(const shelf_view_t *v)
+{
+    made_of_t m = {.sum = 2166136261u ^ (uint32_t)v->present ^ (uint32_t)v->power << 1};
+    for (int i = 0; i < v->bays; i++) {
+        const shelf_bay_t *b = &v->bay[i];
+        const shelf_slot_t *k = &v->slot[i * 2];
+        m.readers += b->online && (b->flags & (SP_S_NFC | SP_S_LOOP)) == (SP_S_NFC | SP_S_LOOP);
+        uint32_t is = b->id ^ (uint32_t)b->fw << 16 ^ (uint32_t)b->node << 8 ^ (uint32_t)(b->flags & (SP_S_NFC | SP_S_LOOP)) ^ (uint32_t)b->online;
+        for (int s = 0; s < 2; s++) {
+            m.used += !k[s].off;
+            m.distances += b->online && k[s].sensor;
+            m.colors += b->online && k[s].color_sensor;
+            is = is * 31 + (uint32_t)(k[s].off | k[s].sensor << 1 | k[s].color_sensor << 2);
+        }
+        m.sum = (m.sum ^ is) * 16777619u;
+    }
+    return m;
+}
+static cJSON *part(cJSON *caps, const char *key, const char *chip, int count)
+{
+    cJSON *o = cJSON_AddObjectToObject(caps, key);
+    cJSON_AddBoolToObject(o, "detected", count > 0);
+    cJSON_AddStringToObject(o, "chip", chip);
+    cJSON_AddNumberToObject(o, "count", count);
+    return o;
+}
+void shelf_caps(cJSON *caps)
+{
+    shelf_view_t *v = view();
+    if (!v) return;
+    if (!v->present) { free(v); return; }
+    made_of_t m = caps_of(v);
+    cJSON *s = cJSON_AddObjectToObject(caps, "shelf");
+    cJSON_AddNumberToObject(s, "bays", v->bays);
+    cJSON_AddNumberToObject(s, "slots", v->bays * 2);
+    cJSON_AddNumberToObject(s, "slotsUsed", m.used);
+    cJSON_AddBoolToObject(s, "layout", true);              // it takes shelf/layout and shelf/locate
+    cJSON_AddNumberToObject(s, "bayFirmware", SP_BAY_FW);
+    // The boards, in the order they are wired: the breakout, then each bay board with what is on it.
+    cJSON_AddBoolToObject(cJSON_AddObjectToObject(s, "breakout"), "power", v->power);
+    cJSON *a = cJSON_AddArrayToObject(s, "boards");
+    for (int i = 0; i < v->bays; i++) {
+        const shelf_bay_t *b = &v->bay[i];
+        const shelf_slot_t *k = &v->slot[i * 2];
+        char id[12];
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddItemToArray(a, o);
+        snprintf(id, sizeof(id), "%08lx", (unsigned long)b->id);
+        cJSON_AddStringToObject(o, "id", id);
+        cJSON_AddStringToObject(o, "chain", b->node > SP_CHAIN_MAX ? "B" : "A");
+        cJSON_AddNumberToObject(o, "position", (b->node - 1) % SP_CHAIN_MAX + 1);
+        cJSON_AddBoolToObject(o, "online", b->online);
+        if (!b->online) continue;                 // what is on it is not known now
+        cJSON_AddStringToObject(o, "type", shelf_board_name(b->type));
+        cJSON_AddNumberToObject(o, "firmware", b->fw);
+        cJSON_AddBoolToObject(o, "reader", b->flags & SP_S_NFC);
+        cJSON_AddBoolToObject(o, "antenna", b->flags & SP_S_LOOP);
+        cJSON_AddNumberToObject(o, "distance", k[0].sensor + k[1].sensor);
+        cJSON_AddNumberToObject(o, "color", k[0].color_sensor + k[1].color_sensor);
+    }
+    part(caps, "nfc", "PN5180", m.readers);
+    part(caps, "distanceSensor", "GP2AP03VT00F", m.distances);
+    part(caps, "colorSensor", "LTR-381", m.colors);
+    free(v);
+}
+// Which spool is in which slot, for fiq/d/<hw>/shelf/slots: {v: 1, slots: [{board, side: 0 left | 1 right,
+// state: "full" | "empty" | "unknown", uid}]}, all of the shelf each time. uid only when its tag is known.
+// Slots that are not used are left out. NULL when there is nothing new to say. A spool that left is told almost
+// at once; one put in once its tag is known, or has had a few seconds to be. again: say it anyway.
+#define SLOTS_STILL_US 3000000
+#define SLOTS_LEFT_US  300000
+char *shelf_slots_json(bool again)
+{
+    static uint32_t sent, seen;
+    static int64_t since;
+    static bool ever;
+    shelf_view_t *v = view();
+    if (!v) return NULL;
+    static uint64_t told;                         // the slots last told as full
+    uint64_t full = 0;
+    bool waiting = false;                         // one just put in, its tag not read yet
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < v->bays * 2; i++) {
+        const shelf_slot_t *k = &v->slot[i];
+        if (k->state == SL_FULL) full |= 1ull << i;
+        if (k->state == SL_FULL && !k->tagged && !k->plain && !(told >> i & 1)) waiting = true;
+        const uint32_t w[2] = {v->bay[i / 2].id, (uint32_t)k->state | (uint32_t)k->off << 4};
+        for (int b = 0; b < 8; b++) h = (h ^ ((const uint8_t *)w)[b]) * 16777619u;
+        for (const char *c = k->state == SL_FULL && k->tagged ? k->uid : ""; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
+    }
+    int64_t now = esp_timer_get_time();
+    if (again) ever = false;
+    if (h != seen) { seen = h; since = now; }
+    if (!v->present || !v->bays || (ever && h == sent) || now - since < (ever && (!waiting || told & ~full) ? SLOTS_LEFT_US : SLOTS_STILL_US)) { free(v); return NULL; }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "v", 1);
+    cJSON *a = cJSON_AddArrayToObject(o, "slots");
+    for (int i = 0; i < v->bays * 2; i++) {
+        const shelf_slot_t *k = &v->slot[i];
+        if (k->off) continue;
+        char id[12];
+        snprintf(id, sizeof(id), "%08lx", (unsigned long)v->bay[i / 2].id);
+        cJSON *s = cJSON_CreateObject();
+        cJSON_AddItemToArray(a, s);
+        cJSON_AddStringToObject(s, "board", id);
+        cJSON_AddNumberToObject(s, "side", i % 2);
+        cJSON_AddStringToObject(s, "state", !v->power || k->state == SL_OFFLINE ? "unknown" : k->state == SL_FULL ? "full" : "empty");
+        if (v->power && k->state == SL_FULL && k->tagged) cJSON_AddStringToObject(s, "uid", k->uid);
+    }
+    free(v);
+    char *j = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    if (j) { sent = h; ever = true; told = full; }
+    return j;
+}
+
+static void caps_tick(void *arg)
+{
+    static uint32_t seen, was;
+    (void)arg;
+    if (shelf_version() == seen) return;
+    shelf_view_t *v = view();
+    if (!v) return;
+    seen = v->version;
+    uint32_t now = caps_of(v).sum;
+    if (was && now != was) fiq_report_caps_changed();
+    was = now;
+    free(v);
+}
+
+void shelf_api_start(void)
+{
+    const esp_timer_create_args_t ta = {.callback = caps_tick, .name = "shelf_caps"};
+    esp_timer_handle_t t;
+    if (esp_timer_create(&ta, &t) == ESP_OK) esp_timer_start_periodic(t, 5000000);
+    const esp_console_cmd_t c = {.command = "shelf", .help = "the bays and slots; \"shelf help\" for what it can do", .func = cmd_shelf};
+    esp_console_cmd_register(&c);
+}

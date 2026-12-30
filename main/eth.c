@@ -4,7 +4,7 @@
 // Apache-2.0), including the MANDATORY rev-C fix ip101_clear_rx2tx_loopback() and
 // the deterministic PHY-reset ordering around it. Do not "simplify" either away:
 // see apps/mmkeypad/hardware/backbox-poe/BRINGUP-LOG-revC.md. Only change here:
-// the bridge has no Wi-Fi fallback, so the DHCP wait is non-blocking-ish,
+// eth_start() does not wait for a cable or an address (nothing after it needs one),
 // eth_netif() exposes the interface for the announcer, and eth_set_hostname() sets
 // the DHCP hostname. Original header follows.
 //
@@ -27,14 +27,11 @@
 #include "esp_netif.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/event_groups.h"
 #include "driver/gpio.h"    // we drive the PHY reset line ourselves — see phy_reset_release()
 #include "esp_timer.h"      // measuring the reflect window
 
 static const char *TAG = "eth";
 
-static EventGroupHandle_t s_eg;
-#define BIT_GOT_IP BIT0
 static bool s_up;
 static esp_eth_handle_t s_handle;   // kept for eth_stand_down()
 static esp_netif_t     *s_netif;
@@ -58,7 +55,6 @@ static void on_ip_evt(void *arg, esp_event_base_t base, int32_t id, void *data)
     ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
     s_up = true;
     ESP_LOGI(TAG, "got ip " IPSTR, IP2STR(&e->ip_info.ip));
-    xEventGroupSetBits(s_eg, BIT_GOT_IP);
 }
 
 
@@ -146,7 +142,6 @@ static void phy_reset_release(void)
 
 void eth_start(void)
 {
-    s_eg = xEventGroupCreate();
 
     esp_netif_config_t netif_cfg = ESP_NETIF_DEFAULT_ETH();
     esp_netif_t *netif = esp_netif_new(&netif_cfg);
@@ -158,6 +153,7 @@ void eth_start(void)
     esp_eth_mac_t *mac = esp_eth_mac_new_esp32(&esp32_cfg, &mac_cfg);
 
     eth_phy_config_t phy_cfg = ETH_PHY_DEFAULT_CONFIG();
+    phy_cfg.autonego_timeout_ms = 0;            // with no cable, esp_eth_start() would sit here for 4 s
     phy_cfg.phy_addr = ETH_PHY_ADDR;            // 1
     phy_cfg.reset_gpio_num = -1;                // 51, but WE drive it — phy_reset_release()
     esp_eth_phy_t *phy = esp_eth_phy_new_ip101(&phy_cfg);
@@ -208,11 +204,8 @@ void eth_start(void)
 
     ESP_ERROR_CHECK(esp_eth_start(handle));
 
-    ESP_LOGI(TAG, "waiting for DHCP (IP101 @ phy %d, reset gpio %d)...", ETH_PHY_ADDR, ETH_PHY_RST_GPIO);
-    // 8s, not 20: when this is the preferred transport with WiFi behind it, a
-    // long stall here delays every fallback boot (no cable, no carrier, dead port).
-    EventBits_t b = xEventGroupWaitBits(s_eg, BIT_GOT_IP, pdFALSE, pdTRUE, pdMS_TO_TICKS(8000));
-    if (!(b & BIT_GOT_IP)) ESP_LOGW(TAG, "no IP yet; continuing (will come up async on link)");
+    // Not waited for: whatever needs the network looks for it itself, and with no cable the
+    // wait held Wi-Fi up by 12 s at every start.
 }
 
 bool eth_is_up(void) { return s_up; }

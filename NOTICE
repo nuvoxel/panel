@@ -16,6 +16,18 @@ This firmware includes or derives from:
   test/host/test_policy.c) are ported from Chris (didlawowo)'s Pi panel relay for
   OpenSpindle (github.com/didlawowo/openspindle, tools/pi-panel/policy.py and
   test_policy.py), Copyright (c) 2026 OpenSpindle contributors, MIT License.
+* The PN5180 library (bay/lib/PN5180) by Andreas Trappmann, Dirk Carstensen, jef-sure
+  and NuVoxel, GNU Lesser General Public License, version 2.1 or later (see the LICENSE in
+  that folder). It is linked into the shelf's bay board firmware, which the Panel carries as
+  main/shelf/bay.bin; its full source and build are in bay/, so it can be rebuilt with a
+  changed library.
+* The bay board's tag code (bay/src/tags.cpp) follows the NFC coprocessor of NuVoxel Scan
+  (github.com/nuvoxel/scan), Copyright (c) 2025-2026 NuVoxel, MIT License.
+* The distance sensor's set-up values (bay/src/sensors.cpp) are from GP2AP03VT00F_Arduino
+  (github.com/xorbit/GP2AP03VT00F_Arduino), MIT License.
+* The ESP32-C6's firmware (main/c6/network_adapter.z) is the co-processor example of Espressif's
+  esp_hosted 2.13.1, unchanged, Copyright Espressif Systems, Apache License 2.0, with ESP-IDF's
+  Wi-Fi and Bluetooth libraries. tools/build-c6.sh makes it.
 * nv_update (github.com/nuvoxel/nv-update), Apache License 2.0, built in as a
   component.
 
@@ -25,3 +37,5 @@ registries, each under its own license (see COMPONENTS.md).
 Makera, Z1 and Carvera are trademarks of Makera Inc. This project is not
 affiliated with or endorsed by Makera. The Z1 protocol notes in docs/ were
 written from observation and from Makera's published open-source firmware.
+
+The Shelf hardware in hardware/shelf has notices of its own: see hardware/shelf/NOTICE.

@@ -119,6 +119,7 @@ cJSON *memstat_json(void)
     cJSON *dp = cJSON_AddObjectToObject(o, "display");
     cJSON_AddNumberToObject(dp, "frames", rs_.frames);
     cJSON_AddNumberToObject(dp, "avgMs", rs_.avg_ms);
+    cJSON_AddBoolToObject(dp, "engineOk", bsp_drawing_ok());
     cJSON_AddNumberToObject(dp, "maxMs", rs_.max_ms);
     cJSON_AddNumberToObject(dp, "over16ms", rs_.over16ms);
     cJSON_AddNumberToObject(dp, "over33ms", rs_.over33ms);

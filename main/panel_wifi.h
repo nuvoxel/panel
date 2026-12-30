@@ -35,3 +35,6 @@ bool panel_wifi_rssi(int *dbm);
 // whoever brings it up holds this, so two tasks never reset the co-processor at once.
 void panel_c6_lock(void);
 void panel_c6_unlock(void);
+// Bluetooth is about to start (the C6 link is held): Wi-Fi goes back to sleeping between
+// beacons, which the C6 needs to share its one radio. Until then it stays awake.
+void panel_wifi_share_radio(void);

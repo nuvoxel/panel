@@ -7,6 +7,12 @@
 #include "psram_task.h"
 #include "esp_attr.h"
 #include "sdkconfig.h"
+#if CONFIG_FILLA_PANEL_SHELF
+#include "shelf.h"
+#include "board.h"
+#include "bsp.h"
+#include "esp_flash.h"
+#endif
 
 #if CONFIG_FILLA_PANEL_FIQ_ENABLE
 
@@ -31,6 +37,7 @@
 #include "esp_flash.h"
 #include "esp_ota_ops.h"
 #include "panel_wifi.h"
+#include "c6_update.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "mqtt_client.h"
@@ -39,6 +46,8 @@
 #include "gw_proto.h"
 #include "spoolman.h"
 #include "lp.h"
+#include "usb_port.h"
+#include "usb_printer.h"
 #include "gamepad.h"
 #include "nvs.h"
 #include "cJSON.h"
@@ -60,6 +69,7 @@ static volatile bool s_refused;           // the last registration was refused (
 static char s_machine_id[48];
 static volatile int64_t s_code_expires_us;   // when the shown pairing code runs out (0 = unknown)
 static volatile bool s_token_changed;
+static volatile bool s_slots_resend;      // the same, for what is on the shelf
 static volatile bool s_caps_resend;       // a new MQTT connection: send capabilities again // a new registration issued a new token: reconnect MQTT
 
 
@@ -228,13 +238,26 @@ static int post_json(const char *path, cJSON *body, bool auth, cJSON **out)
     return status;
 }
 
+static volatile bool s_again;
+void fiq_report_register_again(void) { s_again = true; }
+
+static bool on_machine(const panel_model_t *m)
+{
+#if CONFIG_FILLA_PANEL_MACHINES_SCREEN
+    return mc_has_machine(m);
+#else
+    (void)m;
+    return true;
+#endif
+}
+
 static cJSON *capabilities(void)
 {
     panel_model_t m;
     panel_model_snapshot(&m);
     cJSON *caps = cJSON_CreateObject();
     cJSON *p = cJSON_AddObjectToObject(caps, "panel");
-    cJSON_AddStringToObject(p, "adapter", m.adapter);
+    cJSON_AddStringToObject(p, "adapter", on_machine(&m) ? m.adapter : "");
     cJSON_AddStringToObject(p, "hostname", m.hostname);
     cJSON_AddStringToObject(p, "ethernetIp", m.eth_up ? m.my_ip : "");
     cJSON_AddStringToObject(p, "wifiIp", m.wifi_up ? m.wifi_ip : "");
@@ -242,16 +265,37 @@ static cJSON *capabilities(void)
     cJSON *cmds = cJSON_AddArrayToObject(p, "commands");
     cJSON_AddItemToArray(cmds, cJSON_CreateString("slot_setting"));
     cJSON_AddItemToArray(cmds, cJSON_CreateString("firmware_update"));   // update/install
+    cJSON_AddItemToArray(cmds, cJSON_CreateString("print_direct"));      // gateway_print_at
     // The machine protocols this firmware's gateway reads (gw_proto.h), so nuvoxel.com can
     // tell a device that needs an update first. Firmware without the list predates it.
     cJSON *reads = cJSON_AddArrayToObject(caps, "reads");
     for (int i = GW_PROTO_NONE + 1; i < GW_PROTO_COUNT; i++)
         cJSON_AddItemToArray(reads, cJSON_CreateString(gw_proto_name((gw_proto_t)i)));
+#if CONFIG_FILLA_PANEL_SHELF
+    // One firmware runs on all of these: what this one is made of.
+    esp_chip_info_t chip;
+    uint32_t flash = 0;
+    esp_chip_info(&chip);
+    esp_flash_get_size(NULL, &flash);
+    cJSON *hw = cJSON_AddObjectToObject(caps, "hardware");
+    cJSON_AddStringToObject(hw, "chip", CONFIG_IDF_TARGET);
+    cJSON_AddNumberToObject(hw, "chipRevision", chip.revision);
+    cJSON_AddNumberToObject(hw, "flashMB", flash >> 20);
+    cJSON_AddNumberToObject(hw, "psramMB", (double)((heap_caps_get_total_size(MALLOC_CAP_SPIRAM) + (1 << 19)) >> 20));
+    cJSON_AddBoolToObject(hw, "ethernet", m.eth_up);
+    cJSON_AddBoolToObject(hw, "wifi", panel_wifi_available());
+    if (c6_version()[0]) cJSON_AddStringToObject(hw, "wifiFirmware", c6_version());
+    cJSON *scr = cJSON_AddObjectToObject(caps, "display"), *tch = cJSON_AddObjectToObject(caps, "touch");
+    cJSON_AddBoolToObject(scr, "detected", bsp_has_display());
+    if (bsp_has_display()) { cJSON_AddNumberToObject(scr, "width", LCD_HEIGHT); cJSON_AddNumberToObject(scr, "height", LCD_WIDTH); }
+    cJSON_AddBoolToObject(tch, "detected", bsp_touch_chip()[0]);
+    if (bsp_touch_chip()[0]) { char tc[12]; snprintf(tc, sizeof(tc), "GT%s", bsp_touch_chip()); cJSON_AddStringToObject(tch, "chip", tc); }
+#endif
     // What it can reach on this network for nuvoxel.com (spoolman.h).
     cJSON_AddItemToArray(cJSON_AddArrayToObject(caps, "relay"), cJSON_CreateString("spoolman"));
     bool own = s_protocol[0];         // a relay has no machine of its own
 #if CONFIG_FILLA_PANEL_MACHINES_SCREEN
-    own = own && (mc_is(MC_USB) || mc_is(MC_NET));   // nor a Panel that only shows one
+    own = own && mc_has_machine(&m);  // nor a Panel that only shows one, or was never on one
 #endif
     if (own) {
     cJSON *mc = cJSON_AddObjectToObject(caps, "machine");
@@ -280,8 +324,10 @@ static cJSON *capabilities(void)
     // A paired Bluetooth label printer, in NuVoxel Scan's shape.
     lp_info_t lp;
     lp_info(&lp);
+    cJSON *own_printers = cJSON_AddArrayToObject(caps, "printers");
     if (lp.paired) {
-        cJSON *pr = cJSON_AddObjectToObject(caps, "printer");
+        cJSON *pr = cJSON_CreateObject();
+        cJSON_AddItemToArray(own_printers, pr);
         cJSON_AddBoolToObject(pr, "detected", true);
         cJSON_AddStringToObject(pr, "model", lp.name);
         cJSON_AddStringToObject(pr, "connection", "ble");
@@ -295,10 +341,41 @@ static cJSON *capabilities(void)
         cJSON_AddBoolToObject(pr, "paperLoaded", lp.paper);
         cJSON_AddBoolToObject(pr, "coverClosed", lp.cover);
     }
+    usb_printer_info_t up;
+    usb_printer_info(&up);
+    if (up.connected) {
+        cJSON *pr = cJSON_CreateObject();
+        cJSON_AddItemToArray(own_printers, pr);
+        cJSON_AddBoolToObject(pr, "detected", true);
+        cJSON_AddStringToObject(pr, "model", up.name);
+        cJSON_AddStringToObject(pr, "connection", "usb");
+        cJSON_AddStringToObject(pr, "transport", "USB");
+        cJSON_AddStringToObject(pr, "protocol", up.language);
+        cJSON_AddStringToObject(pr, "usbId", up.id);
+        cJSON_AddStringToObject(pr, "usbManufacturer", up.maker);
+        cJSON_AddStringToObject(pr, "usbSerialNumber", up.serial);
+        cJSON_AddNumberToObject(pr, "dpi", up.dpi);
+        cJSON_AddNumberToObject(pr, "labelWidthMm", (up.width_dots * 254 / up.dpi + 5) / 10);
+        cJSON_AddBoolToObject(pr, "connected", true);
+    }
+    // "printer": the first of them, where nuvoxel.com looked before there could be two.
+    if (cJSON_GetArraySize(own_printers)) cJSON_AddItemToObject(caps, "printer", cJSON_Duplicate(cJSON_GetArrayItem(own_printers, 0), true));
+    usb_port_caps(caps);
 #if CONFIG_NUVOXEL_RELAY_EINK213
     shelf_label_caps(caps);
 #endif
+#if CONFIG_FILLA_PANEL_SHELF
+    shelf_caps(caps);
+#endif
     return caps;
+}
+
+char *fiq_report_caps_json(void)
+{
+    cJSON *c = capabilities();
+    char *js = c ? cJSON_PrintUnformatted(c) : NULL;
+    cJSON_Delete(c);
+    return js;
 }
 
 // ── registration (NuVoxel Scan's /api/v1/devices/pair) ──────────────────────────
@@ -465,10 +542,17 @@ static void on_message(const char *channel, const char *data, int len)
     if (!o && !strncmp(channel, "machine/", 8)) o = cJSON_CreateObject();   // a cleared retained config: unlinked
     if (!o) return;
     if (!strcmp(channel, "print/job")) {
-        // A label for the panel's own (Bluetooth) printer.
+        // A label for the panel's own printer, on Bluetooth or USB.
         cJSON *o = cJSON_ParseWithLength(data, len);
         const cJSON *job = cJSON_GetObjectItem(o, "jobId");
-        if (cJSON_IsString(job)) lp_print_job(job->valuestring);
+        const char *on = cJSON_GetStringValue(cJSON_GetObjectItem(o, "transport"));
+        lp_info_t lp;
+        usb_printer_info_t up;
+        lp_info(&lp);
+        usb_printer_info(&up);
+        // It names the printer when this Panel has both.
+        bool usb = on ? !strcmp(on, "usb") : !lp.paired && up.connected;
+        if (cJSON_IsString(job)) { if (usb) usb_printer_job(job->valuestring); else lp_print_job(job->valuestring); }
         cJSON_Delete(o);
         return;
     }
@@ -477,6 +561,13 @@ static void on_message(const char *channel, const char *data, int len)
         cJSON_Delete(o);
         return;
     }
+#if CONFIG_FILLA_PANEL_SHELF
+    if (!strncmp(channel, "shelf/", 6)) {           // the rack it is in, or a board to light up
+        shelf_message(channel + 6, o);
+        cJSON_Delete(o);
+        return;
+    }
+#endif
     if (!strcmp(channel, "spoolman/request")) {
         spoolman_request(o);
         cJSON_Delete(o);
@@ -512,7 +603,9 @@ static void on_message(const char *channel, const char *data, int len)
         if (n > 0 && n < sizeof(gid)) { memcpy(gid, id, n); gid[n] = 0; }
         if (gid[0] && end && !strcmp(end, "/print")) {
             const cJSON *job = cJSON_GetObjectItem(o, "jobId");
-            if (cJSON_IsString(job)) gateway_print(gid, job->valuestring);
+            const cJSON *ip = cJSON_GetObjectItem(o, "ip"), *port = cJSON_GetObjectItem(o, "port");
+            if (cJSON_IsString(job) && cJSON_IsString(ip)) gateway_print_at(gid, job->valuestring, ip->valuestring, cJSON_IsNumber(port) ? port->valueint : 0);
+            else if (cJSON_IsString(job)) gateway_print(gid, job->valuestring);
             cJSON_Delete(o);
             return;
         }
@@ -549,7 +642,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     esp_mqtt_event_handle_t ev = data;
     if (id == MQTT_EVENT_CONNECTED) {
         s_connected = true;
-        s_caps_resend = true;
+        s_caps_resend = s_slots_resend = true;
         pub("status", "{\"online\":true}", 1, true);
         char sub[48];
         snprintf(sub, sizeof(sub), "fiq/s/%s/#", s_hw);
@@ -701,8 +794,8 @@ static char *telemetry_json(const panel_model_t *m, int64_t now_us)
     const esp_partition_t *part = esp_ota_get_running_partition();
     if (part) cJSON_AddStringToObject(o, "partition", part->label);
 
-    cJSON_AddStringToObject(o, "adapter", m->adapter);
-    cJSON_AddStringToObject(o, "machineName", m->machine_name);
+    cJSON_AddStringToObject(o, "adapter", on_machine(m) ? m->adapter : "");
+    cJSON_AddStringToObject(o, "machineName", on_machine(m) ? m->machine_name : "");
     cJSON_AddStringToObject(o, "machineModel", m->mach_model);
     cJSON_AddStringToObject(o, "machineWifiIp", m->mach_wifi_ip);
     char *js = cJSON_PrintUnformatted(o);
@@ -735,7 +828,12 @@ static void cloud_task(void *arg)
     (void)arg;
     uint32_t seen = UINT32_MAX;
     int64_t last_status = 0, last_tel = 0, last_reg = 0;
-    static EXT_RAM_BSS_ATTR char caps_sent[1536];   // panel, machine, gamepad and printer
+#if CONFIG_FILLA_PANEL_SHELF
+    static EXT_RAM_BSS_ATTR char caps_sent[8192];
+#else
+    static EXT_RAM_BSS_ATTR char caps_sent[3072];
+#endif
+      // panel, hardware, shelf, machine, gamepad and printer
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(250));
         panel_model_t m;
@@ -744,6 +842,7 @@ static void cloud_task(void *arg)
         if (m.sys == PM_SYS_RESTARTING) continue;
         int64_t now = esp_timer_get_time();
 
+        if (s_again) { s_again = false; s_token[0] = 0; s_paired = false; s_token_changed = true; last_reg = 0; }
         if (!s_token[0]) {                               // not registered yet
             if (!last_reg || now - last_reg > 5LL * 60 * 1000000) { last_reg = now; do_register(); }
             if (!s_token[0]) continue;
@@ -771,12 +870,20 @@ static void cloud_task(void *arg)
             cJSON *c = capabilities();
             char *js = c ? cJSON_PrintUnformatted(c) : NULL;
             cJSON_Delete(c);
-            if (js && strcmp(js, caps_sent) && strlen(js) < sizeof(caps_sent)) {
+            if (js && strlen(js) >= sizeof(caps_sent)) ESP_LOGE(TAG, "what this Panel is made of is too long to report: %u", (unsigned)strlen(js));
+            else if (js && strcmp(js, caps_sent)) {
                 pub("capabilities", js, 1, true);
                 strlcpy(caps_sent, js, sizeof(caps_sent));
             }
             cJSON_free(js);
         }
+#if CONFIG_FILLA_PANEL_SHELF
+        {
+            char *js = shelf_slots_json(s_slots_resend);
+            s_slots_resend = false;
+            if (js) { pub("shelf/slots", js, 1, false); cJSON_free(js); }
+        }
+#endif
         if (now - last_tel > 30LL * 1000000) {
             last_tel = now;
             char *t = telemetry_json(&m, now);
@@ -835,6 +942,8 @@ bool fiq_report_registered(void) { return false; }
 bool fiq_report_connected(void) { return false; }
 bool fiq_report_refused(void) { return false; }
 const char *fiq_report_hardware_id(void) { return ""; }
+void fiq_report_register_again(void) {}
+char *fiq_report_caps_json(void) { return NULL; }
 void fiq_report_caps_changed(void) {}
 void fiq_report_update_status(const char *state, int pct, const char *code, const char *msg)
 { (void)state; (void)pct; (void)code; (void)msg; }

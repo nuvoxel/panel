@@ -9,7 +9,7 @@ idf_component_register(
          "${P}/psram_task.c" "${P}/lp.c" "${P}/gp_ble.c" "${P}/gp_hid.c" "${P}/gamepad.c" "${P}/rgp.c"
          "${P}/ui.c" "nuvoxel_logo_280.c" "${P}/fp_icons.c" "${P}/webapi.c" "${P}/panel_id.c" "${P}/machine_choice.c" "${P}/crash.c" "${P}/logbuf.c" "${P}/memstat.c"
          "${Z}/z1_adapter.c" "${Z}/z1_frame.c" "${Z}/z1_status.c" "${Z}/z1_bridge.c" "${Z}/z1_discovery.c" "${Z}/z1_policy.c" "${Z}/z1_diag.c" "${Z}/z1_camera.c" "${Z}/link.c" "${Z}/link_tcp.c"
-         "${P}/machine_view.c" "${P}/screenshot.c" "${P}/prefs.c" "${P}/fonts/mmk_roboto.c" "${P}/fonts/mmk_lucide.c"
+         "${P}/machine_view.c" "${P}/screenshot.c" "${P}/prefs.c" "${P}/usb_port.c" "${P}/usb_printer.c" "${P}/c6_update.c" "${P}/style_same.c" "${P}/fonts/mmk_roboto.c" "${P}/fonts/mmk_lucide.c"
          "${P}/improv.c" "${P}/fiq_report.c" "${P}/gateway.c" "${P}/gw_bambu.c" "${P}/bambu_status.c" "${P}/bambu_slot.c" "${P}/ruida_proto.c"
          "${P}/prusa_status.c" "${P}/flashforge_status.c" "${P}/http_once.c" "${P}/gw_sdcp.c" "${P}/sdcp_proto.c"
          "${P}/zebra_hs.c" "${P}/spoolman.c" "${P}/spoolman_rules.c"
@@ -21,4 +21,4 @@ idf_component_register(
              esp_app_format app_update esp_http_server esp_http_client bt espcoredump esp_partition spi_flash esp_psram)
 target_compile_definitions(${COMPONENT_LIB} PRIVATE RELAY_PRODUCT="Panel")
 # Stacks of ESP-IDF's own tasks go to PSRAM too, as on the 4.3 inch Panel (main/psram_task.h).
-target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=xTaskCreatePinnedToCore" "-Wl,--wrap=vTaskDelete")
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=xTaskCreatePinnedToCore" "-Wl,--wrap=vTaskDelete" "-Wl,--wrap=lv_obj_set_local_style_prop" "-Wl,-u,__wrap_lv_obj_set_local_style_prop")

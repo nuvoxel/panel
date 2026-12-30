@@ -1,0 +1,1048 @@
+// See shelf.h. Everything here runs on one task; others see copies (shelf_view) and ask
+// through a queue (shelf_do).
+#include "shelf.h"
+#include "rack_layout.h"
+#include "slot_map.h"
+#include "slot_sense.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "nvs.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char *TAG = "shelf";
+extern const uint8_t BAY_IMAGE[] asm("_binary_bay_bin_start"), BAY_IMAGE_END[] asm("_binary_bay_bin_end");
+
+// The boards this firmware carries the firmware of. Whenever the boards are counted, each that
+// runs another version than the one here is given this one.
+typedef struct { uint8_t type, fw; const char *name; const uint8_t *image, *end; } board_fw_t;
+static const board_fw_t BOARDS[] = {
+    {SP_TYPE_BAY, SP_BAY_FW, "bay", BAY_IMAGE, BAY_IMAGE_END},
+};
+static const board_fw_t *board_fw(uint8_t type)             // NULL: a board newer than this firmware
+{
+    for (size_t i = 0; i < sizeof(BOARDS) / sizeof(BOARDS[0]); i++) if (BOARDS[i].type == type) return &BOARDS[i];
+    return NULL;
+}
+const char *shelf_board_name(uint8_t type) { const board_fw_t *b = board_fw(type); return b ? b->name : "unknown"; }
+
+#define OFFLINE_MS   8000            // a card says how it is every second; reading a tag can hold it up
+#define MISMATCH_MS  25000
+#define POOR_MAX     5               // reads without the parts that name a spool, before it is sent as it is
+#define POOR_MS      3000            // between those
+#define UNREAD_MS    60000           // seen this long ago and still not read: the message was lost
+#define RETRY_MS     30000
+#define COLOR_MS     15000           // a card reading a tag gets to its color sensor late
+#define UNTAGGED_MS  30000           // full this long with no tag read: it has none
+#define SATURATED    262000          // the sensor counts to 18 bits
+
+// A tag we have met. Kept after its spool leaves, so that moving a spool from one slot to
+// another, or a restart, is not reported to nuvoxel.com as a new scan.
+#define TAGS 96
+typedef struct {
+    bool     used, asked, done;
+    bool     read;                   // its data came, or the board gave up on it; until then only its id is known
+    sp_tag_t t;
+    uint8_t *data;                   // until nuvoxel.com has it
+    int      n;
+    char     name[48], material[20];
+    spool_info_t info;
+    bool     has_color;
+    uint8_t  r, g, b;
+    uint32_t seen, retry;
+    uint8_t  poor;                                // reads that missed what names it
+} tag_t;
+
+typedef struct {
+    uint32_t id, heard, mismatch;
+    uint8_t  node, fw, type;                      // type: SP_TYPE_*
+    bool     online, resend;
+    bool     off[2];
+    char     label[2][16];
+    sp_state_t st;
+    bool     have_st;
+    slot_map_t map;
+    ss_cal_t cal[2];                              // what its slots were taught, as it says
+    // Per slot. All but white is about the spool in it now, and forgotten when it leaves.
+    uint32_t light[2][4], white[2][3];            // white[s][0] 0: not taught
+    bool     measured[2], plain[2], plain_asked[2];
+    uint8_t  plain_rgb[2][4];                     // [3]: it has a color
+    uint32_t color_asked[2], white_asked[2], since[2], plain_retry[2];
+} card_t;
+
+// What is kept of a card's slots across a restart (NVS, by the card's own id).
+typedef struct { uint8_t len, uid[8]; char name[48], material[20]; uint8_t has_color, r, g, b, plain, looked_up; } kept_slot_t;
+
+// Beside it, under a key of its own, so that what older firmware kept still counts.
+typedef struct { uint8_t len, uid[8]; spool_info_t info; } kept_info_t;
+
+// What the owner set for a card's slots.
+typedef struct { char label[2][16]; uint8_t off[2]; } kept_set_t;
+
+static tag_t       *s_tags;
+static card_t       s_card[BAYS_MAX];
+static int          s_n, s_on_chain[2];
+static sp_rx_t      s_rx[SP_NODES + 1];
+static uint32_t     s_locate[SLOTS_MAX];          // until when
+static bool         s_have, s_power, s_want_enum;     // s_have: there is a shelf
+static uint32_t     s_enum_at, s_tried[16];
+static int          s_tried_n;
+static struct { bool got; uint8_t node, cmd, result, arg, fw; uint32_t id; } s_ack;
+
+static SemaphoreHandle_t s_mx;
+static shelf_view_t *s_view;
+static QueueHandle_t s_cmds;
+static nvs_handle_t  s_nvs;
+static ss_cal_t      s_learned;                             // what slots nobody taught go by; kept, so that a new shelf starts with it too
+
+// Spools with no tag that were lately taken out, by color: one that comes back is not new.
+#define OUT_MAX 8
+static struct { uint16_t part[3]; uint8_t rgb[4]; bool used; } s_out[OUT_MAX];
+static int s_out_next;
+typedef struct { uint8_t cmd; int16_t slot, arg; char text[16]; } ask_t;
+
+static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000) | 1; }
+
+static int s_across = RACK_ACROSS;
+static rack_map_t    s_rack, *s_rack_next;                // s_rack_next: said, and not taken yet (s_mx)
+static rack_placed_t s_placed;
+static const char *sn(int slot) { static char t[8]; return slot >= 1 && slot <= s_n * 2 && s_placed.at[slot - 1][0] ? s_placed.at[slot - 1] : slot_name(slot, s_across, t); }   // the shelf's task only
+static void note(const char *fmt, ...)
+{
+    char b[96];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(b, sizeof(b), fmt, a);
+    va_end(a);
+    if (b[0]) ESP_LOGI(TAG, "%s", b);
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    strlcpy(s_view->note, b, sizeof(s_view->note));
+    s_view->version++;
+    xSemaphoreGive(s_mx);
+}
+
+bool shelf_present(void) { return s_have; }
+uint32_t shelf_version(void) { return s_view ? s_view->version : 0; }
+void shelf_view(shelf_view_t *out)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    *out = *s_view;
+    xSemaphoreGive(s_mx);
+}
+bool shelf_do(shelf_cmd_t cmd, int slot, int arg)
+{
+    ask_t a = {.cmd = cmd, .slot = (int16_t)slot, .arg = (int16_t)arg};
+    return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
+}
+bool shelf_blink_board(uint32_t board, int seconds)
+{
+    int slot = 0;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    for (int i = 0; i < s_view->bays; i++) if (s_view->bay[i].id == board) slot = i * 2 + 1;
+    xSemaphoreGive(s_mx);
+    return slot && shelf_do(SHELF_BLINK, slot, seconds);
+}
+void shelf_set_rack(const rack_map_t *m)
+{
+    rack_map_t *n = heap_caps_malloc(sizeof(*n), MALLOC_CAP_SPIRAM);
+    if (!n) return;
+    memcpy(n, m, sizeof(*n));
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    rack_map_t *was = s_rack_next;
+    s_rack_next = n;
+    xSemaphoreGive(s_mx);
+    free(was);
+}
+static void rack_load(void)
+{
+    size_t n = sizeof(s_rack);
+    if (nvs_get_blob(s_nvs, "rack", &s_rack, &n) != ESP_OK || n != sizeof(s_rack)) memset(&s_rack, 0, sizeof(s_rack));
+}
+static void rack_take(void)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    rack_map_t *n = s_rack_next;
+    s_rack_next = NULL;
+    xSemaphoreGive(s_mx);
+    if (!n) return;
+    if (memcmp(n, &s_rack, sizeof(s_rack))) {              // said again at every connection
+        memcpy(&s_rack, n, sizeof(s_rack));
+        if (s_rack.cols) ESP_LOGI(TAG, "in the rack \"%s\", %d of its bays placed", s_rack.name, s_rack.n);
+        else ESP_LOGI(TAG, "not in a rack");
+        if (nvs_set_blob(s_nvs, "rack", &s_rack, sizeof(s_rack)) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) ESP_LOGW(TAG, "could not save the rack");
+    }
+    free(n);
+}
+bool shelf_name(int slot, const char *name)
+{
+    ask_t a = {.cmd = SHELF_NAME, .slot = (int16_t)slot};
+    size_t n = strlen(name);
+    if (n >= sizeof(a.text)) for (n = sizeof(a.text) - 1; n && (name[n] & 0xC0) == 0x80; n--) {}    // not in the middle of a letter
+    for (size_t i = 0; i < n; i++) a.text[i] = (unsigned char)name[i] < ' ' ? ' ' : name[i];
+    return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
+}
+
+// ── tags ─────────────────────────────────────────────────────────────────────
+static tag_t *tag_find(const uint8_t *uid, uint8_t len)
+{
+    for (int i = 0; i < TAGS; i++)
+        if (s_tags[i].used && s_tags[i].t.uid_len == len && !memcmp(s_tags[i].t.uid, uid, len)) return &s_tags[i];
+    return NULL;
+}
+static bool tag_on_shelf(const tag_t *t)
+{
+    for (int i = 0; i < s_n; i++)
+        for (int k = 0; k < SM_TAGS; k++) {
+            const sm_tag_t *m = &s_card[i].map.tag[k];
+            if (m->used && m->len == t->t.uid_len && !memcmp(m->uid, t->t.uid, m->len)) return true;
+        }
+    return false;
+}
+static tag_t *tag_add(const uint8_t *uid, uint8_t len)
+{
+    tag_t *t = tag_find(uid, len), *old = NULL;
+    if (t) return t;
+    for (int i = 0; i < TAGS && !t; i++) if (!s_tags[i].used) t = &s_tags[i];
+    for (int i = 0; i < TAGS && !t; i++)
+        if (!tag_on_shelf(&s_tags[i]) && (!old || (int32_t)(s_tags[i].seen - old->seen) < 0)) old = &s_tags[i];
+    if (!t) t = old;
+    if (!t) return NULL;
+    free(t->data);
+    memset(t, 0, sizeof(*t));
+    t->used = true;
+    t->t.uid_len = len;
+    memcpy(t->t.uid, uid, len);
+    return t;
+}
+
+// ── what is kept ─────────────────────────────────────────────────────────────
+static void card_key(const card_t *c, char k[12]) { snprintf(k, 12, "c%08lx", (unsigned long)c->id); }
+static void info_key(const card_t *c, char k[12]) { snprintf(k, 12, "i%08lx", (unsigned long)c->id); }
+static void white_key(const card_t *c, char k[12]) { snprintf(k, 12, "w%08lx", (unsigned long)c->id); }
+
+static void set_key(const card_t *c, char k[12]) { snprintf(k, 12, "s%08lx", (unsigned long)c->id); }
+
+static void card_load(card_t *c)
+{
+    kept_set_t set;
+    size_t sn = sizeof(set);
+    char sk[12];
+    set_key(c, sk);
+    if (nvs_get_blob(s_nvs, sk, &set, &sn) == ESP_OK && sn == sizeof(set))
+        for (int s = 0; s < 2; s++) {
+            strlcpy(c->label[s], set.label[s], sizeof(c->label[s]));
+            c->off[s] = set.off[s];
+        }
+    kept_slot_t k[2];
+    size_t n = sizeof(k);
+    char key[12];
+    card_key(c, key);
+    sm_init(&c->map);
+    size_t wn = sizeof(c->white);
+    char wk[12];
+    white_key(c, wk);
+    if (nvs_get_blob(s_nvs, wk, c->white, &wn) != ESP_OK || wn != sizeof(c->white)) memset(c->white, 0, sizeof(c->white));
+    if (nvs_get_blob(s_nvs, key, k, &n) != ESP_OK || n != sizeof(k)) return;
+    kept_info_t f[2];
+    size_t fn = sizeof(f);
+    info_key(c, key);
+    bool have_info = nvs_get_blob(s_nvs, key, f, &fn) == ESP_OK && fn == sizeof(f);
+    for (int s = 0; s < 2; s++) {
+        if (k[s].plain) {
+            c->plain[s] = true;
+            memcpy(c->plain_rgb[s], (uint8_t[4]){k[s].r, k[s].g, k[s].b, k[s].has_color}, 4);
+            continue;
+        }
+        if (!k[s].len || k[s].len > 8) continue;
+        sm_remember(&c->map, s, k[s].uid, k[s].len);
+        if (!k[s].looked_up) continue;                      // only which slot it was in
+        if (k[s].len == 4 && !have_info) continue;          // kept by older firmware: ask once more
+        if (!k[s].name[0] && !k[s].material[0]) continue;     // it was read badly: ask again
+        tag_t *t = tag_add(k[s].uid, k[s].len);
+        if (!t || t->done) continue;
+        t->done = true;
+        t->seen = now_ms();
+        memcpy(t->name, k[s].name, sizeof(t->name));
+        memcpy(t->material, k[s].material, sizeof(t->material));
+        if (have_info && f[s].len == k[s].len && !memcmp(f[s].uid, k[s].uid, f[s].len)) {
+            t->info = f[s].info;
+            t->info.color[sizeof(t->info.color) - 1] = t->info.brand[sizeof(t->info.brand) - 1] = t->info.code[sizeof(t->info.code) - 1] = t->info.made[sizeof(t->info.made) - 1] = 0;
+        }
+        t->name[sizeof(t->name) - 1] = t->material[sizeof(t->material) - 1] = 0;
+        t->has_color = k[s].has_color; t->r = k[s].r; t->g = k[s].g; t->b = k[s].b;
+    }
+}
+
+static void card_save(const card_t *c)
+{
+    kept_slot_t k[2], was[2];
+    kept_info_t f[2], fwas[2];
+    memset(k, 0, sizeof(k));
+    memset(f, 0, sizeof(f));
+    for (int s = 0; s < 2; s++) {
+        const sm_tag_t *m = sm_in(&c->map, s);
+        const uint8_t *uid = m ? m->uid : c->map.was[s];
+        uint8_t len = m ? m->len : c->map.was_len[s];
+        if (!m && c->plain[s]) {
+            const uint8_t *p = c->plain_rgb[s];
+            k[s].plain = 1; k[s].r = p[0]; k[s].g = p[1]; k[s].b = p[2]; k[s].has_color = p[3];
+            continue;
+        }
+        // Just started: its tag is not read yet, so what it was stays kept until the slot is empty.
+        if (!m && c->map.known[s] && !c->map.occ[s]) continue;
+        const tag_t *t = len ? tag_find(uid, len) : NULL;
+        if (!len) continue;
+        k[s].len = len;                                     // with or without nuvoxel.com: which slot it is in
+        memcpy(k[s].uid, uid, len);
+        if (!t || !t->done) continue;                       // not looked up yet: ask again after a restart
+        k[s].looked_up = 1;
+        f[s].len = len;
+        memcpy(f[s].uid, uid, len);
+        f[s].info = t->info;
+        strlcpy(k[s].name, t->name, sizeof(k[s].name));
+        strlcpy(k[s].material, t->material, sizeof(k[s].material));
+        k[s].has_color = t->has_color; k[s].r = t->r; k[s].g = t->g; k[s].b = t->b;
+    }
+    char key[12];
+    size_t fn = sizeof(fwas);
+    info_key(c, key);
+    if (!(nvs_get_blob(s_nvs, key, fwas, &fn) == ESP_OK && fn == sizeof(fwas) && !memcmp(fwas, f, sizeof(f))) &&
+        (nvs_set_blob(s_nvs, key, f, sizeof(f)) != ESP_OK || nvs_commit(s_nvs) != ESP_OK)) ESP_LOGW(TAG, "could not save card %08lx", (unsigned long)c->id);
+    size_t n = sizeof(was);
+    card_key(c, key);
+    if (nvs_get_blob(s_nvs, key, was, &n) == ESP_OK && n == sizeof(was) && !memcmp(was, k, sizeof(k))) return;
+    if (nvs_set_blob(s_nvs, key, k, sizeof(k)) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) ESP_LOGW(TAG, "could not save card %08lx", (unsigned long)c->id);
+}
+
+// ── the picture others see ───────────────────────────────────────────────────
+static void publish(void)
+{
+    rack_take();
+    static shelf_view_t *v;
+    if (!v) v = heap_caps_calloc(1, sizeof(*v), MALLOC_CAP_SPIRAM);
+    if (!v) return;
+    memset(v, 0, sizeof(*v));
+    uint32_t now = now_ms();
+    v->present = s_have;
+    v->power = s_power;
+    v->bays = s_n;
+    v->across = s_across;
+    uint32_t id[BAYS_MAX];
+    for (int i = 0; i < s_n; i++) id[i] = s_card[i].id;
+    rack_place(&s_rack, id, s_n, s_across, &s_placed);
+    memcpy(v->rack, s_rack.name, sizeof(v->rack));
+    v->cols = s_placed.cols;
+    v->cells = s_placed.cells;
+    for (int i = 0; i < s_n; i++) {
+        const card_t *c = &s_card[i];
+        v->bay[i] = (shelf_bay_t){.online = c->online, .node = c->node, .fw = c->fw, .type = c->type, .flags = c->st.flags, .id = c->id,
+                                  .tags = c->st.tags, .unplaced = sm_unplaced(&c->map) != NULL};
+        for (int s = 0; s < 2; s++) {
+            shelf_slot_t *o = &v->slot[i * 2 + s];
+            o->sensor = c->have_st && c->st.sensors & SP_N_TOF(s);
+            o->color_sensor = c->have_st && c->st.sensors & SP_N_COLOR(s);
+            o->taught = c->st.sensors & SP_N_CAL(s);
+            o->learned = !o->taught && s_learned.full_mm;
+            o->mm = c->have_st ? c->st.mm[s] : SP_MM_NONE;
+            // A sensor that stopped answering says nothing about the slot, whatever it said last.
+            bool deaf = c->have_st && !(c->st.sensors & SP_N_TOF(s));
+            o->state = !c->online || !c->map.known[s] || deaf ? SL_OFFLINE : c->map.occ[s] ? SL_FULL : SL_EMPTY;
+            o->off = c->off[s];
+            if (o->off && c->online) o->state = SL_EMPTY;
+            memcpy(o->label, c->label[s], sizeof(o->label));
+            memcpy(o->at, s_placed.at[i * 2 + s], sizeof(o->at));
+            o->cell = s_placed.cell[i * 2 + s];
+            o->located = s_locate[i * 2 + s] && (int32_t)(s_locate[i * 2 + s] - now) > 0;
+            o->measured = c->measured[s];
+            o->white_taught = c->white[s][0];
+            memcpy(o->light, c->light[s], sizeof(o->light));
+            const sm_tag_t *m = sm_in(&c->map, s);
+            const tag_t *t = m ? tag_find(m->uid, m->len) : NULL;
+            if (!t && c->plain[s] && o->state == SL_FULL) {
+                const uint8_t *p = c->plain_rgb[s];
+                o->plain = true;
+                o->r = p[0]; o->g = p[1]; o->b = p[2]; o->has_color = p[3];
+            }
+            if (!t) continue;
+            o->tagged = true;
+            for (int k = 0; k < m->len; k++) snprintf(o->uid + k * 2, 3, "%02X", m->uid[k]);
+            o->looked_up = t->done;
+            strlcpy(o->name, t->name, sizeof(o->name));
+            strlcpy(o->material, t->material, sizeof(o->material));
+            o->info = t->info;
+            o->has_color = t->has_color; o->r = t->r; o->g = t->g; o->b = t->b;
+        }
+    }
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    v->version = s_view->version;
+    memcpy(v->note, s_view->note, sizeof(v->note));
+    if (memcmp(v, s_view, sizeof(*v))) { v->version++; *s_view = *v; }
+    xSemaphoreGive(s_mx);
+}
+
+// ── talking to cards ─────────────────────────────────────────────────────────
+static bool cmd(uint8_t node, uint8_t c, const uint8_t *arg, int n)
+{
+    uint8_t d[8] = {c};
+    if (n) memcpy(d + 1, arg, (size_t)n);
+    return bus_send(SP_ID(SP_K_CMD, node), d, 1 + n);
+}
+
+static card_t *card_of(uint8_t node)
+{
+    for (int i = 0; i < s_n; i++) if (s_card[i].node == node) return &s_card[i];
+    return NULL;
+}
+
+static void taught_white(card_t *c, int s, const uint32_t v[4])
+{
+    int n = (int)(c - s_card) * 2 + s + 1;
+    c->white_asked[s] = 0;
+    for (int i = 0; i < 3; i++) {
+        if (v[i] < 200) { note("Slot %s: too dark. Is the white paper where a spool would be?", sn(n)); return; }
+        if (v[i] > SATURATED) { note("Slot %s: too bright. Move the paper back a little", sn(n)); return; }
+    }
+    memcpy(c->white[s], v, sizeof(c->white[s]));
+    char k[12];
+    white_key(c, k);
+    bool ok = nvs_set_blob(s_nvs, k, c->white, sizeof(c->white)) == ESP_OK && nvs_commit(s_nvs) == ESP_OK;
+    // The paper is not a spool: do not report it as one.
+    c->plain[s] = true;
+    memset(c->plain_rgb[s], 0, 4);
+    note(ok ? "Slot %s now knows how white looks" : "Slot %s could not save it", sn(n));
+}
+
+// ── what slots nobody taught go by ───────────────────────────────────────────
+static void send_learned(uint8_t node)
+{
+    uint8_t d[4];
+    if (!s_learned.full_mm) return;
+    memcpy(d, &s_learned.empty_mm, 2);
+    memcpy(d + 2, &s_learned.full_mm, 2);
+    cmd(node, SP_CMD_DEFAULTS, d, 4);
+}
+static void learn(void)
+{
+    static ss_cal_t all[SLOTS_MAX];
+    ss_cal_t now;
+    for (int i = 0; i < s_n; i++) memcpy(&all[i * 2], s_card[i].cal, sizeof(s_card[i].cal));
+    if (!ss_learn(all, s_n * 2, &now) || !memcmp(&now, &s_learned, sizeof(now))) return;
+    s_learned = now;
+    if (nvs_set_blob(s_nvs, "learned", &now, sizeof(now)) == ESP_OK) nvs_commit(s_nvs);
+    ESP_LOGI(TAG, "a slot nobody taught now counts as full at about %u mm", now.full_mm);
+    send_learned(0);
+}
+
+static void on_msg(card_t *c, const sp_rx_t *r)
+{
+    const uint8_t *d = r->buf;
+    uint32_t now = now_ms();
+    switch (r->type) {
+    case SP_MSG_TAG: {
+        sp_tag_t h;
+        if (!sp_tag_unpack(d, r->len, &h)) break;
+        tag_t *t = tag_add(h.uid, h.uid_len);
+        if (!t) break;
+        t->seen = now;
+        t->t = h;
+        t->read = true;
+        if (!t->done && !t->asked) {
+            free(t->data);
+            t->n = r->len - SP_TAG_HDR;
+            t->data = t->n ? heap_caps_malloc((size_t)t->n, MALLOC_CAP_SPIRAM) : NULL;
+            if (t->data) memcpy(t->data, d + SP_TAG_HDR, (size_t)t->n); else t->n = 0;
+            t->retry = 0;
+        }
+        if (sm_tag(&c->map, h.uid, h.uid_len, now)) card_save(c);
+        break;
+    }
+    case SP_MSG_TAG_SEEN: {                                 // enough to show it, with or without nuvoxel.com
+        sp_tag_t h;
+        if (!sp_tag_unpack(d, r->len, &h)) break;
+        tag_t *t = tag_add(h.uid, h.uid_len);
+        if (!t) break;
+        t->seen = now;
+        if (!t->read && !t->done) t->t = h;
+        if (sm_tag(&c->map, h.uid, h.uid_len, now)) card_save(c);
+        break;
+    }
+    case SP_MSG_TAG_GONE:
+        if (r->len == 9 && d[0] <= 8 && sm_gone(&c->map, d + 1, d[0], now)) card_save(c);
+        break;
+    case SP_MSG_CAL:
+        if (r->len != SP_CAL_LEN) break;
+        for (int s = 0; s < 2; s++) { memcpy(&c->cal[s].empty_mm, d + s * 4, 2); memcpy(&c->cal[s].full_mm, d + s * 4 + 2, 2); }
+        send_learned(c->node);
+        learn();
+        break;
+    case SP_MSG_NEED_KEYS:
+        if (r->len == 5 && (!cloud_ready() || !cloud_ask_keys(c->node, d, d[4]))) cmd(c->node, SP_CMD_NO_KEYS, d, 4);
+        break;
+    case SP_MSG_COLOR:
+        if (r->len == SP_COLOR_LEN && d[0] < 2) {
+            uint32_t v[4];
+            int s = d[0];
+            memcpy(v, d + 2, 16);
+            if (c->white_asked[s] && now - c->white_asked[s] < COLOR_MS) { taught_white(c, s, v); break; }
+            memcpy(c->light[s], v, 16);
+            c->measured[s] = true;
+        }
+        break;
+    case SP_MSG_LOG: ESP_LOGI(TAG, "bay %d: %.*s", (int)(c - s_card) + 1, r->len, (const char *)d); break;
+    }
+}
+
+// A slot's light as parts of white, in thousandths.
+static bool light_part(const card_t *c, int s, uint16_t part[3])
+{
+    if (!c->measured[s] || !c->white[s][0]) return false;
+    for (int i = 0; i < 3; i++) {
+        uint64_t p = (uint64_t)c->light[s][i] * 1000 / c->white[s][i];
+        part[i] = p > 2000 ? 2000 : (uint16_t)p;
+    }
+    return true;
+}
+
+static void new_in_slot(card_t *c, int s)                   // it was filled or emptied, or we just started
+{
+    uint16_t part[3];
+    bool full = c->map.occ[s];
+    if (!full && c->plain[s] && c->plain_rgb[s][3] && light_part(c, s, part)) {
+        memcpy(s_out[s_out_next].part, part, sizeof(part));
+        memcpy(s_out[s_out_next].rgb, c->plain_rgb[s], 4);
+        s_out[s_out_next].used = true;
+        s_out_next = (s_out_next + 1) % OUT_MAX;
+    }
+    if (!full) c->plain[s] = false;
+    c->measured[s] = c->plain_asked[s] = false;
+    c->color_asked[s] = c->plain_retry[s] = 0;
+    c->since[s] = c->heard;
+}
+
+// The color of what is in a slot, for a scan. 1: here. 0: wait. -1: there will be none.
+static int slot_color(card_t *c, int s, cloud_color_t *out)
+{
+    uint32_t now = now_ms();
+    if (c->measured[s]) {
+        out->have = true;
+        memcpy(out->light, c->light[s], sizeof(out->light));
+        memcpy(out->white, c->white[s], sizeof(out->white));
+        return 1;
+    }
+    if (!c->online || !(c->st.sensors & SP_N_COLOR(s))) return -1;
+    if (!c->color_asked[s]) {
+        uint8_t a = (uint8_t)s;
+        if (cmd(c->node, SP_CMD_COLOR, &a, 1)) c->color_asked[s] = now;
+        return 0;
+    }
+    return now - c->color_asked[s] < COLOR_MS ? 0 : -1;
+}
+
+// A spool with no tag: nuvoxel.com gets its color, once.
+static void look_at_untagged(card_t *c, int s, bool ready, int have)
+{
+    uint32_t now = now_ms();
+    if (!c->online || !c->map.known[s] || !c->map.occ[s]) return;
+    if (sm_in(&c->map, s)) { c->plain[s] = false; return; }
+    const uint8_t works = SP_S_NFC | SP_S_LOOP;
+    if (c->plain[s] || c->plain_asked[s] || !c->white[s][0] || (c->st.flags & works) != works) return;
+    // A tag is being read, or one could be this slot's: not known to have none.
+    if (have != c->st.tags || sm_unplaced(&c->map) || now - c->since[s] < UNTAGGED_MS) return;
+    cloud_color_t col = {0};
+    uint16_t p[3];
+    if (slot_color(c, s, &col) != 1 || !light_part(c, s, p)) return;
+    for (int i = 0; i < OUT_MAX; i++) {
+        bool same = s_out[i].used;
+        for (int k = 0; same && k < 3; k++) same = abs(p[k] - s_out[i].part[k]) <= 15 + s_out[i].part[k] / 12;
+        if (!same) continue;
+        s_out[i].used = false;
+        c->plain[s] = true;
+        memcpy(c->plain_rgb[s], s_out[i].rgb, 4);
+        card_save(c);
+        return;
+    }
+    if (!ready || (c->plain_retry[s] && (int32_t)(c->plain_retry[s] - now) > 0)) return;
+    c->plain_asked[s] = cloud_ask_scan(NULL, NULL, 0, &col, c->id, (uint8_t)s);
+}
+
+static void on_frame(const bus_frame_t *f)
+{
+    if (f->ext) {                                           // a card with no number
+        sp_hello_t h;
+        if ((f->id & ~0x00FFFFFFu) != SP_HELLO_BASE || f->len != 8) return;
+        sp_hello_unpack(f->d, &h);
+        uint32_t since = now_ms() - s_enum_at;
+        bool known = false;
+        for (int i = 0; i < s_n; i++) if (s_card[i].id == h.uid) { known = true; s_card[i].resend = true; }
+        // One that cannot be numbered goes on saying hello: do not start over each time.
+        if (since > (known ? 3000 : RETRY_MS) || (!known && s_n == 0 && since > 3000)) { ESP_LOGI(TAG, "board %08lx has no number", (unsigned long)h.uid); s_want_enum = true; }
+        return;
+    }
+    uint8_t node = SP_NODE(f->id), kind = SP_KIND(f->id);
+    if (kind == SP_K_ACK && f->len == 8) {
+        s_ack.got = true; s_ack.node = node; s_ack.cmd = f->d[0]; s_ack.result = f->d[1]; s_ack.arg = f->d[2]; s_ack.fw = f->d[3];
+        s_ack.id = f->d[4] | f->d[5] << 8 | f->d[6] << 16 | (uint32_t)f->d[7] << 24;
+    }
+    card_t *c = card_of(node);
+    if (!c) return;
+    c->heard = now_ms();
+    c->online = true;
+    if (kind == SP_K_STATE && f->len == 8) {
+        sp_state_t old = c->st;
+        sp_state_unpack(f->d, &c->st);
+        c->have_st = true;
+        bool changed = false;
+        for (int s = 0; s < 2; s++)
+            if (c->st.sensors & SP_N_TOF(s) || c->off[s]) if (sm_slot(&c->map, s, !c->off[s] && c->st.flags & SP_S_OCC(s), c->heard)) { changed = true; new_in_slot(c, s); }
+        if (changed) card_save(c);
+        // Something new was plugged in after the last card. A blank one cannot say so itself.
+        int at = (int)(c - s_card) + 1;
+        bool last = at == s_on_chain[0] || at == s_n;
+        if (last && (old.flags & SP_S_LAST) && !(c->st.flags & SP_S_LAST)) { ESP_LOGI(TAG, "bay %d says one more is plugged in after it", at); s_want_enum = true; }
+    } else if (kind == SP_K_MSG_UP && node <= SP_NODES && sp_rx_frame(&s_rx[node], f->d, f->len)) on_msg(c, &s_rx[node]);
+}
+
+static void pump(int ms)
+{
+    uint32_t t = now_ms();
+    bus_frame_t f;
+    do { if (bus_recv(&f, 10)) on_frame(&f); } while (now_ms() - t < (uint32_t)ms);
+}
+
+// Sends and waits for this node's answer to this command.
+static bool ask(uint8_t to, uint8_t from, uint8_t c, const uint8_t *arg, int n, int tries, int ms)
+{
+    while (tries--) {
+        s_ack.got = false;
+        cmd(to, c, arg, n);
+        uint32_t t = now_ms();
+        bus_frame_t f;
+        while (now_ms() - t < (uint32_t)ms) {
+            if (bus_recv(&f, 10)) on_frame(&f);
+            if (s_ack.got && s_ack.node == from && s_ack.cmd == c) return true;
+        }
+    }
+    return false;
+}
+
+// ── numbering and programming ────────────────────────────────────────────────
+static bool s_tail[2];                                      // something after the last card does not answer
+
+static void number_cards(void)
+{
+    static card_t next[BAYS_MAX];
+    int n = 0;
+    memset(next, 0, sizeof(next));
+    memset(s_tail, 0, sizeof(s_tail));
+    cmd(0, SP_CMD_ENUM_BEGIN, NULL, 0);
+    pump(50);
+    cmd(0, SP_CMD_ENUM_BEGIN, NULL, 0);
+    pump(400);                                              // a card busy with a tag looks up now and then
+    for (int c = 0; c < 2; c++) {
+        s_on_chain[c] = 0;
+        if (!bus_present(c)) continue;
+        bus_select(c, true);
+        for (int i = 0; i < SP_CHAIN_MAX; i++) {
+            uint8_t node = (uint8_t)(c * SP_CHAIN_MAX + i + 1), on = 1;
+            if (!ask(0, node, SP_CMD_ASSIGN, &node, 1, 4, 500)) { s_tail[c] = true; break; }
+            card_t *k = &next[n++];
+            for (int o = 0; o < s_n; o++) if (s_card[o].id == s_ack.id) *k = s_card[o];
+            if (k->id != s_ack.id) { memset(k, 0, sizeof(*k)); k->id = s_ack.id; k->resend = true; card_load(k); }
+            k->node = node;
+            k->fw = s_ack.fw;
+            k->type = SP_ASSIGN_TYPE(s_ack.arg);
+            k->online = true;
+            k->heard = now_ms();
+            s_on_chain[c]++;
+            if (!SP_ASSIGN_NEXT(s_ack.arg)) break;                          // nothing after it
+            if (i + 1 == SP_CHAIN_MAX || !ask(node, node, SP_CMD_PASS, &on, 1, 3, 500)) break;
+        }
+        bus_select(c, false);
+    }
+    memcpy(s_card, next, sizeof(s_card));
+    s_n = n;
+    cmd(0, SP_CMD_ENUM_END, NULL, 0);
+    pump(50);
+    cmd(0, SP_CMD_ENUM_END, NULL, 0);
+    send_learned(0);
+    for (int i = 0; i < s_n; i++)
+        if (s_card[i].resend && cmd(s_card[i].node, SP_CMD_RESEND, NULL, 0)) s_card[i].resend = false;
+    memset(s_locate, 0, sizeof(s_locate));
+    ESP_LOGI(TAG, "%d on chain A, %d on chain B", s_on_chain[0], s_on_chain[1]);
+}
+
+// Program the board at a position (from 0) on a chain: the first one from here, any other
+// from the one before it, which copies its own: so that must be the same type and up to date.
+// NULL when done.
+static const char *program(int chain, int pos, bool force, bool *not_blank)
+{
+    *not_blank = false;
+    const card_t *first = &s_card[chain ? s_on_chain[0] : 0];
+    bool known = pos < s_on_chain[chain];                   // else it has not said what it is
+    uint8_t type = known ? first[pos].type : pos ? first[pos - 1].type : SP_TYPE_BAY;
+    const board_fw_t *b = board_fw(type);
+    if (!b) return "this Panel does not know this kind of board: update the Panel";
+    if (pos && first[pos - 1].type != type) return "the board before it is of another kind and cannot program it";
+    if (pos && first[pos - 1].fw != b->fw) return "the board before it needs its own update first";
+    note("Programming bay board %d on chain %c", pos + 1, 'A' + chain);
+    publish();
+    if (pos == 0) return bus_program(chain, b->image, (uint32_t)(b->end - b->image), force, not_blank);
+    uint8_t before = (uint8_t)(chain * SP_CHAIN_MAX + pos), f = force;
+    if (!ask(before, before, SP_CMD_CLONE, &f, 1, 1, 90000)) return "the board before it did not finish";
+    *not_blank = s_ack.result == SP_E_NOT_BLANK;
+    switch (s_ack.result) {
+    case SP_OK: return NULL;
+    case SP_E_NO_NEXT: return "nothing is plugged in there";
+    case SP_E_NOT_BLANK: return "it has other firmware on it";
+    case SP_E_VERIFY: return "what was written read back differently";
+    default: return "its programming wires did not answer";
+    }
+}
+
+static bool tried(uint32_t id)                              // each board gets one go at an update per start
+{
+    for (int i = 0; i < s_tried_n && i < 16; i++) if (s_tried[i] == id) return true;
+    s_tried[s_tried_n++ % 16] = id;
+    if (s_tried_n > 16) s_tried_n = 16;
+    return false;
+}
+
+// Whether there is a shelf, for the next start: it can come up before its 5 V does.
+static void remember(bool there)
+{
+    uint8_t was = 0, is = 1;
+    size_t n = 1;
+    if (!there || (nvs_get_blob(s_nvs, "here", &was, &n) == ESP_OK && was == is)) return;
+    if (nvs_set_blob(s_nvs, "here", &is, 1) == ESP_OK) nvs_commit(s_nvs);
+}
+
+static void enumerate(void)
+{
+    s_want_enum = false;
+    note("Looking for bay boards");
+    char bad[96] = "";
+    for (int round = 0; round < 2 * SP_NODES; round++) {
+        number_cards();
+        publish();
+        int chain = -1, pos = 0;
+        bool force = false, not_blank;
+        for (int i = 0; i < s_n && chain < 0; i++) {        // in order: each is updated from the one before
+            const board_fw_t *b = board_fw(s_card[i].type);
+            if ((!b || s_card[i].fw != b->fw) && !tried(s_card[i].id)) {
+                chain = i >= s_on_chain[0];
+                pos = chain ? i - s_on_chain[0] : i;
+                force = true;
+            }
+        }
+        static uint32_t gone[2];                            // when a silent board was last tried
+        for (int c = 0; c < 2 && chain < 0; c++)
+            if (s_tail[c] && s_on_chain[c] < SP_CHAIN_MAX && (!gone[c] || now_ms() - gone[c] > 5000)) { chain = c; pos = s_on_chain[c]; gone[c] = now_ms(); }
+        if (chain < 0) break;
+        const char *why = program(chain, pos, force, &not_blank);
+        if (why) {
+            snprintf(bad, sizeof(bad), "Bay board %d on chain %c: %s", pos + 1, 'A' + chain, why);
+            ESP_LOGW(TAG, "%s", bad);
+            if (!force) gone[chain] = now_ms();
+            if (!force) break;
+        } else { bad[0] = 0; gone[chain] = 0; }
+        pump(3000);                                         // it starts, and finds its sensors
+    }
+    s_enum_at = now_ms();
+    s_want_enum = false;
+    note("%s", bad);
+    remember(s_n > 0);
+}
+
+// ── asked for from outside ───────────────────────────────────────────────────
+static void do_ask(const ask_t *a)
+{
+    if (a->cmd == SHELF_ENUMERATE) { s_want_enum = true; return; }
+    if (a->cmd == SHELF_RESCAN) { cmd(0, SP_CMD_RESCAN, NULL, 0); return; }
+    if (a->cmd == SHELF_ACROSS) {
+        if (a->arg < 2 || a->arg > RACK_ACROSS_MAX || a->arg % 2) return;
+        s_across = a->arg;
+        if (nvs_set_u8(s_nvs, "across", (uint8_t)a->arg) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) ESP_LOGW(TAG, "could not save slots across");
+        return;
+    }
+    if (a->cmd == SHELF_FLASH) {
+        bool nb;
+        if (a->arg < 0 || a->arg > 1 || a->slot < 1 || a->slot > SP_CHAIN_MAX || a->slot > s_on_chain[a->arg] + 1) { note("No such bay board"); return; }
+        const char *why = program(a->arg, a->slot - 1, true, &nb);
+        pump(3000);
+        enumerate();
+        if (why) note("Bay board %d on chain %c: %s", a->slot, 'A' + a->arg, why);
+        return;
+    }
+    int i = (a->slot - 1) / 2;
+    uint8_t s = (uint8_t)((a->slot - 1) % 2);
+    if (a->slot < 1 || i >= s_n) { note("There is no slot %d", a->slot); return; }
+    uint8_t node = s_card[i].node;
+    if (a->cmd == SHELF_USE || a->cmd == SHELF_NAME) {
+        card_t *c = &s_card[i];
+        if (a->cmd == SHELF_NAME) memcpy(c->label[s], a->text, sizeof(c->label[s]));
+        else {
+            if (c->off[s] && a->arg) c->map.known[s] = false;       // its sensor says, within a second
+            c->off[s] = !a->arg;
+        }
+        kept_set_t set = {.off = {c->off[0], c->off[1]}};
+        memcpy(set.label, c->label, sizeof(set.label));
+        char k[12];
+        set_key(c, k);
+        if (nvs_set_blob(s_nvs, k, &set, sizeof(set)) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) note("Slot %s could not save it", sn(a->slot));
+        return;
+    }
+    if (a->cmd == SHELF_WHITE) {
+        if (!(s_card[i].st.sensors & SP_N_COLOR(s))) { note("Slot %s: its color sensor does not work", sn(a->slot)); return; }
+        s_card[i].white_asked[s] = now_ms();
+        cmd(node, SP_CMD_COLOR, &s, 1);
+        note("Slot %s: reading the white paper", sn(a->slot));
+    } else if (a->cmd == SHELF_LOCATE || a->cmd == SHELF_BLINK) {
+        uint8_t d[2] = {a->cmd == SHELF_BLINK ? 3 : (uint8_t)(1 << s), (uint8_t)(a->arg > 255 ? 255 : a->arg)};
+        for (int k = 0; k < 2; k++) if (d[0] & 1 << k) s_locate[i * 2 + k] = a->arg ? now_ms() + (uint32_t)a->arg * 1000 : 0;
+        if (a->cmd == SHELF_LOCATE) cmd(node, SP_CMD_BLINK, d, 2);
+        else if (!ask(node, node, SP_CMD_BLINK, d, 2, 2, 400)) note("Bay board %d on chain %c did not answer", (node - 1) % SP_CHAIN_MAX + 1, node > SP_CHAIN_MAX ? 'B' : 'A');
+    }
+    else if (a->cmd == SHELF_COLOR) cmd(node, SP_CMD_COLOR, &s, 1);
+    else if (a->cmd == SHELF_CALIBRATE) {
+        uint8_t d[2] = {s, (uint8_t)a->arg};
+        const char *what = a->arg == SP_CAL_FULL ? "full" : a->arg == SP_CAL_EMPTY ? "empty" : "nothing";
+        if (!ask(node, node, SP_CMD_CALIBRATE, d, 2, 1, 1500)) note("Slot %s did not answer", sn(a->slot));
+        else if (s_ack.result == SP_OK) note("Slot %s now knows how %s looks", sn(a->slot), what);
+        else if (s_ack.result == SP_E_ARG) note("Slot %s: full and empty look the same to its sensor", sn(a->slot));
+        else if (s_ack.result == SP_E_SENSOR) note("Slot %s: its distance sensor sees nothing", sn(a->slot));
+        else note("Slot %s could not save it", sn(a->slot));
+    }
+}
+
+static void on_cloud(cloud_result_t *r)
+{
+    if (r->kind == CR_KEYS) {
+        if (r->ok) {
+            uint8_t m[SP_KEYS_LEN], d[8];
+            memcpy(m, r->uid, 4);
+            m[4] = r->more;
+            memcpy(m + 5, r->keys, 96);
+            sp_tx_t t;
+            int n;
+            sp_tx_begin(&t, SP_MSG_KEYS, m, sizeof(m));
+            while ((n = sp_tx_next(&t, d)) > 0) if (!bus_send(SP_ID(SP_K_MSG_DOWN, r->node), d, n)) break;
+            memset(m, 0, sizeof(m));
+        } else cmd(r->node, SP_CMD_NO_KEYS, r->uid, 4);
+        memset(r, 0, sizeof(*r));
+        return;
+    }
+    if (!r->len) {                                          // a spool with no tag
+        for (int i = 0; i < s_n; i++) {
+            card_t *c = &s_card[i];
+            int s = r->slot;
+            if (c->id != r->card || !c->plain_asked[s]) continue;      // gone since
+            c->plain_asked[s] = false;
+            if (!r->ok) { c->plain_retry[s] = now_ms() + RETRY_MS; continue; }
+            c->plain[s] = true;
+            memcpy(c->plain_rgb[s], (uint8_t[4]){r->r, r->g, r->b, r->has_color}, 4);
+            card_save(c);
+        }
+        return;
+    }
+    tag_t *t = tag_find(r->uid, r->len);
+    if (!t) return;
+    t->asked = false;
+    if (!r->ok) { t->retry = now_ms() + RETRY_MS; return; }
+    t->done = true;
+    free(t->data);
+    t->data = NULL;
+    t->n = 0;
+    strlcpy(t->name, r->name, sizeof(t->name));
+    strlcpy(t->material, r->material, sizeof(t->material));
+    t->info = r->info;
+    t->has_color = r->has_color; t->r = r->r; t->g = r->g; t->b = r->b;
+    for (int i = 0; i < s_n; i++) card_save(&s_card[i]);
+}
+
+// How much of a tag's data its message takes up, from where that starts. 0: there is none.
+static int message_end(const uint8_t *d, int n, int at)
+{
+    while (at + 1 < n) {
+        if (d[at] == 0x00) { at++; continue; }
+        int len = d[at + 1], head = 2;
+        if (len == 0xFF) {
+            if (at + 3 >= n) return 0;
+            len = d[at + 2] << 8 | d[at + 3];
+            head = 4;
+        }
+        if (d[at] == 0x03) return len ? at + head + len : 0;
+        if (d[at] == 0xFE) return 0;
+        at += head + len;
+    }
+    return 0;
+}
+
+// Whether what was read of a tag holds what it says of its spool.
+static bool named(const tag_t *t)
+{
+    if (t->t.type == SP_TAG_MIFARE_CLASSIC) return (t->t.ok & 3) == 3;      // its first two sectors
+    const uint8_t *d = t->data;
+    if (t->n < 20) return false;
+    int end = 0, all = 0;                                   // all: what it says it holds
+    if (t->t.type == SP_TAG_NTAG) {
+        if (d[12] == 0xE1) { end = message_end(d, t->n, 16); all = 16 + d[14] * 8; }
+    } else if ((d[0] == 0xE1 || d[0] == 0xE2) && d[1] >> 6 == 1) {
+        end = message_end(d, t->n, d[2] ? 4 : 8);
+        all = d[2] * 8;
+    } else return false;                                    // it starts with neither: read badly
+    // Without a message its maker has a layout of its own, all of them in the first 180 bytes.
+    if (!end) end = all && all < 180 ? all : 160;
+    return t->n >= (end < SP_TAG_DATA_MAX ? end : SP_TAG_DATA_MAX);
+}
+
+static void every_second(void)
+{
+    static bool was_ready;
+    uint32_t now = now_ms();
+    bool ready = cloud_ready();
+    // Tags read before pairing were read without keys.
+    if (ready && !was_ready) {
+        bool again = false;
+        for (int i = 0; i < TAGS; i++) {
+            tag_t *t = &s_tags[i];
+            if (t->used && !t->done && !t->asked && t->t.type == SP_TAG_MIFARE_CLASSIC && t->t.units < 16) { t->read = false; t->seen = now; again = true; }
+        }
+        if (again) cmd(0, SP_CMD_RESCAN, NULL, 0);
+    }
+    was_ready = ready;
+    for (int i = 0; i < s_n; i++) {
+        card_t *c = &s_card[i];
+        if (c->online && now - c->heard > OFFLINE_MS) { c->online = false; ESP_LOGW(TAG, "bay %d stopped answering", i + 1); }
+        if (sm_tick(&c->map, now)) card_save(c);
+        // A message lost on the way: what the card counts and what we know stay different.
+        int have = 0;
+        for (int k = 0; k < SM_TAGS; k++) have += c->map.tag[k].used && c->map.tag[k].present;
+        for (int s = 0; s < 2; s++) {
+            look_at_untagged(c, s, ready, have);
+            if (c->white_asked[s] && now - c->white_asked[s] > COLOR_MS) { c->white_asked[s] = 0; note("Slot %s: its color sensor did not answer", sn(i * 2 + s + 1)); }
+        }
+        for (int k = 0; k < SM_TAGS; k++) {
+            const sm_tag_t *m = &c->map.tag[k];
+            tag_t *t = c->online && m->used && m->present ? tag_find(m->uid, m->len) : NULL;
+            if (!t || t->read || t->done || now - t->seen < UNREAD_MS) continue;
+            t->seen = now;
+            uint8_t id[7] = {0};
+            memcpy(id, m->uid, m->len < 7 ? m->len : 7);
+            cmd(c->node, SP_CMD_READ, id, 7);
+        }
+        if (!c->online || !c->have_st || have == c->st.tags) c->mismatch = 0;
+        else if (!c->mismatch) c->mismatch = now;
+        else if (now - c->mismatch > MISMATCH_MS) {
+            c->mismatch = 0;
+            for (int k = 0; k < SM_TAGS; k++) {
+                sm_tag_t m = c->map.tag[k];
+                if (m.used && m.present) sm_gone(&c->map, m.uid, m.len, now);
+            }
+            cmd(c->node, SP_CMD_RESEND, NULL, 0);
+        }
+    }
+    for (int i = 0; ready && i < TAGS; i++) {
+        tag_t *t = &s_tags[i];
+        if (!t->used || !t->read || t->done || t->asked || (t->retry && (int32_t)(t->retry - now) > 0) || !tag_on_shelf(t)) continue;
+        // With the color of the slot it is in. A tag whose slot is not known goes without,
+        // after a wait: moving a spool may still settle it.
+        cloud_color_t col = {0};
+        bool placed = false, wait = false;
+        for (int k = 0; k < s_n * 2; k++) {
+            const sm_tag_t *m = sm_in(&s_card[k / 2].map, k % 2);
+            if (!m || m->len != t->t.uid_len || memcmp(m->uid, t->t.uid, m->len)) continue;
+            placed = true;
+            wait = slot_color(&s_card[k / 2], k % 2, &col) == 0;
+        }
+        if (wait || (!placed && now - t->seen < COLOR_MS)) continue;
+        // Without what names it nuvoxel.com cannot say what it is: read it again.
+        if (!named(t) && t->poor < POOR_MAX) {
+            t->poor++;
+            t->read = false;
+            t->seen = now - UNREAD_MS + POOR_MS;
+            continue;
+        }
+        t->asked = cloud_ask_scan(&t->t, t->data, t->n, &col, 0, 0);
+    }
+    // Boards that cannot say hello: blank, or on a chain where nothing was found.
+    if (now - s_enum_at > RETRY_MS)
+        for (int c = 0; c < 2; c++) if (!s_on_chain[c] && !s_tail[c] && bus_present(c)) s_want_enum = true;
+}
+
+static void task(void *arg)
+{
+    (void)arg;
+    uint32_t second = 0;
+    int up = 0;
+    uint8_t here = 0;
+    size_t hn = 1;
+    size_t ln = sizeof(s_learned);
+    if (nvs_get_blob(s_nvs, "learned", &s_learned, &ln) != ESP_OK || ln != sizeof(s_learned)) memset(&s_learned, 0, sizeof(s_learned));
+    uint8_t across;
+    if (nvs_get_u8(s_nvs, "across", &across) == ESP_OK && across >= 2 && across <= RACK_ACROSS_MAX && across % 2 == 0) s_across = across;
+    s_have = nvs_get_blob(s_nvs, "here", &here, &hn) == ESP_OK && here;
+    while (!s_have) {                                       // a Panel without a shelf stays here
+        up = bus_power() ? up + 1 : 0;
+        if (up >= 10) s_have = true;
+        else vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    ESP_LOGI(TAG, "there is a shelf");
+    bus_start();
+    leds_start();
+    if (!bus_power()) note("The shelf has no 5 V power");
+    up = 0;
+    for (;;) {
+        ask_t a;
+        if (!bus_power()) {
+            if (s_power) { s_power = false; bus_enable(false); note("The shelf has no 5 V power"); }
+            for (int i = 0; i < s_n; i++) s_card[i].online = false;
+            up = 0;
+            while (xQueueReceive(s_cmds, &a, 0) == pdTRUE)
+                if (a.cmd == SHELF_REMOVE) {
+                    uint8_t no = 0;
+                    if (nvs_set_blob(s_nvs, "here", &no, 1) == ESP_OK) nvs_commit(s_nvs);
+                    s_have = false;                         // its power coming back finds it again
+                }
+            publish();
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        if (!s_power) {
+            if (++up < 10) { vTaskDelay(pdMS_TO_TICKS(100)); continue; }
+            s_power = s_have = true;
+            bus_enable(true);
+            pump(1500);                                     // the boards start and find their sensors
+            enumerate();
+        }
+        pump(50);
+        cloud_result_t r;
+        while (cloud_result(&r)) on_cloud(&r);
+        while (xQueueReceive(s_cmds, &a, 0) == pdTRUE) do_ask(&a);
+        if (s_want_enum) enumerate();
+        if (now_ms() - second > 1000) { second = now_ms(); every_second(); }
+        publish();
+    }
+}
+
+void shelf_start(void)
+{
+    s_mx = xSemaphoreCreateMutex();
+    s_cmds = xQueueCreate(8, sizeof(ask_t));
+    s_view = heap_caps_calloc(1, sizeof(*s_view), MALLOC_CAP_SPIRAM);
+    s_tags = heap_caps_calloc(TAGS, sizeof(tag_t), MALLOC_CAP_SPIRAM);
+    uint8_t *b = heap_caps_malloc((SP_NODES + 1) * SP_MSG_MAX, MALLOC_CAP_SPIRAM);
+    assert(s_view && s_tags && b);
+    for (int i = 0; i <= SP_NODES; i++) s_rx[i] = (sp_rx_t){.buf = b + i * SP_MSG_MAX, .cap = SP_MSG_MAX};
+    ESP_ERROR_CHECK(nvs_open("shelf", NVS_READWRITE, &s_nvs));
+    rack_load();
+    bus_init();
+    cloud_start();
+    xTaskCreatePinnedToCore(task, "shelf", 8192, NULL, 6, NULL, 1);   // writes flash: an internal stack
+}

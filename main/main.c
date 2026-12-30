@@ -19,6 +19,8 @@
 #include "ui.h"
 #include "panel_model.h"
 #include "machine_adapter.h"
+#include "usb_port.h"
+#include "c6_update.h"
 #include "fiq_report.h"
 #include "ui_demo.h"
 #include "panel_id.h"
@@ -38,6 +40,9 @@
 #include "console.h"
 #include "logbuf.h"
 #include "sdkconfig.h"
+#if CONFIG_FILLA_PANEL_SHELF
+#include "shelf.h"
+#endif
 
 static const char *TAG = "main";
 
@@ -108,7 +113,8 @@ void app_main(void)
     memstat_mark("halo");
     lv_display_t *disp = bsp_display_start();
     memstat_mark("display + LVGL");
-    if (lvgl_port_lock(0)) {
+    if (!disp) ESP_LOGI(TAG, "no screen: running without one");
+    else if (lvgl_port_lock(0)) {
         bsp_apply_orientation(pr.flipped ? 2 : 0);
         ui_start(disp, &g_machine_adapter);
         lvgl_port_unlock();
@@ -125,6 +131,10 @@ void app_main(void)
     ui_demo_start(&g_machine_adapter);
 #else
     g_machine_adapter.start();
+    usb_port_start();     // after it: its USB driver has to be ready
+#if CONFIG_FILLA_PANEL_SHELF
+    shelf_start();        // waits for one
+#endif
 #endif
     memstat_mark("machine adapter");
     eth_start();          // includes the IP101 rev-C loopback clear — do not reorder inside
@@ -140,7 +150,11 @@ void app_main(void)
     spoolman_start();     // a Spoolman on this network, for nuvoxel.com to sync with
     gateway_start();      // other machines on the network, status only (and Zebra labels)
 #endif
+    c6_update_auto();     // the C6's firmware comes with the Panel's
     console_start();
+#if CONFIG_FILLA_PANEL_SHELF && !CONFIG_FILLA_PANEL_UI_DEMO
+    shelf_api_start();
+#endif
     memstat_mark("boot done");
 
     ESP_LOGI(TAG, "NuVoxel Panel up: %s adapter", g_machine_adapter.display_name);

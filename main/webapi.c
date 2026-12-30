@@ -15,6 +15,7 @@
 #include "lp.h"
 #include "panel_wifi.h"
 #include "ota.h"
+#include "c6_update.h"
 #include "update.h"
 #include "crash.h"
 #include "esp_flash.h"
@@ -376,7 +377,7 @@ char *webapi_info_json(void)
     snprintf(name, sizeof(name), "%s%s", named ? m.machine_name : m.hostname, CONFIG_FILLA_PANEL_Z1_NAME_SUFFIX);
     cJSON_AddStringToObject(p, "announcedAs", name);
     cJSON_AddStringToObject(p, "hostname", m.hostname);
-    cJSON_AddStringToObject(p, "sku", "nuvoxel-panel");
+    cJSON_AddStringToObject(p, "sku", CONFIG_FILLA_PANEL_FIQ_SKU);
     cJSON_AddStringToObject(p, "image", CONFIG_FILLA_PANEL_IMAGE_ID);
     cJSON_AddStringToObject(p, "version", d->version);
     cJSON_AddStringToObject(p, "hardwareId", hw);
@@ -420,6 +421,44 @@ static esp_err_t h_auth(httpd_req_t *req)
 {
     if (!authorized(req)) return ESP_OK;
     return send_ok(req, "200 OK", "The panel accepts this admin token.", NULL);
+}
+
+// The C6's firmware (c6_update.h). GET: what it runs, and how an update is going. POST: the image.
+#define C6_IMAGE_MAX (1536 * 1024)
+static esp_err_t h_c6_get(httpd_req_t *req)
+{
+    if (!authorized(req)) return ESP_OK;
+    c6_info_t i;
+    c6_info(&i);
+    cJSON *o = cJSON_CreateObject();
+    add_str_or_null(o, "version", i.version[0] ? i.version : NULL);
+    cJSON_AddBoolToObject(o, "updating", i.busy);
+    cJSON_AddNumberToObject(o, "percent", i.percent);
+    return send_ok(req, "200 OK", i.message, o);
+}
+static esp_err_t h_c6_post(httpd_req_t *req)
+{
+    if (!authorized(req)) return ESP_OK;
+    char why[96], ver[32];
+    if (ota_gate(why, sizeof(why))) return send_err(req, "409 Conflict", "conflict", "busy", why);
+    if (req->content_len == 0 || req->content_len > C6_IMAGE_MAX) return send_err(req, "400 Bad Request", "invalid", "bad_size", "Send network_adapter.bin, up to 1.5 MB.");
+    // All of it first: what goes to the C6 does not depend on the network it may itself be.
+    size_t n = req->content_len, at = 0;
+    uint8_t *img = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
+    if (!img) return send_err(req, "500 Internal Server Error", "failed", "no_memory", "The panel is out of memory.");
+    for (int waits = 0; at < n; ) {
+        int k = httpd_req_recv(req, (char *)img + at, n - at < 8192 ? n - at : 8192);
+        if (k == HTTPD_SOCK_ERR_TIMEOUT && ++waits < 5) continue;
+        if (k <= 0) { free(img); return ESP_FAIL; }
+        waits = 0;
+        at += (size_t)k;
+    }
+    const char *bad = c6_image_check(img, n, ver);
+    if (bad) { free(img); return send_err(req, "400 Bad Request", "invalid", "bad_image", bad); }
+    if (!c6_update_start(img, n)) return send_err(req, "409 Conflict", "conflict", "busy", "An update is already going.");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "version", ver);
+    return send_ok(req, "202 Accepted", "Updating the C6. The panel restarts when it is done.", o);
 }
 
 static esp_err_t h_ota(httpd_req_t *req)
@@ -1012,6 +1051,9 @@ static cJSON *halo_json(void)
     return o;
 }
 
+#if CONFIG_FILLA_PANEL_SHELF
+#include "shelf.h"
+#endif
 #if CONFIG_FILLA_PANEL_WIFI_SETUP
 void webapi_more(httpd_handle_t h);
 #endif
@@ -1044,6 +1086,8 @@ void webapi_start(const machine_adapter_t *adapter)
         { .uri = "/api/v1/mem/trace",         .method = HTTP_GET,     .handler = h_mem_trace },
         { .uri = "/api/v1/auth",              .method = HTTP_GET,     .handler = h_auth },
         { .uri = "/api/v1/ota",               .method = HTTP_POST,    .handler = h_ota },
+        { .uri = "/api/v1/c6",                .method = HTTP_GET,     .handler = h_c6_get },
+        { .uri = "/api/v1/c6",                .method = HTTP_POST,    .handler = h_c6_post },
         { .uri = "/api/v1/reboot",            .method = HTTP_POST,    .handler = h_reboot },
         { .uri = "/api/v1/update",            .method = HTTP_GET,     .handler = h_update_get },
         { .uri = "/api/v1/crash",             .method = HTTP_GET,     .handler = h_crash_get },
@@ -1077,6 +1121,9 @@ void webapi_start(const machine_adapter_t *adapter)
     httpd_register_err_handler(h, HTTPD_405_METHOD_NOT_ALLOWED, h_bad_method);
 #if CONFIG_FILLA_PANEL_WIFI_SETUP
     webapi_more(h);                      // the setup page (relay_web.c)
+#endif
+#if CONFIG_FILLA_PANEL_SHELF
+    shelf_api_register(h);
 #endif
     ESP_LOGI(TAG, "HTTP API on :%d (admin token %s)", cfg.server_port,
              netcfg_token_configured() ? "set: changes need it" : "not set: open, like the Z1");

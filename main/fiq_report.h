@@ -50,6 +50,11 @@ const char *fiq_report_hardware_id(void);
 // no answer; *len the bytes read, max when there were more).
 // Something in the capabilities changed (the label printer): send them again.
 void fiq_report_caps_changed(void);
+// Register with nuvoxel.com again, for a new token: one it has now was given to another
+// hardware id, as on a shelf from before it was a Panel. A paired device stays paired.
+void fiq_report_register_again(void);
+// What nuvoxel.com is told this device has, as JSON. cJSON_free it.
+char *fiq_report_caps_json(void);
 bool fiq_report_publish(const char *channel, const char *json, int qos, bool retain);
 int  fiq_report_http_get(const char *path, uint8_t *out, size_t max, size_t *len);
 // POST a JSON body as this device; the answer as for the GET.

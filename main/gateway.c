@@ -98,7 +98,7 @@ typedef struct {
     bool    ff_away;               // flashforge: refused or not answering, and logged
 } gw_machine_t;
 
-typedef struct { char id[40]; char job[40]; } gw_job_t;
+typedef struct { char id[40]; char job[40]; char ip[16]; int port; } gw_job_t;   // ip: only for gateway_print_at
 
 static EXT_RAM_BSS_ATTR gw_machine_t s_m[GW_MAX];   // 8 KB: in PSRAM
 // Only the gateway task touches s_m. What nuvoxel.com sends is queued for it: the
@@ -251,10 +251,13 @@ static void apply_config(const char *id, const cJSON *cfg)
 #endif
 }
 
-void gateway_print(const char *id, const char *job_id)
+void gateway_print(const char *id, const char *job_id) { gateway_print_at(id, job_id, "", 0); }
+
+void gateway_print_at(const char *id, const char *job_id, const char *ip, int port)
 {
     if (!s_jobs || !id || !job_id) return;
-    gw_job_t j = {0};
+    gw_job_t j = { .port = port > 0 && port < 65536 ? port : 9100 };
+    if (ip[0] && private_addr(ip)) strlcpy(j.ip, ip, sizeof(j.ip));
     strlcpy(j.id, id, sizeof(j.id));
     strlcpy(j.job, job_id, sizeof(j.job));
     if (xQueueSend(s_jobs, &j, 0) != pdTRUE) {
@@ -849,9 +852,15 @@ static void do_print(const gw_job_t *j)
 {
     gw_machine_t *mp = find(j->id), m;
     if (mp) { mp->printing = true; m = *mp; }
-    if (!mp) { print_status(j->job, "failed", "The panel does not report for that printer"); return; }
+    if (!mp && j->ip[0]) {
+        memset(&m, 0, sizeof(m));
+        strlcpy(m.id, j->id, sizeof(m.id));
+        strlcpy(m.ip, j->ip, sizeof(m.ip));
+        m.port = j->port;
+        m.kind = GW_PROTO_ZEBRA;
+    } else if (!mp) { print_status(j->job, "failed", "The panel does not report for that printer"); return; }
     if (m.kind != GW_PROTO_ZEBRA) {
-        mp->printing = false;
+        if (mp) mp->printing = false;
         print_status(j->job, "failed", "That machine is not a label printer");
         return;
     }

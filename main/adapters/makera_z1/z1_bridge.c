@@ -80,9 +80,11 @@ static void on_up_frame(void *ctx, uint8_t type, const uint8_t *p, size_t n)
     z1_on_host_frame(type, p, n);
 }
 
+static bool s_proven;                         // the parser gave a whole frame, its checksum right
 static void on_down_frame(void *ctx, uint8_t type, const uint8_t *p, size_t n)
 {
     (void)ctx;
+    if (!s_proven) { s_proven = true; link_usb_proven(); panel_id_attached(true, link_serial()); }
     z1_on_machine_frame(type, p, n);
 }
 
@@ -107,7 +109,8 @@ static void south_state(bool up)
 {
     s_ident_done = false;
     s_ident_tries = 0;
-    panel_id_attached(up, up ? link_serial() : NULL);
+    s_proven = up && !link_usb_open();           // on USB it has yet to answer as a Makera
+    if (!up || s_proven) panel_id_attached(up, up ? link_serial() : NULL);
     if (!up && s_client >= 0) {
         ESP_LOGW(TAG, "Z1 link lost: closing the app's connection");
         shutdown(s_client, SHUT_RDWR);
