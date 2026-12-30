@@ -1,0 +1,705 @@
+// The screen: every slot of the shelf, as it stands. Touch one to light it up, see what
+// its sensors say and teach it. 800 x 480. Knows only shelf.h, so it also runs on a computer
+// (test/ui).
+#include "shelf_ui.h"
+#include "shelf.h"
+#include "usb_scanner.h"
+#include "fonts/mmk_roboto.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#define W 800
+#define H 480
+#define BAR 56
+#define C_BG     lv_color_hex(0x0E1420)
+#define C_TILE   lv_color_hex(0x1B2436)
+#define C_EMPTY  lv_color_hex(0x131A28)
+#define C_LINE   lv_color_hex(0x33405A)
+#define C_TEXT   lv_color_hex(0xF2F5FA)
+#define C_DIM    lv_color_hex(0x9AA7BD)
+#define C_BLUE   lv_color_hex(0x2F6BFF)
+#define C_WARN   lv_color_hex(0xFFB020)
+
+enum { B_CLOSE, B_SETUP, B_BACK, B_EMPTY, B_FULL, B_WHITE, B_FORGET, B_USE, B_PRINT, B_N };
+typedef struct { lv_obj_t *box, *color, *num, *mat, *name, *info; } tile_t;
+static lv_font_t *F_S, *F_M, *F_L, *F_XL;
+static lv_obj_t *s_title, *s_net, *s_grid, *s_big, *s_sub;
+static tile_t s_tile[SLOTS_MAX];
+static int s_tiles = -1, s_open;                  // s_open: the slot shown in the card, 0 none
+static lv_obj_t *s_card, *s_c_title, *s_c_text, *s_c_more, *s_c_color, *s_c_btn[B_N], *s_c_name;
+static bool s_printed;                            // Print was touched in this card
+static bool s_c_printed;                          // and in the scanned one
+static shelf_slot_t s_label;                      // what the printer picker prints: a slot's spool, or what was scanned
+static lv_obj_t *s_code, *s_k_title, *s_k_text, *s_k_more, *s_k_color, *s_k_print;
+static void draw_code(void);
+static lv_obj_t *s_pick, *s_p_note, *s_p_btn[SHELF_PRINTERS];   // the printers to choose from, over the card
+static shelf_printer_t s_printer[SHELF_PRINTERS];
+static char s_last[40];                           // the one used last: first and blue
+static bool s_setup;                              // the card shows how to teach the slot, not its spool
+static shelf_view_t *s_v;
+static uint32_t s_seen = UINT32_MAX;
+static shelf_net_t s_n;
+
+static lv_obj_t *box(lv_obj_t *p, int x, int y, int w, int h, lv_color_t c, int radius)
+{
+    lv_obj_t *o = lv_obj_create(p);
+    lv_obj_remove_style_all(o);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_style_bg_color(o, c, 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(o, radius, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
+    return o;
+}
+static lv_obj_t *text(lv_obj_t *p, int x, int y, int w, const lv_font_t *f, lv_color_t c)
+{
+    lv_obj_t *l = lv_label_create(p);
+    lv_obj_set_pos(l, x, y);
+    if (w) { lv_obj_set_size(l, w, lv_font_get_line_height(f)); lv_label_set_long_mode(l, LV_LABEL_LONG_DOT); }
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, c, 0);
+    lv_label_set_text(l, "");
+    return l;
+}
+static void put(lv_obj_t *l, const char *t) { if (strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t); }
+static void show(lv_obj_t *o, bool on) { if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); }
+
+static lv_obj_t *button_at(lv_obj_t *p, int x, int y, int w, int h, const char *t, lv_color_t c, lv_event_cb_t cb, intptr_t id)
+{
+    lv_obj_t *b = box(p, x, y, w, h, c, 10);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_opa(b, LV_OPA_70, LV_STATE_PRESSED);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)id);
+    lv_obj_t *l = lv_label_create(b);
+    lv_obj_set_style_text_font(l, F_S, 0);
+    lv_obj_set_style_text_color(l, C_TEXT, 0);
+    lv_label_set_text(l, t);
+    lv_obj_center(l);
+    return b;
+}
+static void button_put(lv_obj_t *b, const char *t) { put(lv_obj_get_child(b, 0), t); }
+
+// ── a spool, seen end on, in its filament's color ────────────────────────────
+#define NO_COLOR 0x8A93A3
+static void ring(lv_layer_t *l, lv_point_t c, int outer, int width, int from, int to, lv_color_t color, lv_opa_t opa)
+{
+    lv_draw_arc_dsc_t d;
+    lv_draw_arc_dsc_init(&d);
+    d.center = c; d.radius = (uint16_t)outer; d.width = width;
+    d.start_angle = from; d.end_angle = to;
+    d.color = color; d.opa = opa;
+    lv_draw_arc(l, &d);
+}
+static void spool_draw(lv_event_t *e)
+{
+    lv_obj_t *o = lv_event_get_target_obj(e);
+    lv_layer_t *l = lv_event_get_layer(e);
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    int R = lv_area_get_width(&a) / 2, full = R * 91 / 100, hub = R * 42 / 100, hole = R * 21 / 100, wound = full - hub;
+    lv_point_t c = {a.x1 + R, a.y1 + R};
+    lv_color_t f = lv_color_hex((uint32_t)(uintptr_t)lv_obj_get_user_data(o));
+    bool dark = lv_color_brightness(f) < 60;
+    ring(l, c, R, R - hole, 0, 360, lv_color_hex(0x4A566E), LV_OPA_COVER);              // the plastic, open in the middle
+    ring(l, c, full, wound, 0, 360, f, LV_OPA_COVER);
+    lv_color_t line = dark ? lv_color_white() : lv_color_black();
+    int step = R >= 60 ? 6 : 5;
+    if (R >= 28) for (int k = full - step; k > hub + 2; k -= step) ring(l, c, k, 1, 0, 360, line, dark ? 34 : 30);   // the windings
+    for (int k = 0; k < 6; k++) {                                                        // light across them, fading at its edges
+        ring(l, c, full, wound, 200 + k * 5, 262 - k * 5, lv_color_white(), dark ? 7 : 14);
+        ring(l, c, full, wound, 20 + k * 5, 82 - k * 5, lv_color_black(), 5);
+    }
+    ring(l, c, R, R >= 40 ? 2 : 1, 0, 360, lv_color_hex(0x7C89A3), LV_OPA_COVER);         // the rim's edge
+    ring(l, c, hub, 1, 0, 360, lv_color_hex(0x2A3448), LV_OPA_COVER);
+}
+static lv_obj_t *spool(lv_obj_t *p, int x, int y, int size)
+{
+    lv_obj_t *o = box(p, x, y, size, size, C_TILE, 0);
+    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_user_data(o, (void *)(uintptr_t)NO_COLOR);
+    lv_obj_add_event_cb(o, spool_draw, LV_EVENT_DRAW_MAIN, NULL);
+    return o;
+}
+static void spool_color(lv_obj_t *o, const shelf_slot_t *s)
+{
+    void *c = (void *)(uintptr_t)(s->has_color ? (uint32_t)s->r << 16 | (uint32_t)s->g << 8 | s->b : NO_COLOR);
+    if (lv_obj_get_user_data(o) == c) return;
+    lv_obj_set_user_data(o, c);
+    lv_obj_invalidate(o);
+}
+
+static lv_obj_t *s_kb;
+static void (*s_done)(const char *);
+// ── the keyboard ─────────────────────────────────────────────────────────────
+static void field_style(lv_obj_t *t)
+{
+    lv_obj_set_style_text_font(t, F_M, 0);
+    lv_obj_set_style_text_color(t, C_TEXT, 0);
+    lv_obj_set_style_text_color(t, C_DIM, LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_bg_color(t, C_EMPTY, 0);
+    lv_obj_set_style_bg_opa(t, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(t, 1, 0);
+    lv_obj_set_style_border_color(t, C_LINE, 0);
+    lv_obj_set_style_radius(t, 10, 0);
+    lv_obj_set_style_pad_ver(t, 9, 0);
+    lv_obj_set_scrollbar_mode(t, LV_SCROLLBAR_MODE_OFF);
+}
+static void keyboard(lv_obj_t *field, void (*done)(const char *))
+{
+    s_done = done;
+    lv_keyboard_set_textarea(s_kb, field);
+    show(s_kb, field != NULL);
+}
+static void on_kb(lv_event_t *e)
+{
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c != LV_EVENT_READY && c != LV_EVENT_CANCEL) return;
+    lv_obj_t *ta = lv_keyboard_get_textarea(s_kb);
+    void (*done)(const char *) = s_done;
+    if (c == LV_EVENT_READY && done && ta) done(lv_textarea_get_text(ta));
+    keyboard(NULL, NULL);
+}
+
+// "Bambu Lab PLA Basic". Some makers' names for a spool begin with their own already.
+static const char *full_name(const shelf_slot_t *s)
+{
+    static char t[80];
+    const char *b = s->info.brand;
+    if (!b[0] || !strncasecmp(s->name, b, strlen(b))) return s->name;
+    snprintf(t, sizeof(t), "%s %s", b, s->name);
+    return t;
+}
+
+// What the tag says of its filament, a line each. all: every line, else what a print needs.
+static void info_text(const spool_info_t *f, bool all, char *t, size_t size)
+{
+    char *p = t, *e = t + size;
+    *t = 0;
+#define ADD(...) do { if (p < e) p += snprintf(p, (size_t)(e - p), __VA_ARGS__); } while (0)
+    if (all && f->color[0]) { if (f->code[0]) ADD("%s (%s)\n", f->color, f->code); else ADD("%s\n", f->color); }
+    if (f->nozzle_min && f->nozzle_max && f->nozzle_min != f->nozzle_max) ADD("Nozzle %d-%d \xC2\xB0""C\n", f->nozzle_min, f->nozzle_max);
+    else if (f->nozzle_min || f->nozzle_max) ADD("Nozzle %d \xC2\xB0""C\n", f->nozzle_max ? f->nozzle_max : f->nozzle_min);
+    if (f->bed) ADD("Bed %d \xC2\xB0""C\n", f->bed);
+    if (all) {
+        if (f->dry && f->dry_hours) ADD("Dry at %d \xC2\xB0""C for %d hours\n", f->dry, f->dry_hours);
+        if (f->diameter) ADD("%d.%02d mm%s", f->diameter / 100, f->diameter % 100, f->grams || f->meters ? ", " : "\n");
+        if (f->grams) ADD("%d g%s", f->grams, f->meters ? ", " : "\n");
+        if (f->meters) ADD("%d m\n", f->meters);
+        if (f->code[0] && !f->color[0]) ADD("Color code %s\n", f->code);
+        if (f->made[0]) ADD("Made %s\n", f->made);
+    }
+#undef ADD
+    size_t n = strlen(t);
+    if (n && t[n - 1] == '\n') t[n - 1] = 0;
+}
+
+// ── one slot ─────────────────────────────────────────────────────────────────
+static void draw_card(void)
+{
+    if (!s_open || s_open > s_v->bays * 2) { show(s_card, false); return; }
+    const shelf_slot_t *s = &s_v->slot[s_open - 1];
+    const shelf_bay_t *b = &s_v->bay[(s_open - 1) / 2];
+    char t[420];
+    int n = 0;
+    snprintf(t, sizeof(t), s_setup ? "Set up slot %d" : s->label[0] ? "Slot %d, %s" : "Slot %d", s_open, s->label);
+    put(s_c_title, t);
+    if (s_setup) {
+        n = s->mm == SP_MM_NONE ? snprintf(t, sizeof(t), "Distance now: nothing in range\n") : snprintf(t, sizeof(t), "Distance now: about %d mm\n", s->mm);
+        n += snprintf(t + n, sizeof(t) - n, "Empty and full: %s\nWhite: %s\n\n", s->taught ? "taught" : "not taught yet", s->white_taught ? "taught" : "not taught yet");
+        snprintf(t + n, sizeof(t) - n, "Empty the slot, or put a spool in, and touch the button that says which. "
+                                       "For white, hold a sheet of white paper where the spool would be.");
+    } else {
+        n = snprintf(t, sizeof(t), "%s\n",
+            s->state == SL_OFFLINE ? (b->online ? "Its distance sensor does not work" : "Its bay board does not answer") :
+            s->off ? "Not used" : s->state == SL_EMPTY ? "Empty" : !s->tagged ? (b->unplaced ? "A spool. Its tag could be either slot's" : s->plain ? "A spool with no tag" : "A spool, no tag read yet") :
+            s->name[0] ? full_name(s) : s->looked_up ? "A tag nuvoxel.com does not know" : s_n.cloud ? "Looking its tag up" : "Its name needs nuvoxel.com");
+        if (s->material[0]) n += snprintf(t + n, sizeof(t) - n, "%s\n", s->material);
+        info_text(&s->info, true, t + n, sizeof(t) - n);
+    }
+    put(s_c_text, t);
+    bool picture = !s_setup && s->state == SL_FULL;
+    lv_obj_set_x(s_c_text, picture ? 198 : 24);
+    lv_obj_set_width(s_c_text, s_setup ? 690 : picture ? 290 : 400);
+    lv_obj_set_y(s_c_text, s_setup ? 128 : 68);
+    lv_obj_set_style_text_font(s_c_text, s_setup ? F_S : F_M, 0);
+    show(s_c_name, s_setup);
+    button_put(s_c_btn[B_USE], s->off ? "Not used" : "In use");
+    // Beside it: its tag, and only what is wrong or still to do.
+    n = 0;
+    t[0] = 0;
+    if (s->uid[0]) n += snprintf(t + n, sizeof(t) - n, "Tag %s\n", s->uid);
+    if (b->online && !(b->flags & SP_S_NFC)) n += snprintf(t + n, sizeof(t) - n, "The tag reader does not work\n");
+    else if (b->online && !(b->flags & SP_S_LOOP)) n += snprintf(t + n, sizeof(t) - n, "No loop board is plugged in\n");
+    if (b->online && !s->off && s->sensor && !s->taught) n += snprintf(t + n, sizeof(t) - n, "Not taught empty and full yet\n");
+    if (b->online && !s->off && !s->white_taught) snprintf(t + n, sizeof(t) - n, "Not taught white yet, so it cannot measure a color\n");
+    if (s_printed) { n = (int)strlen(t); char said[96]; shelf_print_said(said, sizeof(said)); snprintf(t + n, sizeof(t) - n, "\n%s", said); }
+    put(s_c_more, t);
+    show(s_c_more, !s_setup);
+    for (int i = 0; i < B_N; i++) show(s_c_btn[i], i == B_CLOSE || (i == B_SETUP ? !s_setup : i == B_PRINT ? !s_setup && s->state == SL_FULL && (s->material[0] || s->name[0]) && s_n.cloud : s_setup));
+    show(s_c_color, picture);
+    spool_color(s_c_color, s);
+    show(s_card, true);
+}
+
+static void open_card(int slot, bool setup)
+{
+    s_open = slot;
+    s_setup = setup;
+    s_printed = false;
+    show(s_pick, false);
+    if (slot > s_v->bays * 2) return;
+    lv_textarea_set_text(s_c_name, s_v->slot[slot - 1].label);
+    lv_obj_move_foreground(s_card);                              // over the settings too
+    shelf_do(SHELF_LOCATE, s_open, 30);
+    draw_card();
+}
+static void on_tile(lv_event_t *e) { open_card((int)(intptr_t)lv_event_get_user_data(e), false); }
+
+static void named(const char *t) { if (s_open) shelf_name(s_open, t); }
+static void on_name(lv_event_t *e) { (void)e; keyboard(s_c_name, named); }
+
+// ── which printer ────────────────────────────────────────────────────────────
+static void draw_pick(void)
+{
+    char said[96];
+    int n = shelf_printers(s_printer);
+    shelf_print_said(said, sizeof(said));
+    for (int i = 1; i < n; i++) if (s_last[0] && !strcmp(s_printer[i].id, s_last)) {
+        shelf_printer_t p = s_printer[i];
+        memmove(&s_printer[1], &s_printer[0], sizeof(p) * (size_t)i);
+        s_printer[0] = p;
+    }
+    put(s_p_note, n > 0 ? "" : n == 0 && !said[0] ? "No label printer is set up yet. Add one on nuvoxel.com, or pair one in Settings." : said);
+    for (int i = 0; i < SHELF_PRINTERS; i++) {
+        show(s_p_btn[i], i < n);
+        if (i >= n) continue;
+        const shelf_printer_t *p = &s_printer[i];
+        put(lv_obj_get_child(s_p_btn[i], 0), p->name);
+        put(lv_obj_get_child(s_p_btn[i], 1), p->ready ? p->detail : "Offline");
+        lv_obj_set_style_text_color(lv_obj_get_child(s_p_btn[i], 0), p->ready ? C_TEXT : C_DIM, 0);
+        lv_obj_set_style_bg_color(s_p_btn[i], p->ready && !strcmp(p->id, s_last) ? C_BLUE : p->ready ? C_LINE : C_EMPTY, 0);
+    }
+}
+static void on_printer(lv_event_t *e)
+{
+    const shelf_printer_t *p = &s_printer[(int)(intptr_t)lv_event_get_user_data(e)];
+    if (!p->ready) return;
+    memcpy(s_last, p->id, sizeof(s_last));
+    if (lv_obj_get_parent(s_pick) == s_code) s_c_printed = true; else s_printed = true;
+    shelf_print(&s_label, p->id);
+    show(s_pick, false);
+    if (lv_obj_get_parent(s_pick) == s_code) draw_code(); else draw_card();
+}
+static void on_pick_back(lv_event_t *e) { (void)e; show(s_pick, false); }
+static void ask_printer(lv_obj_t *card, const shelf_slot_t *what)
+{
+    s_label = *what;
+    lv_obj_set_parent(s_pick, card);
+    shelf_printers_ask();
+    show(s_pick, true);
+    draw_pick();
+}
+static void make_pick(lv_obj_t *card)
+{
+    if (s_pick) return;
+    s_pick = box(card, 0, 0, W - 64, 376, C_TILE, 16);
+    lv_obj_add_flag(s_pick, LV_OBJ_FLAG_CLICKABLE);
+    put(text(s_pick, 24, 16, 500, F_L, C_TEXT), "Print on");
+    button_at(s_pick, 584, 12, 130, 48, "Back", C_LINE, on_pick_back, 0);
+    s_p_note = text(s_pick, 24, 76, 0, F_M, C_DIM);
+    lv_obj_set_width(s_p_note, 690);
+    for (int i = 0; i < SHELF_PRINTERS; i++) {
+        lv_obj_t *b = s_p_btn[i] = box(s_pick, 24 + i % 2 * 350, 74 + i / 2 * 74, 340, 66, C_LINE, 10);
+        lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_opa(b, LV_OPA_70, LV_STATE_PRESSED);
+        lv_obj_add_event_cb(b, on_printer, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        text(b, 14, 8, 312, F_M, C_TEXT);
+        text(b, 14, 38, 312, F_S, C_DIM);
+    }
+    show(s_pick, false);
+}
+
+static void on_button(lv_event_t *e)
+{
+    keyboard(NULL, NULL);
+    switch ((int)(intptr_t)lv_event_get_user_data(e)) {
+    case B_CLOSE: show(s_pick, false); shelf_do(SHELF_LOCATE, s_open, 0); s_open = 0; draw_card(); break;
+    case B_EMPTY: shelf_do(SHELF_CALIBRATE, s_open, SP_CAL_EMPTY); break;
+    case B_FULL:  shelf_do(SHELF_CALIBRATE, s_open, SP_CAL_FULL); break;
+    case B_FORGET: shelf_do(SHELF_CALIBRATE, s_open, SP_CAL_CLEAR); break;
+    case B_USE:   shelf_do(SHELF_USE, s_open, s_open <= s_v->bays * 2 && s_v->slot[s_open - 1].off); break;
+    case B_WHITE: shelf_do(SHELF_WHITE, s_open, 0); break;
+    case B_PRINT: if (s_open && s_open <= s_v->bays * 2) ask_printer(s_card, &s_v->slot[s_open - 1]); break;
+    case B_SETUP: s_setup = true; draw_card(); break;
+    case B_BACK:  s_setup = false; draw_card(); break;
+    }
+}
+
+static void make_card(lv_obj_t *scr)
+{
+    s_card = box(scr, 30, BAR + 12, W - 60, 380, C_TILE, 16);
+    lv_obj_add_flag(s_card, LV_OBJ_FLAG_CLICKABLE);              // touches do not reach the tiles under it
+    lv_obj_set_style_border_width(s_card, 2, 0);
+    lv_obj_set_style_border_color(s_card, C_LINE, 0);
+    s_c_title = text(s_card, 24, 16, 500, F_L, C_TEXT);
+    s_c_color = spool(s_card, 24, 76, 150);
+    s_c_text = text(s_card, 24, 68, 0, F_M, C_TEXT);
+    lv_obj_set_width(s_c_text, 380);
+    s_c_more = text(s_card, 506, 72, 0, F_S, C_DIM);
+    lv_obj_set_width(s_c_more, 214);
+    lv_obj_set_style_text_line_space(s_c_more, 6, 0);
+    s_c_name = lv_textarea_create(s_card);
+    lv_obj_set_pos(s_c_name, 24, 66);
+    lv_obj_set_size(s_c_name, 400, 48);
+    lv_textarea_set_one_line(s_c_name, true);
+    lv_textarea_set_max_length(s_c_name, 15);
+    lv_textarea_set_placeholder_text(s_c_name, "Name (optional)");
+    field_style(s_c_name);
+    lv_obj_add_event_cb(s_c_name, on_name, LV_EVENT_CLICKED, NULL);
+#define B(id, x, y, w, t, c) s_c_btn[id] = button_at(s_card, x, y, w, y > 100 ? 64 : 48, t, c, on_button, id)
+    B(B_USE, 440, 66, 130, "In use", C_LINE);
+    B(B_SETUP, 24, 296, 130, "Set up", C_LINE);
+    B(B_PRINT, 166, 296, 150, "Print label", C_LINE);
+    B(B_EMPTY, 24, 296, 122, "Teach empty", C_LINE);
+    B(B_FULL, 154, 296, 104, "Teach full", C_LINE);
+    B(B_WHITE, 266, 296, 122, "Teach white", C_LINE);
+    B(B_FORGET, 396, 296, 88, "Forget", C_LINE);
+    B(B_BACK, 492, 296, 84, "Back", C_LINE);
+    B(B_CLOSE, 584, 296, 130, "Close", C_BLUE);
+#undef B
+    make_pick(s_card);
+    show(s_card, false);
+}
+
+// ── a barcode was scanned ────────────────────────────────────────────────────
+#define CODE_MS 60000
+static code_t s_c;
+static uint32_t s_c_seen, s_c_at;
+static shelf_slot_t code_label(void)
+{
+    shelf_slot_t s = {.has_color = s_c.has_color, .r = s_c.r, .g = s_c.g, .b = s_c.b};
+    snprintf(s.name, sizeof(s.name), "%.*s", (int)sizeof(s.name) - 1, s_c.name);
+    snprintf(s.material, sizeof(s.material), "%.*s", (int)sizeof(s.material) - 1, s_c.material);
+    snprintf(s.info.brand, sizeof(s.info.brand), "%.*s", (int)sizeof(s.info.brand) - 1, s_c.brand);
+    snprintf(s.info.color, sizeof(s.info.color), "%.*s", (int)sizeof(s.info.color) - 1, s_c.color);
+    return s;
+}
+static void draw_code(void)
+{
+    char t[320];
+    bool found = s_c.state == CODE_FOUND, filament = found && s_c.material[0];
+    put(s_k_title, s_c.state == CODE_LOOKING ? "Looking it up" : found ? "Scanned" : s_c.state == CODE_UNKNOWN ? "Not in the catalog" : "No answer");
+    bool named = found && s_c.brand[0] && strncasecmp(s_c.name, s_c.brand, strlen(s_c.brand));
+    int n = found ? snprintf(t, sizeof(t), "%s%s%s", named ? s_c.brand : "", named ? " " : "", s_c.name)
+                  : snprintf(t, sizeof(t), "%s", s_c.state == CODE_UNKNOWN ? "nuvoxel.com does not know this code yet. Add the item there, and it will be found the next time." :
+                                                 s_c.state == CODE_NO_ANSWER ? s_c.where[0] ? s_c.where : "nuvoxel.com did not answer. Scan it again in a moment." : "");
+    if (found && s_c.color[0] && !strstr(s_c.name, s_c.color)) n += snprintf(t + n, sizeof(t) - (size_t)n, "\n%s", s_c.color);
+    if (found && !s_c.have) snprintf(t + n, sizeof(t) - (size_t)n, "\n\nYou have none");
+    else if (found) snprintf(t + n, sizeof(t) - (size_t)n, "\n\nYou have %d%s%s", s_c.have, s_c.where[0] ? "\n" : "", s_c.where);
+    put(s_k_text, t);
+    lv_obj_set_x(s_k_text, filament ? 198 : 24);
+    lv_obj_set_width(s_k_text, filament ? 510 : 680);
+    shelf_slot_t s = code_label();
+    show(s_k_color, filament);
+    spool_color(s_k_color, &s);
+    char said[96] = "";
+    if (s_c_printed) shelf_print_said(said, sizeof(said));
+    put(s_k_more, said[0] ? said : s_c.code);
+    show(s_k_print, found);
+    show(s_code, true);
+}
+static void on_code_close(lv_event_t *e) { (void)e; show(s_code, false); }
+static void on_code_print(lv_event_t *e) { (void)e; shelf_slot_t s = code_label(); ask_printer(s_code, &s); }
+static void make_code(void)
+{
+    s_code = box(lv_layer_top(), 30, BAR + 12, W - 60, 380, C_TILE, 16);
+    lv_obj_add_flag(s_code, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_border_width(s_code, 2, 0);
+    lv_obj_set_style_border_color(s_code, C_LINE, 0);
+    s_k_title = text(s_code, 24, 16, 680, F_L, C_TEXT);
+    s_k_color = spool(s_code, 24, 76, 150);
+    s_k_text = text(s_code, 24, 76, 0, F_M, C_TEXT);
+    s_k_more = text(s_code, 24, 258, 680, F_S, C_DIM);
+    s_k_print = button_at(s_code, 24, 296, 150, 64, "Print label", C_LINE, on_code_print, 0);
+    button_at(s_code, 584, 296, 130, 64, "Close", C_BLUE, on_code_close, 0);
+    make_pick(s_code);
+}
+static void code_tick(lv_timer_t *t)
+{
+    (void)t;
+    static uint32_t said;
+    bool open = s_code && !lv_obj_has_flag(s_code, LV_OBJ_FLAG_HIDDEN);
+    if (usb_scanner_version() != s_c_seen) {
+        s_c_seen = usb_scanner_version();
+        usb_scanner_last(&s_c);
+        if (!s_c.state) return;
+        if (!s_code) make_code();
+        if (s_c.state == CODE_LOOKING) { s_c_printed = false; if (lv_obj_get_parent(s_pick) == s_code) show(s_pick, false); }
+        s_c_at = lv_tick_get();
+        lv_display_trigger_activity(NULL);
+        draw_code();
+    } else if (open && said != shelf_print_version()) {
+        said = shelf_print_version();
+        s_c_at = lv_tick_get();
+        if (lv_obj_get_parent(s_pick) == s_code && !lv_obj_has_flag(s_pick, LV_OBJ_FLAG_HIDDEN)) draw_pick();
+        else draw_code();
+    } else if (open && lv_tick_elaps(s_c_at) > CODE_MS) show(s_code, false);
+}
+static void fonts(void)
+{
+    if (F_S) return;
+    F_S = lv_tiny_ttf_create_data_ex(mmk_roboto_regular, mmk_roboto_regular_len, 18, LV_FONT_KERNING_NONE, 96);
+    F_M = lv_tiny_ttf_create_data_ex(mmk_roboto_medium, mmk_roboto_medium_len, 23, LV_FONT_KERNING_NONE, 96);
+    F_L = lv_tiny_ttf_create_data_ex(mmk_roboto_medium, mmk_roboto_medium_len, 34, LV_FONT_KERNING_NONE, 64);
+}
+void shelf_ui_codes(void) { fonts(); lv_timer_create(code_tick, 200, NULL); }
+
+// ── all slots ────────────────────────────────────────────────────────────────
+static void make_tiles(int n)
+{
+    lv_obj_clean(s_grid);
+    memset(s_tile, 0, sizeof(s_tile));
+    s_tiles = n;
+    if (!n) return;
+    // Always an even number across, so a bay's two slots stay side by side.
+    int cols = n <= 2 ? 2 : n <= 8 ? 4 : n <= 18 ? 6 : 8, rows = (n + cols - 1) / cols, gap = n > 18 ? 6 : 10;
+    int w = (W - 20 - gap * (cols - 1)) / cols, h = (H - BAR - 14 - gap * (rows - 1)) / rows;
+    if (h > 200 && n > 2) h = 200;                          // two: room for all that is known
+    bool roomy = h >= 120;
+    for (int i = 0; i < n; i++) {
+        tile_t *t = &s_tile[i];
+        t->box = box(s_grid, 10 + (i % cols) * (w + gap), (i / cols) * (h + gap), w, h, C_TILE, 10);
+        lv_obj_set_style_border_width(t->box, 2, 0);
+        lv_obj_add_flag(t->box, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(t->box, on_tile, LV_EVENT_CLICKED, (void *)(intptr_t)(i + 1));
+        int pic = n <= 2 ? 170 : n <= 8 ? 66 : 0, x = 14, tw = w - x - 10, top = tw;   // top: room beside the picture
+        if (pic) { t->color = spool(t->box, w - pic - 12, 10, pic); top = tw - pic - 8; }
+        else {                                              // many slots: a bar of color
+            int sw = roomy ? 14 : 10;
+            t->color = box(t->box, 6, 8, sw, h - 20, C_TILE, sw / 2);
+            lv_obj_set_style_border_width(t->color, 1, 0);  // a black spool on a dark screen
+            lv_obj_set_style_border_color(t->color, C_DIM, 0);
+            x = sw + 14; top = tw = w - x - 6;
+        }
+        t->num = text(t->box, x, 6, top, F_S, C_DIM);
+        t->mat = text(t->box, x, roomy ? 34 : 24, top, roomy && w > 150 ? F_L : F_M, C_TEXT);
+        t->name = text(t->box, x, !roomy ? 50 : w > 150 ? 82 : 64, n <= 2 ? top : tw, n <= 2 ? F_M : F_S, C_DIM);
+        if (roomy) { lv_obj_set_height(t->name, h - 86); lv_label_set_long_mode(t->name, LV_LABEL_LONG_WRAP); }
+        else show(t->name, h >= 74);
+        if (n <= 8) {                                       // more than that: touch one to see it
+            int at = n <= 2 ? 200 : h - 54;
+            lv_obj_set_height(t->name, at - 86);
+            t->info = text(t->box, x, at, tw, n <= 2 ? F_M : F_S, n <= 2 ? C_TEXT : C_DIM);
+            lv_obj_set_height(t->info, h - at - 6);
+            lv_label_set_long_mode(t->info, LV_LABEL_LONG_WRAP);
+            lv_obj_set_style_text_line_space(t->info, n <= 2 ? 6 : 0, 0);
+        }
+    }
+}
+
+#define BH 52
+// ── Bays ─────────────────────────────────────────────────────────────────────
+static lv_obj_t *s_b_list, *s_b_none, *s_b_text[BAYS_MAX], *s_b_slot[SLOTS_MAX];
+static int s_b_n = -1, s_b_w;
+static void on_find(lv_event_t *e) { shelf_do(lv_event_get_user_data(e) ? SHELF_RESCAN : SHELF_ENUMERATE, 0, 0); }
+static void on_slot(lv_event_t *e) { open_card((int)(intptr_t)lv_event_get_user_data(e), true); }
+static lv_obj_t *s_b_remove;
+static void on_remove(lv_event_t *e) { (void)e; shelf_do(SHELF_REMOVE, 0, 0); }
+void shelf_ui_bays(lv_obj_t *p, int w, int h)
+{
+    s_b_w = w;
+    button_at(p, 0, 0, 200, BH, "Look for bay boards", C_LINE, on_find, 0);
+    button_at(p, 212, 0, 200, BH, "Read all tags again", C_LINE, on_find, 1);
+    s_b_list = box(p, 0, BH + 12, w, h - BH - 12, C_BG, 0);
+    lv_obj_set_style_bg_opa(s_b_list, LV_OPA_TRANSP, 0);
+    lv_obj_add_flag(s_b_list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(s_b_list, LV_DIR_VER);
+    s_b_none = text(p, 0, BH + 24, 0, F_S, C_TEXT);
+    lv_obj_set_width(s_b_none, w);
+    s_b_remove = button_at(p, 0, BH + 80, 200, BH, "Remove the shelf", C_LINE, on_remove, 0);
+}
+void shelf_ui_bays_refresh(void)
+{
+    const shelf_view_t *v = s_v;
+    if (!v || !s_b_list) return;
+    show(s_b_none, !v->bays);
+    show(s_b_remove, !v->bays && !v->power);
+    put(s_b_none, v->power ? "No bay boards are connected." : "The shelf has no 5 V power.");
+    if (v->bays != s_b_n) {
+        s_b_n = v->bays;
+        lv_obj_clean(s_b_list);
+        for (int i = 0; i < s_b_n; i++) {
+            lv_obj_t *r = box(s_b_list, 0, i * 74, s_b_w, 66, C_TILE, 10);
+            s_b_text[i] = text(r, 12, 9, 0, F_S, C_TEXT);
+            lv_obj_set_width(s_b_text[i], s_b_w - 336);
+            for (int s = 0; s < 2; s++) s_b_slot[i * 2 + s] = button_at(r, s_b_w - 316 + s * 156, 8, 148, 50, "", C_LINE, on_slot, i * 2 + s + 1);
+        }
+    }
+    for (int i = 0; i < s_b_n; i++) {
+        const shelf_bay_t *b = &v->bay[i];
+        const shelf_slot_t *k = &v->slot[i * 2];
+        int bad = k[0].sensor ? 2 : 1;
+        char t[120], how[48];
+        bool taught = (k[0].taught || k[0].off) && (k[1].taught || k[1].off), ok = false;
+        if (!b->online) strcpy(how, "Not answering");
+        else if (!(b->flags & SP_S_NFC)) strcpy(how, "Tag reader not working");
+        else if (!(b->flags & SP_S_LOOP)) strcpy(how, "No loop board");
+        else if ((!k[0].sensor && !k[0].off) || (!k[1].sensor && !k[1].off)) snprintf(how, sizeof(how), "Slot %d: no distance", i * 2 + (k[0].off ? 2 : bad));
+        else { ok = true; strcpy(how, taught ? "Working" : "Working, not taught"); }
+        snprintf(t, sizeof(t), "Bay %d (chain %c, board %d)\n%s", i + 1, b->node > SP_CHAIN_MAX ? 'B' : 'A', (b->node - 1) % SP_CHAIN_MAX + 1, how);
+        put(s_b_text[i], t);
+        lv_obj_set_style_text_color(s_b_text[i], ok ? C_TEXT : C_WARN, 0);
+        for (int s = 0; s < 2; s++) {
+            if (k[s].label[0]) snprintf(t, sizeof(t), "%d  %.12s", i * 2 + s + 1, k[s].label);
+            else snprintf(t, sizeof(t), "Slot %d", i * 2 + s + 1);
+            button_put(s_b_slot[i * 2 + s], t);
+        }
+    }
+}
+
+
+// ── adding it to an account, as NuVoxel Scan does: a code to photograph ──────
+static lv_obj_t *s_pair, *s_pair_qr, *s_pair_code;
+static bool s_pair_later;
+static void on_later(lv_event_t *e) { (void)e; s_pair_later = true; show(s_pair, false); }
+static void make_pair(lv_obj_t *scr)
+{
+    s_pair = box(scr, 30, BAR + 12, W - 60, 380, C_TILE, 16);
+    lv_obj_add_flag(s_pair, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_border_width(s_pair, 2, 0);
+    lv_obj_set_style_border_color(s_pair, C_LINE, 0);
+    lv_obj_t *w = box(s_pair, 30, 50, 280, 280, lv_color_white(), 12);
+    s_pair_qr = lv_qrcode_create(w);
+    lv_qrcode_set_size(s_pair_qr, 240);
+    lv_qrcode_set_dark_color(s_pair_qr, lv_color_black());
+    lv_qrcode_set_light_color(s_pair_qr, lv_color_white());
+    lv_obj_center(s_pair_qr);
+    put(text(s_pair, 344, 50, 370, F_L, C_TEXT), "Add this Panel");
+    lv_obj_t *l = text(s_pair, 344, 104, 0, F_M, C_DIM);
+    lv_obj_set_width(l, 366);
+    put(l, "Scan this with your phone, or enter the code at nuvoxel.com/hardware");
+    s_pair_code = text(s_pair, 344, 200, 370, F_L, C_TEXT);
+    button_at(s_pair, 344, 266, 140, 64, "Not now", C_LINE, on_later, 0);
+    show(s_pair, false);
+}
+static void draw_pair(void)
+{
+    static char was[sizeof(s_n.code)];
+    if (s_n.code[0] && strcmp(was, s_n.code)) {
+        char url[64];
+        snprintf(url, sizeof(url), "https://nuvoxel.com/hardware?pair=%s", s_n.code);
+        lv_qrcode_update(s_pair_qr, url, strlen(url));
+        put(s_pair_code, s_n.code);
+        strcpy(was, s_n.code);
+    }
+    show(s_pair, s_n.code[0] && !s_pair_later && !s_open);
+}
+
+static void draw(void)
+{
+    char t[256];
+    if (s_v->bays * 2 != s_tiles) make_tiles(s_v->bays * 2);
+    int full = 0, unused = 0;
+    for (int i = 0; i < s_tiles; i++) {
+        const shelf_slot_t *s = &s_v->slot[i];
+        const shelf_bay_t *b = &s_v->bay[i / 2];
+        tile_t *k = &s_tile[i];
+        bool is_full = s->state == SL_FULL, off = s->state == SL_OFFLINE;
+        full += is_full;
+        unused += s->off;
+        snprintf(t, sizeof(t), s->label[0] ? "%d  %s" : "%d", i + 1, s->label);
+        put(k->num, t);
+        lv_obj_set_style_bg_color(k->box, is_full ? C_TILE : C_EMPTY, 0);
+        lv_obj_set_style_border_color(k->box, s->located ? C_BLUE : off ? C_WARN : is_full ? C_TILE : C_LINE, 0);
+        show(k->color, is_full && (s->has_color || s_tiles <= 8));
+        if (s_tiles <= 8) spool_color(k->color, s);
+        else lv_obj_set_style_bg_color(k->color, lv_color_make(s->r, s->g, s->b), 0);
+        put(k->mat, off ? (b->online ? "No sensor" : "Offline") : !is_full ? "" : s->material[0] ? s->material : s->tagged && !s->looked_up && s_n.cloud ? "Reading" : "Spool");
+        put(k->name, s->off && !off ? "Not used" : !is_full ? "" : s->name[0] ? full_name(s) : !s->tagged ? (b->unplaced ? "Which slot is its tag in?" : s->plain ? "No tag" : "No tag read") : s->looked_up ? "Unknown tag" : s->uid);
+        if (k->info) { if (is_full) info_text(&s->info, s_tiles <= 2, t, sizeof(t)); else t[0] = 0; put(k->info, t); }
+        lv_obj_set_style_text_color(k->mat, off ? C_WARN : C_TEXT, 0);
+    }
+    if (s_v->note[0]) put(s_title, s_v->note);
+    else { snprintf(t, sizeof(t), "%d of %d slots full", full, s_tiles - unused); put(s_title, s_tiles ? t : "NuVoxel Panel"); }
+    lv_obj_set_style_text_color(s_title, s_v->note[0] ? C_WARN : C_TEXT, 0);
+
+    if (s_n.code[0]) { snprintf(t, sizeof(t), "Pair at nuvoxel.com: %s", s_n.code); put(s_net, t); }
+    else put(s_net, s_n.cloud ? s_n.ip : s_n.ip[0] ? (s_n.trying ? "Connecting to nuvoxel.com" : "nuvoxel.com not reached") : "No network");
+    lv_obj_set_style_text_color(s_net, s_n.code[0] ? C_TEXT : C_DIM, 0);
+
+    show(s_big, !s_tiles);
+    show(s_sub, !s_tiles);
+    if (!s_tiles) {
+        put(s_big, s_n.code[0] ? s_n.code : !s_v->power ? "No shelf power" : "No bay boards");
+        put(s_sub, s_n.code[0] ? "Enter this code at nuvoxel.com to add the shelf" :
+                   !s_v->power ? "Plug the 5 V supply into the breakout" : "Plug the first bay board into CHAIN A");
+    }
+    draw_card();
+    draw_pair();
+}
+
+static void tick(lv_timer_t *t)
+{
+    (void)t;
+    shelf_net_t n = {0};
+    shelf_net(&n);
+    static uint64_t was;                              // a spool moved, or something to say: light the screen
+    static uint32_t since;                            // on the network without nuvoxel.com
+    if (n.cloud || !n.ip[0]) since = 0;
+    else if (!since) since = lv_tick_get() | 1;
+    n.trying = since && lv_tick_elaps(since) < 45000;
+    static uint32_t said;
+    if (s_open && said != shelf_print_version()) {
+        said = shelf_print_version();
+        if (!lv_obj_has_flag(s_pick, LV_OBJ_FLAG_HIDDEN)) draw_pick();
+        if (s_printed) draw_card();
+    }
+    if (shelf_version() == s_seen && !memcmp(&n, &s_n, sizeof(n))) return;
+    s_n = n;
+    shelf_view(s_v);
+    s_seen = s_v->version;
+    uint64_t now = 0;
+    for (int i = 0; i < s_v->bays * 2; i++) now |= (uint64_t)(s_v->slot[i].state == SL_FULL) << i;
+    if (now != was || s_v->note[0]) lv_display_trigger_activity(NULL);
+    was = now;
+    draw();
+}
+
+static void on_settings(lv_event_t *e) { ((void (*)(void))lv_event_get_user_data(e))(); }
+
+void shelf_ui_build(lv_obj_t *scr, void (*settings)(void))
+{
+    s_v = calloc(1, sizeof(*s_v));
+    fonts();
+    F_XL = lv_tiny_ttf_create_data_ex(mmk_roboto_medium, mmk_roboto_medium_len, 80, LV_FONT_KERNING_NONE, 32);
+    lv_obj_set_style_bg_color(scr, C_BG, 0);
+    lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    s_title = text(scr, 14, 14, 408, F_M, C_TEXT);
+    s_net = text(scr, 424, 17, 262, F_S, C_DIM);
+    button_at(scr, 698, 6, 92, 42, "Settings", C_TILE, on_settings, (intptr_t)settings);
+    lv_obj_set_style_text_align(s_net, LV_TEXT_ALIGN_RIGHT, 0);
+    s_grid = box(scr, 0, BAR, W, H - BAR, C_BG, 0);
+    s_big = text(scr, 0, 170, W, F_XL, C_TEXT);
+    s_sub = text(scr, 0, 280, W, F_M, C_DIM);
+    lv_obj_set_style_text_align(s_big, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_align(s_sub, LV_TEXT_ALIGN_CENTER, 0);
+    make_pair(scr);
+    make_card(lv_obj_get_screen(scr));                      // over the settings too: they open it
+    s_kb = lv_keyboard_create(lv_layer_top());
+    lv_obj_set_size(s_kb, W, 214);
+    lv_obj_align(s_kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+    // Its symbols (backspace, OK, arrows) are not in Roboto.
+    static lv_font_t *f;
+    f = lv_tiny_ttf_create_data_ex(mmk_roboto_regular, mmk_roboto_regular_len, 24, LV_FONT_KERNING_NONE, 64);
+    if (f) f->fallback = &lv_font_montserrat_24;
+    lv_obj_set_style_text_font(s_kb, f ? f : &lv_font_montserrat_24, LV_PART_ITEMS);
+    lv_obj_add_event_cb(s_kb, on_kb, LV_EVENT_ALL, NULL);
+    show(s_kb, false);
+    tick(NULL);
+    lv_timer_create(tick, 250, NULL);
+}

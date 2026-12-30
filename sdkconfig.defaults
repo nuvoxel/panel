@@ -43,6 +43,7 @@ CONFIG_LV_FONT_MONTSERRAT_14=y
 CONFIG_LV_FONT_MONTSERRAT_24=y
 CONFIG_LV_USE_TINY_TTF=y
 CONFIG_LV_USE_SNAPSHOT=y
+CONFIG_LV_USE_QRCODE=y
 
 # backbox-poe: internal EMAC + external RMII PHY (IP101GA).
 CONFIG_ETH_USE_ESP32_EMAC=y
@@ -57,6 +58,7 @@ CONFIG_LWIP_MAX_SOCKETS=12
 # USB Host (P4 HS OTG on the ws43's native USB-C #1) toward the Z1.
 CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024
 CONFIG_USB_HOST_HW_BUFFER_BIAS_BALANCED=y
+CONFIG_USB_HOST_HUBS_SUPPORTED=y
 
 # ── Firmware updates (main/ota.c) ────────────────────────────────────────────
 # A new image boots "pending verify" and is marked valid once the screen, the HTTP

@@ -21,6 +21,10 @@ typedef struct {
 } link_ops_t;
 extern const link_ops_t link_usb, link_tcp;   // those compiled in (Kconfig FILLA_PANEL_Z1_LINK_*)
 
+// USB: a device is open that may be a Makera, and it has answered as one.
+bool link_usb_open(void);
+void link_usb_proven(void);
+
 void link_start(link_rx_cb_t rx, link_state_cb_t state);
 bool link_is_up(void);
 // Close the link and open it again (the USB device is re-claimed; the TCP

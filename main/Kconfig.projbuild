@@ -17,6 +17,13 @@ menu "FillaPanel"
         help
             How much recent log text the panel keeps in PSRAM to serve over HTTP.
 
+    config FILLA_PANEL_SHELF
+        bool "Run a shelf on the J7 breakout (main/shelf)"
+        depends on IDF_TARGET_ESP32P4
+        default y
+        help
+            Found while running: a Panel with no shelf shows and does nothing of it.
+
     config FILLA_PANEL_WIFI_SETUP
         bool "Set up the Wi-Fi from a phone (relay/main/relay_wifi.c)"
         default n

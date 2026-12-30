@@ -16,7 +16,12 @@
 // Physical access to the console is the authority here, so no token is asked. The
 // Wi-Fi password and the token are never echoed. These are the panel's settings;
 // nothing here sends anything to the machine.
+#include <stdlib.h>
+#include "usb_port.h"
+#include "usb_printer.h"
+#include "usb_scanner.h"
 #include "console.h"
+#include "fiq_report.h"
 #include "sdkconfig.h"
 
 #if CONFIG_FILLA_PANEL_CONSOLE
@@ -101,6 +106,30 @@ static int cmd_hostname(int argc, char **argv)
     char h[40];
     panel_id_hostname(h, sizeof(h));
     printf("hostname %s (DHCP uses it from the next lease)\n", h);
+    return 0;
+}
+
+static int cmd_nuvoxel(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "report")) { char *js = fiq_report_caps_json(); printf("%s\n", js ? js : "nothing"); cJSON_free(js); return 0; }
+    if (argc != 2 || strcmp(argv[1], "register")) { printf("usage: nuvoxel report|register\n"); return 1; }
+    fiq_report_register_again();
+    printf("registering again\n");
+    return 0;
+}
+
+static int cmd_usb(int argc, char **argv)
+{
+    char m[120];
+    if (argc == 2 && !strcmp(argv[1], "test")) { usb_printer_test(m, sizeof(m)); printf("%s\n", m); return 0; }
+    if (argc == 3 && !strcmp(argv[1], "width")) { usb_printer_width(atoi(argv[2])); return 0; }
+    if (argc == 3 && !strcmp(argv[1], "code")) { usb_scanner_code(argv[2]); return 0; }
+    if (argc != 1) { printf("usage: usb | usb test | usb width <dots> | usb code <barcode>\n"); return 1; }
+    usb_info_t u[USB_DEVS];
+    int n = usb_port_list(u);
+    if (!n) printf("nothing is plugged in\n");
+    for (int i = 0; i < n; i++) printf("%04X:%04X %s \"%s\" \"%s\" serial \"%s\": %s%s%s\n", u[i].vid, u[i].pid, usb_kind_key(u[i].kind),
+                                       u[i].maker, u[i].name, u[i].serial, u[i].working ? "working" : "not in use", u[i].note[0] ? ", " : "", u[i].note);
     return 0;
 }
 
@@ -199,6 +228,8 @@ void console_start(void)
         { .command = "wifi",     .help = "wifi | wifi set <ssid> [password] | wifi clear  (the PANEL's Wi-Fi)", .func = cmd_wifi },
         { .command = "token",    .help = "token set <token> | token clear  (HTTP API admin token)", .func = cmd_token },
         { .command = "hostname", .help = "hostname <name> | hostname auto", .func = cmd_hostname },
+        { .command = "nuvoxel",  .help = "nuvoxel report|register  (what nuvoxel.com is told; register again, for a new token)", .func = cmd_nuvoxel },
+        { .command = "usb",      .help = "usb | usb test | usb width <dots> | usb code <barcode>  (what is plugged in; a test label; as if scanned)", .func = cmd_usb },
         { .command = "pair",     .help = "pair [accept|forget|name <name>|wifi-ip <ip>]", .func = cmd_pair },
         { .command = "gamepad",  .help = "gamepad | gamepad pair | gamepad forget  (the Bluetooth pad)", .func = cmd_gamepad },
         { .command = "update",   .help = "update | update check | update install [unofficial]  (releases on GitHub)", .func = cmd_update },

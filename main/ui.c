@@ -29,6 +29,8 @@
 #include "halo.h"
 #include "gamepad.h"
 #include "lp.h"
+#include "usb_port.h"
+#include "usb_printer.h"
 #include "crash.h"
 #include "esp_timer.h"
 #include "esp_system.h"
@@ -43,6 +45,9 @@
 #include <math.h>
 #include "esp_log.h"
 #include "sdkconfig.h"
+#if CONFIG_FILLA_PANEL_SHELF
+#include "shelf_ui.h"
+#endif
 #if CONFIG_FILLA_PANEL_WIFI_SETUP
 #include "relay.h"
 #endif
@@ -801,7 +806,7 @@ static const char *job_name(const panel_model_t *m)
 }
 
 // ── State ───────────────────────────────────────────────────────────────────
-typedef enum { SCR_CONN = 0, SCR_IDLE, SCR_RUN, SCR_CHANGE, SCR_ALARM, SCR_LINKED, SCR_SETUP, SCR_N } scr_t;
+typedef enum { SCR_CONN = 0, SCR_IDLE, SCR_RUN, SCR_CHANGE, SCR_ALARM, SCR_LINKED, SCR_SETUP, SCR_SHELF, SCR_N } scr_t;
 
 static const machine_adapter_t *s_adapter;
 static lv_obj_t *s_root;
@@ -880,6 +885,7 @@ static void strip(lv_obj_t *parent, int x, int y, int w, int h, int n, const cha
     }
 }
 
+static void bar_shown(void);
 static void open_settings(lv_event_t *e);
 static void open_controls(lv_event_t *e);
 static void open_choose(lv_event_t *e);
@@ -1253,7 +1259,7 @@ static void update_status_bar(const panel_model_t *m, const char *state, uint32_
         snprintf(b, sizeof(b), "Update ready \xC2\xB7 %s", m->sys_msg);
         line1 = warn;
     } else {
-        if (mc_is(MC_NONE)) strlcpy(b, "NuVoxel Panel", sizeof(b));
+        if (mc_is(MC_NONE) || (mc_is(MC_USB) && !mc_has_machine(m))) strlcpy(b, "NuVoxel Panel", sizeof(b));
         else snprintf(b, sizeof(b), "Panel for %s", m->machine_name);
     }
     set_text(s_sb_name, b);
@@ -1270,7 +1276,7 @@ static void update_status_bar(const panel_model_t *m, const char *state, uint32_
     set_text(s_sb_app, b);
     set_vis(s_sb_app, m->client);
     set_vis(s_sb_app_i, m->client);
-    bool usb = !strncmp(m->link_desc, "USB", 3), direct = mc_is(MC_USB) || mc_is(MC_NET);
+    bool usb = !strncmp(m->link_desc, "USB", 3), direct = mc_has_machine(m);
     set_vis(s_sb_link_i, direct);
     set_vis(s_sb_link, direct);
     set_text(s_sb_link_i, usb ? G_PLUG : G_WIFI);
@@ -1321,12 +1327,12 @@ static void update_status_bar(const panel_model_t *m, const char *state, uint32_
 static void refresh_conn(const panel_model_t *m)
 {
     char b[160];
-    bool none = mc_is(MC_NONE);
+    bool unplugged = mc_is(MC_USB) && !mc_has_machine(m), none = mc_is(MC_NONE) || unplugged;
     set_vis(s_cn_pick, none);
     // The paired machine's name once known ("Looking for Makera_Z1P_000123").
     const char *name = strcmp(m->machine_name, "Machine") ? m->machine_name : s_adapter->display_name;
     if (none) {
-        snprintf(b, sizeof(b), "No machine chosen");
+        snprintf(b, sizeof(b), unplugged ? "No machine connected" : "No machine chosen");
         set_text(s_cn_icon, G_INFO);
     } else if (m->link == PM_LINK_DOWN) {
         snprintf(b, sizeof(b), "Looking for the %s", name);
@@ -1755,7 +1761,9 @@ static void build_splash(void)
     lv_obj_t *name = lbl(s_sp, T_HEAD, C_TEXT, "NuVoxel Panel");
     lv_obj_align(name, LV_ALIGN_TOP_MID, 0, Y(238));
     char b[64];
-    if (mc_is(MC_USB) || mc_is(MC_NET))
+    panel_model_t pm;
+    panel_model_snapshot(&pm);
+    if (mc_has_machine(&pm))
         snprintf(b, sizeof(b), "Firmware %s  \xC2\xB7  %s", esp_app_get_description()->version, s_adapter->display_name);
     else snprintf(b, sizeof(b), "Firmware %s", esp_app_get_description()->version);
     lv_obj_t *ver = lbl(s_sp, T_BODY, C_MUTED, b);
@@ -1855,8 +1863,8 @@ static lv_obj_t *text_block(lv_obj_t *parent, int x, int y, int w)
 }
 
 // ── pages ──
-enum { PG_DISPLAY, PG_NETWORK, PG_MACHINE, PG_PRINTER, PG_DIAG, PG_FIRMWARE, PG_ABOUT, PG_N };
-static const char *const PG_NAME[PG_N] = {"Display", "Network", "Machine", "Printer", "Diagnostics", "Firmware", "About"};
+enum { PG_DISPLAY, PG_NETWORK, PG_SHELF, PG_MACHINE, PG_PRINTER, PG_DIAG, PG_FIRMWARE, PG_ABOUT, PG_N };
+static const char *const PG_NAME[PG_N] = {"Display", "Network", "Shelf", "Machine", "Printer", "Diagnostics", "Firmware", "About"};
 #define RAIL_X  PAD
 #define RAIL_W  L(180, 84)
 #define PG_X    (RAIL_X + RAIL_W + PAD)
@@ -1876,6 +1884,23 @@ static void show_page(int p)
         lv_obj_set_style_bg_opa(s_tab[i], i == p ? OPA_SURFACE_PRESS : OPA_SURFACE, 0);
     }
     if (p == PG_FIRMWARE) update_list_now();
+}
+
+// The tabs, without the one about a shelf when there is none.
+static void rail(void)
+{
+#if CONFIG_FILLA_PANEL_SHELF
+    bool shelf = shelf_present();
+#else
+    bool shelf = false;
+#endif
+    const int step = shelf ? 45 : L(52, 26);
+    for (int i = 0, n = 0; i < PG_N; i++) {
+        set_vis(s_tab[i], i != PG_SHELF || shelf);
+        lv_obj_set_y(s_tab[i], PG_Y + n * step);
+        lv_obj_set_height(s_tab[i], step - L(5, 2));
+        n += i != PG_SHELF || shelf;
+    }
 }
 
 static void tab_cb(lv_event_t *e) { show_page((int)(intptr_t)lv_event_get_user_data(e)); }
@@ -2728,7 +2753,7 @@ static void refresh_machine(const panel_model_t *m)
 }
 
 // ── Printer: a Bluetooth label printer (lp.c) ──
-static lv_obj_t *s_lp_info, *s_lp_pair, *s_lp_forget, *s_lp_test, *s_lp_msg;
+static lv_obj_t *s_lp_info, *s_lp_pair, *s_lp_forget, *s_lp_test, *s_lp_msg, *s_up_info, *s_up_test, *s_up_width;
 
 static void lp_pair_cb(lv_event_t *e)
 {
@@ -2754,6 +2779,15 @@ static void lp_test_cb(lv_event_t *e)
     msg(s_lp_msg, m, ok ? C_GREEN : C_WARN);
 }
 
+static void up_test_cb(lv_event_t *e)
+{
+    (void)e;
+    char m[120];
+    bool ok = usb_printer_test(m, sizeof(m));
+    msg(s_lp_msg, m, ok ? C_GREEN : C_WARN);
+}
+static void up_width_cb(lv_event_t *e) { (void)e; usb_printer_width(0); }
+
 static void build_printer(lv_obj_t *pg)
 {
     lv_obj_set_pos(lbl(pg, T_CAPTION, C_MUTED, "LABEL PRINTER"), 0, 0);
@@ -2762,7 +2796,11 @@ static void build_printer(lv_obj_t *pg)
     s_lp_pair = button(pg, 0, Y(150), L(w, PG_W), Y(52), "Pair printer", lp_pair_cb);
     s_lp_test = button(pg, w + X(12), Y(150), w, Y(52), "Test label", lp_test_cb);
     s_lp_forget = button(pg, 2 * (w + X(12)), Y(150), w, Y(52), "Forget", lp_forget_cb);
-    s_lp_msg = text_block(pg, 0, Y(214), PG_W);
+    s_lp_msg = text_block(pg, 0, Y(210), PG_W);
+    lv_obj_set_pos(lbl(pg, T_CAPTION, C_MUTED, "USB PORT"), 0, Y(240));
+    s_up_info = text_block(pg, 0, Y(262), PG_W - w - X(12));
+    s_up_test = button(pg, 2 * (w + X(12)), Y(240), w, Y(48), "Test label", up_test_cb);
+    s_up_width = button(pg, 2 * (w + X(12)), Y(296), w, Y(48), "Label width", up_width_cb);
 }
 
 static void refresh_printer(void)
@@ -2786,6 +2824,23 @@ static void refresh_printer(void)
     set_vis(s_lp_pair, !p.searching);
     set_vis(s_lp_test, p.paired && !p.searching);
     set_vis(s_lp_forget, p.paired);
+
+    usb_info_t u[USB_DEVS];
+    int n = usb_port_list(u), at = 0;
+    usb_printer_info_t up;
+    usb_printer_info(&up);
+    strcpy(b, "Nothing plugged in. A label printer or a barcode scanner works here.");
+    for (int i = 0; i < n && at < (int)sizeof(b); i++) {
+        static const char *const what[] = {"Unknown USB device", "Machine", "Label printer", "Barcode scanner", "Hub"};
+        bool pr = u[i].kind == USB_PRINTER && up.connected;
+        const char *name = pr ? up.name : u[i].name[0] ? u[i].name : u[i].maker;
+        at += snprintf(b + at, sizeof(b) - (size_t)at, "%s%s%s%s", at ? "\n" : "", what[u[i].kind == USB_MAKERA && !u[i].working ? 0 : u[i].kind], name[0] ? ": " : "", name);
+        if (at < (int)sizeof(b) && pr) at += snprintf(b + at, sizeof(b) - (size_t)at, ", %d mm. %s", (up.width_dots * 254 / up.dpi + 5) / 10, up.printing ? "Printing" : up.note);
+        else if (at < (int)sizeof(b) && u[i].note[0]) at += snprintf(b + at, sizeof(b) - (size_t)at, ". %s", u[i].note);
+    }
+    set_text(s_up_info, b);
+    set_vis(s_up_test, up.connected);
+    set_vis(s_up_width, up.connected && strcmp(up.language, "ZPL"));      // a Zebra says how wide it is
 }
 
 // ── Diagnostics: reconnect to the machine, restart the panel ──
@@ -3264,6 +3319,7 @@ static void build_settings(void)
     build_display(s_pg[PG_DISPLAY]);
     build_network(s_pg[PG_NETWORK]);
     build_machine(s_pg[PG_MACHINE]);
+    rail();
     build_printer(s_pg[PG_PRINTER]);
     build_diag(s_pg[PG_DIAG]);
     build_firmware(s_pg[PG_FIRMWARE]);
@@ -3316,8 +3372,10 @@ static void open_settings(lv_event_t *e)
     prefs_get(&p);
     lv_slider_set_value(s_d_slider, p.brightness, LV_ANIM_OFF);
     display_show(&p);
+    rail();
     show_page(PG_DISPLAY);
     set_vis(s_set, true);
+    bar_shown();
 }
 
 static void refresh_settings(const panel_model_t *m)
@@ -3327,6 +3385,9 @@ static void refresh_settings(const panel_model_t *m)
     switch (s_page) {
         case PG_NETWORK:  refresh_network(m); break;
         case PG_MACHINE:  refresh_machine(m); break;
+#if CONFIG_FILLA_PANEL_SHELF
+        case PG_SHELF:    shelf_ui_bays_refresh(); break;
+#endif
         case PG_PRINTER:  refresh_printer(); break;
         case PG_DIAG:     refresh_diag(m); break;
         case PG_FIRMWARE: refresh_firmware(); break;
@@ -3346,9 +3407,33 @@ static void touch_log_cb(lv_event_t *e)
              o == s_sb ? "status bar" : o ? "a control" : "nothing");
 }
 
+// The shelf's page has a bar of its own, with the way to the settings on it.
+static void bar_shown(void)
+{
+    set_vis(s_sb, s_cur_scr != SCR_SHELF || !lv_obj_has_flag(s_set, LV_OBJ_FLAG_HIDDEN));
+}
+
+#if CONFIG_FILLA_PANEL_SHELF
+static void shelf_settings(void) { open_settings(NULL); }
+
+// The shelf is what a Panel shows while its machine wants nothing.
+static bool shelf_home(scr_t s)
+{
+    if (!shelf_present() || (s != SCR_CONN && s != SCR_IDLE && s != SCR_SETUP)) return false;
+    if (!s_scr[SCR_SHELF]) {
+        s_scr[SCR_SHELF] = page();
+        lv_obj_move_background(s_scr[SCR_SHELF]);           // under the settings and the overlays
+        shelf_ui_build(s_scr[SCR_SHELF], shelf_settings);
+        shelf_ui_bays(s_pg[PG_SHELF], PG_W, PG_H);
+    }
+    return true;
+}
+#endif
+
 static void refresh(lv_timer_t *timer)
 {
     (void)timer;
+    bar_shown();
     panel_model_t m;
     panel_model_snapshot(&m);
     // Ages and the demo's creeping values change every tick; redraw at least once a second.
@@ -3367,6 +3452,9 @@ static void refresh(lv_timer_t *timer)
     else if (m.state == PM_RUNNING || m.state == PM_HOLD || m.state == PM_PAUSED || m.state == PM_WAITING) s = SCR_RUN;
     else s = SCR_IDLE;
 
+#if CONFIG_FILLA_PANEL_SHELF
+    if (shelf_home(s)) s = SCR_SHELF;
+#endif
     uint32_t fg = C_TEXT, dotc = C_MUTED;
     const char *state;
     if (mc.kind == MC_NONE) state = "No machine";
@@ -3379,6 +3467,7 @@ static void refresh(lv_timer_t *timer)
     if (s == SCR_CONN || s == SCR_LINKED) if (refresh_setup(&m)) { s = SCR_SETUP; state = "Setup"; }
 #endif
     switch (s) {
+    case SCR_SHELF: state = "Shelf"; set_ground(UINT32_MAX); break;
     case SCR_SETUP: set_ground(UINT32_MAX); break;
     case SCR_LINKED: set_ground(UINT32_MAX); state = refresh_linked(m.machine_name, sizeof(m.machine_name), &dotc); break;
     case SCR_CHANGE: {
@@ -3434,6 +3523,9 @@ void ui_start(lv_display_t *disp, const machine_adapter_t *adapter)
 
     refresh(NULL);
     lv_timer_create(refresh, 200, NULL);
+#if CONFIG_FILLA_PANEL_SHELF
+    shelf_ui_codes();
+#endif
     lv_indev_t *in = lv_indev_get_next(NULL);
     if (in) {
         lv_indev_add_event_cb(in, touch_log_cb, LV_EVENT_PRESSED, in);

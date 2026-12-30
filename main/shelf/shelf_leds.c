@@ -1,0 +1,63 @@
+// The tape along the front of the shelf: each full slot shows its spool's color, dim, and
+// a slot somebody is looking for blinks white. 60 LEDs a meter, 158 mm a bay, so a bay is
+// not a whole number of LEDs: each is found from its millimeters.
+#include "shelf.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "led_strip.h"
+#include "prefs.h"
+#include "psram_task.h"
+
+#define PIN_LEDS  22                  // through the breakout's 74AHCT
+#define BAY_UM    158000
+#define LED_UM    16667
+#define LEDS_MAX  (BAYS_MAX * BAY_UM / LED_UM + 1)
+#define SHOW_PCT  12                  // colors: a 5 V 4 A supply feeds 7 bays
+#define FIND_PCT  60                  // one slot at a time
+
+static led_strip_handle_t s_strip;
+
+static void task(void *arg)
+{
+    (void)arg;
+    shelf_view_t *v = heap_caps_calloc(1, sizeof(*v), MALLOC_CAP_SPIRAM);
+    uint32_t seen = 0;
+    bool finding = false, power = false;
+    for (int tick = 0; v; tick++, vTaskDelay(pdMS_TO_TICKS(100))) {
+        if (shelf_version() == seen && !finding && tick % 50) continue;     // refreshed now and then: the tape can be plugged in later
+        shelf_view(v);
+        seen = v->version;
+        finding = false;
+        if (!v->power && !power) continue;
+        power = v->power;
+        prefs_t p;
+        prefs_get(&p);
+        for (int i = 0; i < LEDS_MAX; i++) {
+            int slot = (int)((int64_t)i * LED_UM + LED_UM / 2) / (BAY_UM / 2);
+            uint32_t r = 0, g = 0, b = 0;
+            if (slot < v->bays * 2 && power) {
+                const shelf_slot_t *s = &v->slot[slot];
+                if (s->located) {
+                    finding = true;
+                    r = g = b = tick % 6 < 4 ? 255 * FIND_PCT / 100 : 0;
+                } else if (s->state == SL_FULL && s->has_color) {
+                    r = s->r * SHOW_PCT * p.halo / 10000; g = s->g * SHOW_PCT * p.halo / 10000; b = s->b * SHOW_PCT * p.halo / 10000;
+                }
+            }
+            led_strip_set_pixel(s_strip, i, r, g, b);
+        }
+        led_strip_refresh(s_strip);
+    }
+    vTaskDelete(NULL);
+}
+
+void leds_start(void)
+{
+    led_strip_config_t c = {.strip_gpio_num = PIN_LEDS, .max_leds = LEDS_MAX, .led_pixel_format = LED_PIXEL_FORMAT_GRB, .led_model = LED_MODEL_WS2812};
+    led_strip_rmt_config_t r = {.clk_src = RMT_CLK_SRC_DEFAULT, .resolution_hz = 10 * 1000 * 1000, .mem_block_symbols = 1024, .flags.with_dma = true};
+    if (led_strip_new_rmt_device(&c, &r, &s_strip) != ESP_OK) { ESP_LOGE("leds", "the LED tape's output did not start"); return; }
+    led_strip_clear(s_strip);
+    psram_task(task, "leds", 4096, NULL, 2, NULL);
+}

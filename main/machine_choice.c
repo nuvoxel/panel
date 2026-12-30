@@ -47,6 +47,10 @@ void mc_init(void)
 
 void mc_get(mc_machine_t *out) { lock(); *out = s_cur; unlock(); }
 bool mc_is(mc_kind_t kind) { lock(); bool is = s_cur.kind == kind; unlock(); return is; }
+bool mc_has_machine(const panel_model_t *m)
+{
+    return mc_is(MC_NET) || (mc_is(MC_USB) && (m->link == PM_LINK_UP || m->pair != PM_PAIR_NONE || m->paired_name[0]));
+}
 
 bool mc_through_panel(const char *id, char *name, size_t n)
 {

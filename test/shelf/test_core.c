@@ -1,0 +1,333 @@
+// The controller's own shelf_core.c against bay boards simulated here: numbering, blank
+// and out-of-date boards, restarts, lost frames, tags and slots.
+#include "check.h"
+#include "../../main/shelf/shelf_core.c"
+int g_fail, g_run;
+int64_t g_us;
+const uint8_t BAY_IMAGE[4] = {1, 2, 3, 4}, BAY_IMAGE_END[1];
+
+// ── flash that remembers ─────────────────────────────────────────────────────
+static struct { char k[16]; size_t n; uint8_t d[400]; } kv[64];
+static int writes;
+int nvs_get_blob(nvs_handle_t h, const char *k, void *d, size_t *n)
+{
+    (void)h;
+    for (int i = 0; i < 64; i++) if (!strcmp(kv[i].k, k)) { if (*n < kv[i].n) return 1; memcpy(d, kv[i].d, kv[i].n); *n = kv[i].n; return 0; }
+    return 1;
+}
+int nvs_set_blob(nvs_handle_t h, const char *k, const void *d, size_t n)
+{
+    (void)h; writes++;
+    assert(n <= sizeof(kv[0].d));
+    for (int i = 0; i < 64; i++) if (!kv[i].k[0] || !strcmp(kv[i].k, k)) { strcpy(kv[i].k, k); memcpy(kv[i].d, d, n); kv[i].n = n; return 0; }
+    return 1;
+}
+
+// ── the boards ───────────────────────────────────────────────────────────────
+typedef struct { uint8_t uid[8], len; bool in, sent, waiting, seen; int slot; uint32_t asked; } ftag_t;
+static uint32_t paint[2][SP_CHAIN_MAX][2][4]; static bool no_color;
+typedef struct {
+    bool blank, other, passing; uint8_t fw, node; uint32_t id, boot, sec; ftag_t t[4]; bool occ[2]; int keysets; sp_rx_t rx; uint8_t buf[SP_KEYS_LEN];
+} board_t;
+static board_t ch[2][SP_CHAIN_MAX];
+static int len_[2], drop, frames, programmed, cloned;
+static bool sel[2], can, power = true, never_read;
+static int poor_reads;                                      // this many come without the first two sectors
+static bus_frame_t fq[4096]; static int fi, fo;
+
+static void up(uint32_t id, bool ext, const uint8_t *d, int n)
+{
+    if (drop && ++frames % drop == 0) return;
+    bus_frame_t f = {.id = id, .ext = ext, .len = (uint8_t)n};
+    memcpy(f.d, d, (size_t)n);
+    fq[fi++ % 4096] = f;
+}
+static void up_msg(board_t *b, uint8_t type, const uint8_t *p, int n)
+{
+    sp_tx_t t; uint8_t d[8]; int k;
+    sp_tx_begin(&t, type, p, (uint16_t)n);
+    while ((k = sp_tx_next(&t, d)) > 0) up(SP_ID(SP_K_MSG_UP, b->node), false, d, k);
+}
+static bool dio_low(int c, int i) { return i == 0 ? sel[c] : ch[c][i - 1].passing && !ch[c][i - 1].blank; }
+static bool alive(const board_t *b) { return power && !b->blank && !b->other && now_ms() > b->boot; }
+static void b_ack(board_t *b, uint8_t c, uint8_t r, uint8_t a)
+{ uint8_t d[8] = {c, r, a, b->fw, (uint8_t)b->id, (uint8_t)(b->id >> 8), (uint8_t)(b->id >> 16), (uint8_t)(b->id >> 24)}; up(SP_ID(SP_K_ACK, b->node), false, d, 8); }
+static void tag_msg(board_t *b, ftag_t *t, int units)
+{
+    static uint8_t m[SP_MSG_MAX];
+    sp_tag_t h = {.type = t->len == 4 ? SP_TAG_MIFARE_CLASSIC : SP_TAG_NTAG, .uid_len = t->len, .units = (uint8_t)units, .ok = 0xFFFF};
+    if (t->len == 4 && units == 16 && poor_reads) { poor_reads--; h.ok = 0xFFFC; }
+    int n = t->len == 4 ? 768 : 540;
+    if (t->len == 7) {
+        m[SP_TAG_HDR + 12] = 0xE1; m[SP_TAG_HDR + 14] = 0x3E;                // an NTAG215
+        if (poor_reads) { poor_reads--; h.units = 1; n = 4; }
+    }
+    memcpy(h.uid, t->uid, 8);
+    sp_tag_pack(&h, m);
+    up_msg(b, SP_MSG_TAG, m, SP_TAG_HDR + n);
+    t->sent = true;
+}
+static void run_boards(void)
+{
+    uint32_t now = now_ms();
+    for (int c = 0; c < 2; c++) for (int i = 0; i < len_[c]; i++) {
+        board_t *b = &ch[c][i];
+        if (!alive(b) || now - b->sec < 1000) continue;
+        b->sec = now;
+        bool next = i + 1 < len_[c];
+        uint8_t d[8];
+        if (!b->node) {
+            sp_hello_t h = {b->id, SP_VERSION, b->fw, next, 0};
+            sp_hello_pack(&h, d); up(SP_HELLO_ID(b->id), true, d, 8);
+            continue;
+        }
+        int n = 0;
+        for (int k = 0; k < 4; k++) {
+            ftag_t *t = &b->t[k];
+            if (!t->len) continue;
+            if (!t->in) { if (t->sent) { uint8_t m[9] = {t->len}; memcpy(m + 1, t->uid, 8); up_msg(b, SP_MSG_TAG_GONE, m, 9); } memset(t, 0, sizeof(*t)); continue; }
+            n++;
+            if (!t->seen) {
+                uint8_t m[SP_TAG_HDR];
+                sp_tag_t h = {.type = t->len == 4 ? SP_TAG_MIFARE_CLASSIC : SP_TAG_NTAG, .uid_len = t->len};
+                memcpy(h.uid, t->uid, 8);
+                sp_tag_pack(&h, m); up_msg(b, SP_MSG_TAG_SEEN, m, sizeof(m)); t->seen = true;
+            }
+            if (t->sent || never_read) continue;
+            if (t->len == 4 && !t->waiting) { uint8_t m[5]; memcpy(m, t->uid, 4); m[4] = 0; t->waiting = true; t->asked = now; up_msg(b, SP_MSG_NEED_KEYS, m, 5); }
+            else if (t->len != 4 || now - t->asked > 6000) tag_msg(b, t, t->len == 4 ? 1 : 135);
+        }
+        sp_state_t s = {.flags = (uint8_t)(b->occ[0] | b->occ[1] << 1 | 0x0C | (next ? 0 : SP_S_LAST)), .sensors = 0x0F, .mm = {50, 50}, .tags = (uint8_t)n, .fw = b->fw};
+        sp_state_pack(&s, d); up(SP_ID(SP_K_STATE, b->node), false, d, 8);
+    }
+}
+static void restart(board_t *b) { b->node = 0; b->passing = false; b->boot = now_ms() + 1500; for (int k = 0; k < 4; k++) b->t[k].sent = b->t[k].waiting = b->t[k].seen = false; }
+static void flash_it(board_t *b) { b->blank = b->other = false; b->fw = SP_BAY_FW; restart(b); g_us += 8000000; }
+
+void bus_init(void) {}
+void bus_start(void) {}
+void leds_start(void) {}
+bool bus_power(void) { return power; }
+void bus_enable(bool on) { can = on; }
+void bus_select(int c, bool on) { sel[c] = on; }
+bool bus_present(int c) { return len_[c] > 0; }
+bool bus_send(uint32_t id, const uint8_t *d, int n)
+{
+    if (!can) return false;
+    if (drop && ++frames % drop == 0) return true;
+    for (int c = 0; c < 2; c++) for (int i = 0; i < len_[c]; i++) {
+        board_t *b = &ch[c][i];
+        bool mine = b->node && SP_NODE(id) == b->node;
+        if (!alive(b) || (!mine && SP_NODE(id))) continue;
+        if (SP_KIND(id) == SP_K_MSG_DOWN) {
+            b->rx.buf = b->buf; b->rx.cap = sizeof(b->buf);
+            if (mine && sp_rx_frame(&b->rx, d, n) && b->rx.type == SP_MSG_KEYS)
+                for (int k = 0; k < 4; k++) if (b->t[k].waiting && !b->t[k].sent && !memcmp(b->t[k].uid, b->buf, 4)) { CHECK(b->buf[5] == 0xAB); b->keysets++; tag_msg(b, &b->t[k], 16); }
+            continue;
+        }
+        switch (d[0]) {
+        case SP_CMD_ENUM_BEGIN: b->node = 0; b->passing = false; break;
+        case SP_CMD_ASSIGN:
+            if ((b->node && b->node != d[1]) || !dio_low(c, i)) break;
+            b->node = d[1]; b_ack(b, SP_CMD_ASSIGN, 0, i + 1 < len_[c]);
+            break;
+        case SP_CMD_PASS: b->passing = d[1]; b_ack(b, SP_CMD_PASS, 0, 0); break;
+        case SP_CMD_ENUM_END: b->passing = false; break;
+        case SP_CMD_RESCAN: case SP_CMD_RESEND: for (int k = 0; k < 4; k++) b->t[k].sent = b->t[k].waiting = b->t[k].seen = false; break;
+        case SP_CMD_READ: for (int k = 0; k < 4; k++) if (!memcmp(b->t[k].uid, d + 1, 7)) b->t[k].sent = b->t[k].waiting = b->t[k].seen = false; break;
+        case SP_CMD_NO_KEYS: if (never_read) break; for (int k = 0; k < 4; k++) if (b->t[k].waiting && !b->t[k].sent && !memcmp(b->t[k].uid, d + 1, 4)) tag_msg(b, &b->t[k], 1); break;
+        case SP_CMD_COLOR: {
+            uint8_t m[SP_COLOR_LEN] = {d[1]};
+            memcpy(m + 2, paint[c][i][d[1]], 16);
+            if (!no_color) up_msg(b, SP_MSG_COLOR, m, sizeof(m));
+            break;
+        }
+        case SP_CMD_CLONE:
+            if (i + 1 >= len_[c]) { b_ack(b, SP_CMD_CLONE, SP_E_NO_NEXT, 0); break; }
+            if (!ch[c][i + 1].blank && !d[1]) { b_ack(b, SP_CMD_CLONE, SP_E_NOT_BLANK, 0); break; }
+            CHECK(b->fw == SP_BAY_FW);                 // never spreads an old one
+            cloned++; flash_it(&ch[c][i + 1]); b_ack(b, SP_CMD_CLONE, SP_OK, 0);
+            break;
+        }
+    }
+    return true;
+}
+bool bus_recv(bus_frame_t *f, int ms)
+{
+    run_boards();
+    if (fo == fi) { g_us += ms * 1000; return false; }
+    g_us += 500;
+    *f = fq[fo++ % 4096];
+    return true;
+}
+const char *bus_program(int c, const uint8_t *im, uint32_t n, bool force, bool *nb)
+{
+    (void)im; (void)n;
+    board_t *b = &ch[c][0];
+    *nb = !b->blank;
+    if (!b->blank && !force) { restart(b); return "it has other firmware on it"; }
+    programmed++; flash_it(b);
+    return NULL;
+}
+
+// ── nuvoxel.com ──────────────────────────────────────────────────────────────
+static bool online = true; static int posts, fail_posts; static cloud_result_t cq[64]; static int ci, co;
+void cloud_start(void) {}
+bool cloud_ready(void) { return online; }
+bool cloud_ask_keys(uint8_t node, const uint8_t uid[4], uint8_t set) { (void)set; cloud_result_t r = {.kind = CR_KEYS, .ok = true, .node = node, .len = 4}; memcpy(r.uid, uid, 4); memset(r.keys, 0xAB, 96); cq[ci++ % 64] = r; return true; }
+static cloud_color_t last_color; static int plain_posts;
+bool cloud_ask_scan(const sp_tag_t *t, const uint8_t *d, int n, const cloud_color_t *col, uint32_t card, uint8_t slot)
+{
+    (void)d; posts++; last_color = *col;
+    if (!t) {
+        CHECK(col->have && col->white[0]); plain_posts++;
+        cloud_result_t r = {.kind = CR_SCAN, .ok = !fail_posts || !fail_posts--, .card = card, .slot = slot, .has_color = true, .r = (uint8_t)(col->light[0] * 200 / col->white[0])};
+        cq[ci++ % 64] = r;
+        return true;
+    }
+    // On the bad cable the keys themselves can be lost, and the board then reads without them.
+    if (t->type == SP_TAG_MIFARE_CLASSIC && !drop) CHECK(t->units == 16 && n == 768);
+    cloud_result_t r = {.kind = CR_SCAN, .ok = !fail_posts || !fail_posts--, .len = t->uid_len, .has_color = true, .r = t->uid[0]};
+    memcpy(r.uid, t->uid, 8); snprintf(r.name, sizeof(r.name), "Spool %02X", t->uid[0]); strcpy(r.material, "PLA"); r.info.nozzle_min = 190; r.info.bed = 35; strcpy(r.info.code, "A00-R0"); strcpy(r.info.brand, "Bambu Lab");
+    cq[ci++ % 64] = r;
+    return true;
+}
+bool cloud_result(cloud_result_t *o) { if (co == ci) return false; *o = cq[co++ % 64]; return true; }
+
+// ── running it ───────────────────────────────────────────────────────────────
+static void run(int s)                                  // the body of task(), for s seconds
+{
+    static uint32_t second;
+    for (uint32_t t = now_ms(); now_ms() - t < (uint32_t)s * 1000;) {
+        pump(50);
+        cloud_result_t r; ask_t a;
+        while (cloud_result(&r)) on_cloud(&r);
+        while (xQueueReceive(s_cmds, &a, 0)) do_ask(&a);
+        if (s_want_enum) enumerate();
+        if (now_ms() - second > 1000) { second = now_ms(); every_second(); }
+        publish();
+    }
+}
+static void boot(void)
+{
+    s_n = 0; s_tried_n = 0; s_enum_at = 0; memset(s_card, 0, sizeof(s_card)); memset(s_on_chain, 0, sizeof(s_on_chain));
+    if (s_tags) memset(s_tags, 0, TAGS * sizeof(tag_t));
+    shelf_start(); can = s_power = true;
+    pump(1500); enumerate();
+}
+static void shelf(int a, int b) { memset(ch, 0, sizeof(ch)); len_[0] = a; len_[1] = b; for (int c = 0; c < 2; c++) for (int i = 0; i < 12; i++) ch[c][i] = (board_t){.id = 0x1000u * (c + 1) + i, .fw = SP_BAY_FW}; programmed = cloned = posts = 0; memset(kv, 0, sizeof(kv)); }
+static bool in_order(void)
+{
+    if (s_n != len_[0] + len_[1]) return false;
+    for (int i = 0; i < s_n; i++) { int c = i >= len_[0]; board_t *b = &ch[c][c ? i - len_[0] : i]; if (s_card[i].id != b->id || s_card[i].node != b->node) return false; }
+    return true;
+}
+static void put_in(int c, int i, int slot, uint8_t first, int len)
+{ board_t *b = &ch[c][i]; b->occ[slot] = true; for (int k = 0; k < 4; k++) if (!b->t[k].len) { b->t[k] = (ftag_t){.uid = {first, 2, 3, 4}, .len = (uint8_t)len, .in = true, .slot = slot}; return; } }
+static void take(int c, int i, int slot)
+{ board_t *b = &ch[c][i]; b->occ[slot] = false; for (int k = 0; k < 4; k++) if (b->t[k].len && b->t[k].slot == slot) b->t[k].in = false; }
+static const shelf_slot_t *slot(int n) { static shelf_view_t v; shelf_view(&v); return &v.slot[n - 1]; }
+
+int main(void)
+{
+    // Every size of shelf, in order along each chain.
+    int sizes[][2] = {{1, 0}, {0, 1}, {2, 0}, {3, 2}, {12, 12}};
+    for (unsigned k = 0; k < 5; k++) { shelf(sizes[k][0], sizes[k][1]); boot(); run(3); CHECK(in_order()); CHECK(programmed + cloned == 0); }
+
+    // All blank, straight from the factory: the first from here, the rest from each other.
+    shelf(4, 2); for (int c = 0; c < 2; c++) for (int i = 0; i < 12; i++) ch[c][i].blank = true;
+    boot(); run(5); CHECK(in_order()); CHECK(programmed == 2 && cloned == 4); CHECK(!s_view->note[0]);
+    // All out of date.
+    shelf(3, 0); for (int i = 0; i < 3; i++) ch[0][i].fw = 0;
+    boot(); run(5); CHECK(in_order()); CHECK(programmed == 1 && cloned == 2);
+    // Something that is not ours is left alone, and said so. Those before it work.
+    shelf(3, 0); ch[0][1].other = true; boot(); run(40); CHECK(s_n == 1); CHECK(programmed + cloned == 0); CHECK(strstr(s_view->note, "board 2 on chain A"));
+    shelf_do(SHELF_FLASH, 2, 0); run(60); CHECK(in_order()); CHECK(cloned == 1);
+    // A blank one plugged in at the end of a running shelf; then a programmed one.
+    shelf(2, 0); boot(); run(40); ch[0][2].blank = true; len_[0] = 3; run(40); CHECK(in_order()); CHECK(cloned == 1);
+    len_[0] = 4; run(40); CHECK(in_order());
+    // The first ever, plugged in while it runs.
+    shelf(0, 0); boot(); run(5); CHECK(s_n == 0); ch[1][0].blank = true; len_[1] = 1; run(60); CHECK(in_order()); CHECK(programmed == 1);
+
+    // A spool: keys, its data, what it is.
+    shelf(2, 1); boot(); run(5); put_in(0, 1, 1, 0xA1, 4); run(20);
+    CHECK(slot(4)->state == SL_FULL && !strcmp(slot(4)->name, "Spool A1") && !strcmp(slot(4)->uid, "A1020304")); CHECK(ch[0][1].keysets == 1 && posts == 1);
+    CHECK(slot(3)->state == SL_EMPTY && slot(6)->state == SL_EMPTY);
+    // A second beside it, then moved to another bay: not a new scan.
+    put_in(0, 1, 0, 0xB2, 7); run(20); CHECK(!strcmp(slot(3)->name, "Spool B2") && !strcmp(slot(4)->name, "Spool A1")); CHECK(posts == 2);
+    take(0, 1, 0); run(5); put_in(1, 0, 0, 0xB2, 7); run(20); CHECK(slot(3)->state == SL_EMPTY && !slot(3)->tagged); CHECK(!strcmp(slot(5)->name, "Spool B2")); CHECK(posts == 2);
+    put_in(0, 1, 0, 0xC3, 7); run(20); CHECK(posts == 3);
+    // The controller restarts: the same slots, nothing scanned again, nothing written.
+    int w = writes; boot(); run(30); CHECK(!strcmp(slot(3)->name, "Spool C3") && !strcmp(slot(4)->name, "Spool A1") && !strcmp(slot(5)->name, "Spool B2")); CHECK(posts == 3); CHECK(writes == w);
+    CHECK(slot(4)->info.nozzle_min == 190 && slot(4)->info.bed == 35 && !strcmp(slot(4)->info.code, "A00-R0") && !strcmp(slot(4)->info.brand, "Bambu Lab"));
+    // A board restarts by itself.
+    restart(&ch[0][1]); run(40); CHECK(in_order()); CHECK(!strcmp(slot(3)->name, "Spool C3") && !strcmp(slot(4)->name, "Spool A1")); CHECK(posts == 3);
+    // A board is unplugged: said to be offline.
+    len_[1] = 0; run(15); CHECK(slot(5)->state == SL_OFFLINE);
+
+    // Locked, no network, and the board never gets through reading it: its id shows at once, and stays.
+    shelf(1, 0); online = false; never_read = true; boot(); run(5); put_in(0, 0, 1, 0xED, 4); run(3);
+    CHECK(slot(2)->tagged && !strcmp(slot(2)->uid, "ED020304") && !slot(2)->looked_up && !slot(1)->tagged);
+    for (int i = 0; i < 40; i++) { run(5); CHECK(slot(2)->tagged); }
+    // Nothing is sent to nuvoxel.com until it was read.
+    online = true; run(30); CHECK(posts == 0); never_read = false; run(90); CHECK(posts == 1 && !strcmp(slot(2)->name, "Spool ED"));
+
+    // No network, two spools, and a restart: each is still in its slot.
+    shelf(1, 0); online = false; boot(); run(5); put_in(0, 0, 0, 0x61, 4); run(20); put_in(0, 0, 1, 0x62, 4); run(20);
+    CHECK(!strcmp(slot(1)->uid, "61020304") && !strcmp(slot(2)->uid, "62020304"));
+    boot(); restart(&ch[0][0]); run(40); CHECK(!strcmp(slot(1)->uid, "61020304") && !strcmp(slot(2)->uid, "62020304")); CHECK(!slot(1)->looked_up);
+
+    // Read without the parts that name it: nothing is sent until they are in.
+    shelf(1, 0); online = true; poor_reads = 2; boot(); run(5); put_in(0, 0, 0, 0x71, 4); run(4); CHECK(posts == 0 && slot(1)->tagged && !slot(1)->looked_up);
+    run(40); CHECK(poor_reads == 0 && posts == 1 && !strcmp(slot(1)->name, "Spool 71"));
+    // The same for an NTAG that stopped after its first page.
+    shelf(1, 0); poor_reads = 2; boot(); run(5); put_in(0, 0, 0, 0x73, 7); run(4); CHECK(posts == 0 && slot(1)->tagged);
+    run(40); CHECK(poor_reads == 0 && posts == 1 && !strcmp(slot(1)->name, "Spool 73"));
+    // One that never gives them is sent as it is in the end, once.
+    shelf(1, 0); poor_reads = 1000; boot(); run(5); put_in(0, 0, 0, 0x72, 4); run(120); CHECK(posts == 1); poor_reads = 0;
+
+    // Named, and one not used: its sensor and a tag beside it change nothing. Kept over a restart.
+    shelf(1, 0); online = true; boot(); run(5); shelf_name(1, "Top l\303\251ft, by the door"); shelf_do(SHELF_USE, 2, 0); run(3); put_in(0, 0, 1, 0x81, 4); run(10);
+    CHECK(!strcmp(slot(1)->label, "Top l\303\251ft, by t")); CHECK(slot(2)->off && slot(2)->state == SL_EMPTY && !slot(2)->tagged);
+    boot(); run(5); CHECK(!strcmp(slot(1)->label, "Top l\303\251ft, by t") && slot(2)->off && !slot(1)->off);
+    shelf_do(SHELF_USE, 2, 1); run(20); CHECK(!slot(2)->off && slot(2)->state == SL_FULL && slot(2)->tagged);
+    shelf_name(1, "123456789012345\303\251"); run(1); CHECK(!strcmp(slot(1)->label, "123456789012345")); shelf_name(1, "12345678901234\303\251"); run(1); CHECK(!strcmp(slot(1)->label, "12345678901234"));
+
+    // Not paired yet: read without keys, then again with them once it is.
+    shelf(1, 0); online = false; boot(); run(5); put_in(0, 0, 0, 0xD4, 4); run(20); CHECK(posts == 0); CHECK(slot(1)->tagged && !slot(1)->looked_up);
+    online = true; run(60); CHECK(posts == 1 && !strcmp(slot(1)->name, "Spool D4"));
+    // nuvoxel.com fails twice.
+    fail_posts = 2; put_in(0, 0, 1, 0xE5, 7); run(120); CHECK(!strcmp(slot(2)->name, "Spool E5")); CHECK(posts == 4);
+
+    // Color. It goes with the tag, in the one scan.
+    uint32_t paper[4] = {40000, 50000, 30000, 9000}, red[4] = {30000, 4000, 2000, 5000}, teal[4] = {4000, 30000, 20000, 5000};
+    #define PAINT(slot, c) memcpy(paint[0][0][slot], c, 16)
+    shelf(1, 0); plain_posts = 0; memset(s_out, 0, sizeof(s_out)); boot(); run(5);
+    PAINT(0, red); put_in(0, 0, 0, 0x51, 7); run(30); CHECK(posts == 1 && last_color.have && last_color.light[0] == 30000 && !last_color.white[0]);
+    // No tag, and not taught white: nothing to say about it.
+    ch[0][0].occ[1] = true; PAINT(1, teal); run(60); CHECK(posts == 1 && !slot(2)->plain);
+    // White paper is learned, kept, and is not a spool.
+    ch[0][0].occ[1] = false; run(5); ch[0][0].occ[1] = true; PAINT(1, paper); run(5); shelf_do(SHELF_WHITE, 2, 0); run(60);
+    CHECK(slot(2)->white_taught && !slot(1)->white_taught); CHECK(posts == 1);
+    ch[0][0].occ[1] = false; run(5); boot(); run(5); CHECK(slot(2)->white_taught);
+    // A spool with no tag: its color, once.
+    ch[0][0].occ[1] = true; PAINT(1, teal); run(20); CHECK(plain_posts == 0); run(40); CHECK(plain_posts == 1 && slot(2)->plain && slot(2)->has_color && slot(2)->r == 20);
+    run(60); boot(); run(60); CHECK(plain_posts == 1 && slot(2)->plain && slot(2)->r == 20);
+    // Out and back in, read a little differently: the same one. Another color: a new one.
+    shelf_do(SHELF_COLOR, 2, 0); run(5); ch[0][0].occ[1] = false; run(5); CHECK(!slot(2)->plain);
+    uint32_t teal2[4] = {4200, 29000, 20800, 5000}; ch[0][0].occ[1] = true; PAINT(1, teal2); run(60); CHECK(plain_posts == 1 && slot(2)->plain && slot(2)->r == 20);
+    ch[0][0].occ[1] = false; run(5); ch[0][0].occ[1] = true; PAINT(1, red); run(60); CHECK(plain_posts == 2 && slot(2)->r == 150);
+    // nuvoxel.com fails, then takes it. A tag that turns up late wins.
+    ch[0][0].occ[1] = false; run(5); fail_posts = 1; ch[0][0].occ[1] = true; uint32_t gray[4] = {12000, 15000, 9000, 1}; PAINT(1, gray); run(120); CHECK(plain_posts == 4 && slot(2)->plain);
+    put_in(0, 0, 1, 0x52, 7); run(20); CHECK(slot(2)->tagged && !slot(2)->plain && !strcmp(slot(2)->name, "Spool 52")); CHECK(last_color.have && last_color.white[0] == 40000);
+    // A dead color sensor holds a tag up, but not for good. Paper in the dark teaches nothing.
+    no_color = true; take(0, 0, 0); run(5); put_in(0, 0, 0, 0x53, 7); run(10); CHECK(!slot(1)->looked_up); run(20); CHECK(slot(1)->looked_up && !last_color.have); no_color = false;
+    uint32_t dark[4] = {5, 5, 5, 5}; PAINT(0, dark); shelf_do(SHELF_WHITE, 1, 0); run(5); CHECK(!slot(1)->white_taught && strstr(s_view->note, "too dark"));
+
+    // A bad cable: one frame in 150 is lost, both ways. It still ends up right.
+    shelf(4, 3); drop = 150; boot(); run(60);
+    put_in(0, 0, 0, 0x11, 4); put_in(0, 3, 1, 0x22, 7); put_in(1, 2, 0, 0x33, 7); run(400);
+    CHECK(in_order()); CHECK(!strcmp(slot(1)->name, "Spool 11")); CHECK(!strcmp(slot(8)->name, "Spool 22")); CHECK(!strcmp(slot(13)->name, "Spool 33"));
+    printf("core: %d checks, %d failed\n", g_run, g_fail);
+    return g_fail != 0;
+}

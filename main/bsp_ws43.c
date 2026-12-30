@@ -32,6 +32,8 @@
 #endif
 
 #include "driver/i2c_master.h"
+#include "nvs.h"
+#include <string.h>
 #include "driver/ledc.h"
 #include "esp_ldo_regulator.h"
 #include "esp_lcd_panel_io.h"
@@ -101,8 +103,10 @@ static const st7701_lcd_init_cmd_t st7701_init_cmds[] = {
 // ── Backlight: direct GPIO, LEDC PWM. Waveshare drives this INVERTED (the LEDC
 //    output is inverted at the channel), 10-bit @ 5 kHz — reproduce both or the
 //    backlight reads backwards (0% = full bright). ──────────────────────────────
+static bool s_bl_up;
 static void backlight_init(void)
 {
+    s_bl_up = true;
     ledc_timer_config_t tcfg = {
         .clk_cfg = LEDC_AUTO_CLK,
         .duty_resolution = LEDC_TIMER_10_BIT,
@@ -125,6 +129,7 @@ static void backlight_init(void)
 
 void bsp_set_backlight(uint8_t pct)
 {
+    if (!s_bl_up) return;                 // no screen
     if (pct > 100) pct = 100;
     uint32_t duty = (1023 * pct) / 100;   // 10-bit; the channel inverts it in HW
     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
@@ -332,9 +337,45 @@ void bsp_render_stats(bsp_render_stats_t *out)
     out->max_ms = (float)s_render_max_us / 1000.0f;
 }
 
+// Which screen there is, by its touch chip: both GT911 and the GT9271 of larger screens give
+// their name at 0x8140. A screen that answered once is taken to be there from then on, so
+// that a touch chip that fails does not also turn the picture off.
+static char s_touch_id[5];
+const char *bsp_touch_chip(void) { return s_touch_id; }
+bool bsp_i2c_there(uint8_t a) { return s_i2c && i2c_master_probe(s_i2c, a, 50) == ESP_OK; }
+
+static bool have_screen(void)
+{
+    char *id = s_touch_id;
+    const uint8_t reg[2] = {0x81, 0x40};
+    for (int t = 0; t < 8 && !id[0]; t++) {
+        for (int a = 0; a < 2 && !id[0]; a++) {
+            i2c_device_config_t c = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = a ? 0x14 : 0x5D, .scl_speed_hz = 400000};
+            i2c_master_dev_handle_t d;
+            if (i2c_master_probe(s_i2c, c.device_address, 50) != ESP_OK || i2c_master_bus_add_device(s_i2c, &c, &d) != ESP_OK) continue;
+            if (i2c_master_transmit_receive(d, reg, 2, (uint8_t *)id, 4, 50) != ESP_OK) id[0] = 0;
+            i2c_master_bus_rm_device(d);
+        }
+        if (!id[0]) vTaskDelay(pdMS_TO_TICKS(120));
+    }
+    nvs_handle_t h;
+    uint8_t seen = 0;
+    if (nvs_open("fp_board", NVS_READWRITE, &h) == ESP_OK) {
+        nvs_get_u8(h, "screen", &seen);
+        if (!strcmp(id, "911") && !seen && nvs_set_u8(h, "screen", 1) == ESP_OK) nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "touch chip: %s", id[0] ? id : "none");
+    if (id[0] && strcmp(id, "911")) ESP_LOGW(TAG, "a screen this firmware cannot drive yet");
+    return id[0] ? !strcmp(id, "911") : seen;
+}
+
+bool bsp_has_display(void) { return s_disp != NULL; }
+
 lv_display_t *bsp_display_start(void)
 {
     i2c_start();
+    if (!have_screen()) return NULL;
     backlight_init();
     bsp_set_backlight(0);                 // up after UI is drawn
 

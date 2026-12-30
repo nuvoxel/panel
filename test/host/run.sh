@@ -47,6 +47,8 @@ cc -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE -I"$main" -I"$cjson" "$here/test_fla
 "$out/ff" "$here/data/flashforge"
 cc -std=c11 -Wall -Wextra -D_DEFAULT_SOURCE -D_DARWIN_C_SOURCE -I"$here/stub" -I"$main" "$here/test_http_once.c" "$main/http_once.c" -lpthread -o "$out/ho"
 "$out/ho"
+cc -std=gnu11 -Wall -Wextra -I"$main" "$here/test_usb_kind.c" "$main/usb_kind.c" -o "$out/uk"
+"$out/uk"
 cc -std=c11 -Wall -Wextra -I"$main" "$here/test_gw_proto.c" -o "$out/gw"
 "$out/gw"
 # The Relay's e-ink pages; EINK_PAGES=<dir> keeps a picture of each (PBM).

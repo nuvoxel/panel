@@ -1,0 +1,22 @@
+// Is there a spool in this slot? From the distance sensor behind it. Plain C.
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+#define SS_NONE        0xFFFF        // no target in range
+#define SS_DEFAULT_MM  200           // closer than this is a spool, until the slot is taught (one reads about 140)
+#define SS_SAMPLES     4             // readings in a row before a slot changes
+
+typedef struct { uint16_t empty_mm, full_mm; } ss_cal_t;        // 0: not taught
+typedef struct { uint16_t near_mm, far_mm; bool occupied; uint8_t run; bool known; } slot_sense_t;
+
+// Returns false (and uses the default limit) if the two taught distances are too close
+// to tell apart, or the wrong way round.
+bool ss_init(slot_sense_t *s, const ss_cal_t *cal);
+// One reading. True when `occupied` changed, or was decided for the first time.
+bool ss_feed(slot_sense_t *s, uint16_t mm);
+#ifdef __cplusplus
+}
+#endif

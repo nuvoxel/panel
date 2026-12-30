@@ -376,7 +376,7 @@ char *webapi_info_json(void)
     snprintf(name, sizeof(name), "%s%s", named ? m.machine_name : m.hostname, CONFIG_FILLA_PANEL_Z1_NAME_SUFFIX);
     cJSON_AddStringToObject(p, "announcedAs", name);
     cJSON_AddStringToObject(p, "hostname", m.hostname);
-    cJSON_AddStringToObject(p, "sku", "nuvoxel-panel");
+    cJSON_AddStringToObject(p, "sku", CONFIG_FILLA_PANEL_FIQ_SKU);
     cJSON_AddStringToObject(p, "image", CONFIG_FILLA_PANEL_IMAGE_ID);
     cJSON_AddStringToObject(p, "version", d->version);
     cJSON_AddStringToObject(p, "hardwareId", hw);
@@ -1012,6 +1012,9 @@ static cJSON *halo_json(void)
     return o;
 }
 
+#if CONFIG_FILLA_PANEL_SHELF
+#include "shelf.h"
+#endif
 #if CONFIG_FILLA_PANEL_WIFI_SETUP
 void webapi_more(httpd_handle_t h);
 #endif
@@ -1077,6 +1080,9 @@ void webapi_start(const machine_adapter_t *adapter)
     httpd_register_err_handler(h, HTTPD_405_METHOD_NOT_ALLOWED, h_bad_method);
 #if CONFIG_FILLA_PANEL_WIFI_SETUP
     webapi_more(h);                      // the setup page (relay_web.c)
+#endif
+#if CONFIG_FILLA_PANEL_SHELF
+    shelf_api_register(h);
 #endif
     ESP_LOGI(TAG, "HTTP API on :%d (admin token %s)", cfg.server_port,
              netcfg_token_configured() ? "set: changes need it" : "not set: open, like the Z1");

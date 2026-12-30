@@ -7,6 +7,7 @@
 // image goes out as a bottom-up 24-bit BMP, one row per chunk: LVGL's RGB888 is
 // already in BMP's B,G,R byte order, so no other copy is needed.
 #include "screenshot.h"
+#include "bsp.h"
 #include <string.h>
 #include <stdio.h>
 #include "esp_log.h"
@@ -36,6 +37,10 @@ static void blend_top(lv_draw_buf_t *base, const lv_draw_buf_t *top)
 esp_err_t screenshot_send(httpd_req_t *req)
 {
     lv_draw_buf_t *img = NULL;
+    if (!bsp_has_display()) {
+        httpd_resp_set_status(req, "404 Not Found");
+        return httpd_resp_sendstr(req, "{\"error\":\"no_screen\",\"message\":\"This Panel has no screen.\"}");
+    }
     if (!lvgl_port_lock(2000)) {
         httpd_resp_set_status(req, "503 Service Unavailable");
         return httpd_resp_sendstr(req, "The screen is busy; try again.");

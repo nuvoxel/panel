@@ -9,6 +9,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "panel_model.h"
 
 typedef enum { MC_NONE = 0, MC_USB, MC_NET, MC_LINKED } mc_kind_t;
 
@@ -24,6 +25,9 @@ typedef struct {
 void mc_init(void);          // after nvs_flash_init
 void mc_get(mc_machine_t *out);
 bool mc_is(mc_kind_t kind);
+// This Panel is on a machine: one chosen on the network, or one that is, or ever was, on its
+// USB port. A Panel nobody plugged into a machine (a shelf, a bridge) has none, and says so.
+bool mc_has_machine(const panel_model_t *m);
 // Choose (m NULL: none) and reconnect. Refused, with a reason, while the current machine
 // runs a program or an app is connected through the Panel.
 bool mc_set(const mc_machine_t *m, char *msg, size_t n);

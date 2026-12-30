@@ -32,6 +32,10 @@ int link_write(const uint8_t *data, size_t n, TickType_t timeout)
     return l ? l->write(data, n, timeout) : -1;
 }
 
+#if !CONFIG_FILLA_PANEL_Z1_LINK_USB
+bool link_usb_open(void) { return false; }
+void link_usb_proven(void) {}
+#endif
 #if !CONFIG_FILLA_PANEL_Z1_LINK_TCP
 void link_tcp_set_target(const char *ip, uint16_t port) { (void)ip; (void)port; }
 #endif
