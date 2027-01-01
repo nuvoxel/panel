@@ -401,6 +401,11 @@ static void t_far_tag(void)
     put_in(0, 1, 0, 0x77, 7); run(15);
     CHECK(slot(3)->tagged && !strncmp(slot(3)->uid, "77", 2)); CHECK(!slot(2)->tagged && !slot(5)->tagged); CHECK(!slot(3)->clash);
     boot(); run(15); CHECK(slot(3)->tagged && !slot(2)->tagged && !slot(5)->tagged);
+    // Other spools come and go beside it, soon after the start and much later: it stays where it is.
+    for (int k = 0; k < 2; k++) {
+        ch[0][0].occ[1] = false; run(4); CHECK(slot(3)->tagged); ch[0][0].occ[1] = true; run(2); ch[0][0].t[1].in = false; run(6); ch[0][0].t[1] = far; run(15);
+        CHECK(slot(3)->tagged && !slot(2)->tagged && !slot(5)->tagged); CHECK(!slot(3)->clash); run(60);
+    }
     // It moves to one of those bays.
     ch[0][1].occ[0] = false; ch[0][0].occ[1] = false; run(3); CHECK(!slot(3)->tagged); ch[0][0].occ[1] = true; run(15);
     CHECK(slot(2)->tagged && !slot(3)->tagged && !slot(5)->tagged);

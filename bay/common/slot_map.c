@@ -79,6 +79,7 @@ static bool place(slot_map_t *m, uint32_t now)
             if (!was && !recent(m, s, now) && t->seen - m->began > SM_FILL_MS && now - t->seen < SM_PASS_MS) continue;
             sm_tag_t *old = holder(m, s, false);           // one that stopped answering
             if (old) memset(old, 0, sizeof(*old));
+            if (was && !m->filled[s]) t->kept = true;
             t->slot = (int8_t)s;
             memcpy(m->was[s], t->uid, 8);
             m->was_len[s] = t->len;

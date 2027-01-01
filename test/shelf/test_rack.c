@@ -6,6 +6,9 @@
 int g_fail, g_run;
 static void t_halo(void)
 {
+    halo_rgb_t w = tape_color((halo_rgb_t){255, 255, 255}), br = tape_color((halo_rgb_t){54, 33, 17}), no = tape_color((halo_rgb_t){0, 0, 0}), pu = tape_color((halo_rgb_t){94, 67, 183});
+    CHECK(w.r == 255 && w.g == 255 && w.b == 255); CHECK(br.r == 54 && br.g == 20 && br.b == 5); CHECK(!no.r && !no.g && !no.b); CHECK(pu.b == 183 && pu.r == 48 && pu.g == 25);
+
     static shelf_view_t v; static sh_state_t s; sh_out_t o;
     v.power = true; v.bays = 1; v.bay[0].online = true;
     v.slot[0].state = SL_FULL; v.slot[0].has_color = true; v.slot[0].r = 200; v.slot[1].state = SL_EMPTY;
