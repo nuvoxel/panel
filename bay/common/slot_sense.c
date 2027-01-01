@@ -29,6 +29,23 @@ bool ss_init(slot_sense_t *s, const ss_cal_t *cal)
     return ok;
 }
 
+// The sensor packs a count in 16 bits: 6 of exponent, 10 of value.
+static uint32_t count(uint16_t v)
+{
+    uint32_t e = v >> 10, m = v & 1023;
+    return !e ? m : e > 20 ? UINT32_MAX / 8 : (1024 + m) << (e - 1);
+}
+
+uint16_t ss_judge(const slot_sense_t *s, uint16_t mm, const uint16_t light[SS_LIGHT_BINS])
+{
+    uint32_t near = (count(light[0]) + count(light[1]) + count(light[2])) / 3, far = 0;
+    for (int i = 3; i < SS_LIGHT_BINS; i++) far += count(light[i]) / 4;
+    if (!far) return mm;                                    // never so: it was not read
+    uint32_t over = near > far ? near - far : 0;
+    if (over >= (s->known && s->occupied ? SS_LIGHT_LOW : SS_LIGHT_HIGH)) return mm == SS_NONE ? 140 : mm;
+    return mm == SS_NONE ? SS_NONE : SS_GONE;               // none: it may be blinded, so that takes longer
+}
+
 bool ss_feed(slot_sense_t *s, uint16_t mm)
 {
     // Between the two limits it stays what it was.

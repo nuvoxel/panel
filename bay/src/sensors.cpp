@@ -140,6 +140,17 @@ static bool result(int s, uint8_t what, uint8_t *v)
     return true;
 }
 
+bool tof_light(int s, uint16_t v[SS_LIGHT_BINS])
+{
+    static const uint8_t at[SS_LIGHT_BINS] = SS_LIGHT_AT;
+    for (int i = 0; i < SS_LIGHT_BINS; i++) {
+        uint8_t d[3];
+        if (!wr(s, TOF, 0x38, at[i]) || !rd(s, TOF, 0x38, d, 3)) return false;
+        v[i] = (uint16_t)(d[1] | d[2] << 8);
+    }
+    return true;
+}
+
 bool tof_poll(int s, uint16_t *mm)
 {
     if (!s_tof[s]) return false;

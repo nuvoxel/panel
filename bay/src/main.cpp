@@ -221,7 +221,9 @@ void service()
     for (int i = 0; i < 2; i++) {
         uint16_t mm;
         if (!tof_poll(i, &mm)) continue;
-        s_mm[i] = mm;
+        uint16_t light[SS_LIGHT_BINS];
+        if (tof_light(i, light)) mm = ss_judge(&s_slot[i], mm, light);
+        s_mm[i] = mm == SS_GONE ? SS_NONE : mm;
         if (ss_feed(&s_slot[i], mm)) s_state_due = true;
         tof_hurry(i, ss_leaving(&s_slot[i]));
     }
