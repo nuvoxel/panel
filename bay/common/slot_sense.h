@@ -14,7 +14,7 @@ extern "C" {
 #define SS_GONE        0xFFFE        // next to no light comes back from where a spool would be
 // The light that comes back from where a spool is, over that from farther away, as the sensor counts it. Its own
 // distance can't tell a dark spool from an empty slot: both read 80 or 140. Measured on 8 slots: empty at most 4200,
-// a black spool with a third left at least 12500.
+// the darkest spool we have 8700 to 9500.
 #define SS_LIGHT_BINS  7
 #define SS_LIGHT_AT    {4, 5, 6, 20, 24, 28, 32}     // the sensor's results to read: where a spool is, then farther away
 #define SS_LIGHT_LOW   6000

@@ -667,6 +667,13 @@ static void t_rolled(void)
     take(0, 0, 0); run(10); CHECK(slot(1)->state == SL_EMPTY); never_read = true;
     put_in(0, 0, 0, 0x53, 7); ch[0][0].occ[0] = false; run(1); ch[0][0].t[0].sent = true; ch[0][0].t[0].in = false; run(1); ch[0][0].occ[0] = true; run(2); CHECK(!strcmp(slot(1)->name, "Spool 53") && posts == p + 2);
     never_read = false;
+    // A linked one that is silent where it rests, kept by firmware that kept less of it: asked by its id, and it is that spool again.
+    shelf(1, 0); boot(); links = true; memset(on, 0, sizeof(on)); set_on(0x61, "a1"); item_percent = 40; run(70);
+    put_in(0, 0, 0, 0x61, 7); run(20); CHECK(slot(1)->has_percent && !strcmp(slot(1)->name, "Own a1"));
+    ch[0][0].t[0].in = false; run(20); CHECK(slot(1)->tagged && !strcmp(slot(1)->name, "Own a1"));
+    for (int i = 0; i < 64; i++) if (kv[i].k[0] == 'p') kv[i].n = 0;
+    b = by_id; boot(); run(40); CHECK(slot(1)->state == SL_FULL && slot(1)->tagged && !strcmp(slot(1)->name, "Own a1") && slot(1)->percent == 40 && by_id == b + 1);
+    links = false; item_percent = 50; memset(on, 0, sizeof(on)); memset(kv, 0, sizeof(kv));
 }
 
 // Lights along the front: looked for, several at once, and a spool put away.

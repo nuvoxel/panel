@@ -457,14 +457,16 @@ static void card_load(card_t *c)
         }
         if (!k[s].len || k[s].len > 8) continue;
         sm_remember(&c->map, s, k[s].uid, k[s].len);
-        if (!k[s].looked_up) continue;                      // only which slot it was in
-        if (k[s].len == 4 && !have_info) continue;          // kept by older firmware: ask once more
-        if (!k[s].name[0] && !k[s].material[0]) continue;     // it was read badly: ask again
         bool on = have_link && l[s].len == k[s].len && !memcmp(l[s].uid, k[s].uid, l[s].len) && l[s].use <= TU_CHANGING;
         bool amount = have_left && p[s].len == k[s].len && !memcmp(p[s].uid, k[s].uid, p[s].len);
-        if (on && l[s].use == TU_LINKED && !amount) continue;     // kept by older firmware: ask how much is left
         tag_t *t = tag_add(k[s].uid, k[s].len);
         if (!t || t->done) continue;
+        // Asked again: only which slot it was in is known, or it was read badly, or older firmware kept less of it. One
+        // that is silent where it rests cannot say so itself, so its id has to do (only_id).
+        if (!k[s].looked_up || (k[s].len == 4 && !have_info) || (!k[s].name[0] && !k[s].material[0]) || (on && l[s].use == TU_LINKED && !amount)) {
+            t->seen = now_ms() - BY_ID_MS;
+            continue;
+        }
         t->done = true;
         t->seen = now_ms();
         memcpy(t->name, k[s].name, sizeof(t->name));

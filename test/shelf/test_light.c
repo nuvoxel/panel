@@ -59,6 +59,8 @@ int main(void)
     CHECK(left_percent(500, &c, 0, 0, 0) == left_percent(500, &c, LEFT_CORE, 1000, 0) && left_percent(500, &c, 300, 0, 0) == left_percent(500, &c, LEFT_CORE, 1000, 0) && left_percent(500, &c, 799, 250, 0) == left_percent(500, &c, 799, 1000, 0) && left_percent(500, &c, 799, 3000, 0) == left_percent(500, &c, 799, 1000, 0));
     CHECK(left_percent(50, &c, 799, 0, 0) == 100 && left_percent(-32768, &c, 799, 0, 0) == 100 && left_percent(1000, &c, 799, 0, 0) == left_percent(900, &c, 799, 0, 0) && left_percent(32767, &c, 799, 0, 0) == left_percent(900, &c, 799, 0, 0) && left_percent(900, &c, 799, 0, 0) > 0);
     // A new one that is wound less deep than others reads as half full: once that is known to be its full, it is 100, and less from there.
+    // A size from a tape measure, wider than the sensor can tell: a new one still reads as full, and half as about half.
+    CHECK(left_percent(50, &c, 799, 1000, 1800) == 100 && left_percent(50, &c, 799, 1000, 2000) == 100 && left_percent(700, &c, 799, 1000, 1800) > 20 && left_percent(700, &c, 799, 1000, 1800) < 70);
     uint16_t new = (uint16_t)left_across(600, &c); CHECK(new > 1000 && new < 1300 && left_percent(600, &c, 0, 1000, 0) < 60 && left_percent(600, &c, 0, 1000, new) == 100 && left_percent(300, &c, 0, 1000, new) == 100);
     CHECK(left_percent(800, &c, 0, 1000, new) < 80 && left_percent(800, &c, 0, 1000, new) > left_percent(800, &c, 0, 1000, 0) && left_percent(600, &c, 799, 1000, 810) == left_percent(600, &c, 799, 1000, 0));
     CHECK(left_rough(LEFT_FULL) == 100 && left_rough(LEFT_PLENTY) == 70 && left_rough(LEFT_HALF) == 40 && left_rough(LEFT_LOW) == 20 && left_rough(LEFT_NONE) == LEFT_NO);

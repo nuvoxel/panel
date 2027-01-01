@@ -151,15 +151,18 @@ bool tof_light(int s, uint16_t v[SS_LIGHT_BINS])
     return true;
 }
 
-// The results the distance is worked out from: 40 of them at 0.3 ms each, so a few at a time. They stand until the next
-// reading starts, which does not wait for them.
+// The results the distance is worked out from: 40 of them at 0.3 ms each, so some at a time. They stand until the next
+// reading starts, which waits for them a little (FINE_WAIT_MS): with only the 30 ms between two readings they were never
+// all read on a real board.
 static uint16_t s_fine[2][2][SS_FINE_BINS];
 static uint8_t s_fine_at[2];               // the next one, from 1. 0: none wanted
-void tof_fine(int s) { s_fine_at[s] = 1; }
+static bool s_fine_after[2];               // the reading after them is not to be believed
+#define FINE_WAIT_MS 160u                  // from the start of the reading they are of
+void tof_fine(int s) { s_fine_at[s] = 1; s_fine_after[s] = true; }
 bool tof_fine_poll(int s, int16_t *out)
 {
     static const uint8_t at[SS_FINE_BINS] = SS_FINE_AT;
-    for (int k = 0; k < 4 && s_fine_at[s]; k++) {
+    for (int k = 0; k < 10 && s_fine_at[s]; k++) {
         int i = s_fine_at[s] - 1;
         uint8_t d[3], ref = i >= SS_FINE_BINS;
         if (ref) i -= SS_FINE_BINS;
@@ -178,6 +181,7 @@ bool tof_poll(int s, uint16_t *mm)
     uint32_t now = millis();
     if (!s_running[s]) {
         if (s_hold || s_lit || now - s_started[s] < (s_hurry[s] ? 32u : 60u)) return false;
+        if (s_fine_at[s] && !s_hurry[s] && now - s_started[s] < FINE_WAIT_MS) return false;
         if (s_apply[s]) {
             s_apply[s] = false;
             tof_setup(s);
@@ -200,6 +204,9 @@ bool tof_poll(int s, uint16_t *mm)
     }
     s_running[s] = false;
     s_miss[s] = 0;
+    // The chip marks the reading that follows them as a poor one, every time, and too little light is in it: it would
+    // count as the spool moving, and the fine readings were thrown away for it. It is left out.
+    if (s_fine_after[s]) { s_fine_after[s] = false; return false; }
     uint8_t *r = s_raw[s];
     if (!rd(s, TOF, 0x2E, &r[0], 1) || !result(s, 100, &r[1]) || !result(s, 110, &r[2])) return false;
     if (s_look & 1 << s && !s_looked) look(s);
