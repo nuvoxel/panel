@@ -1009,13 +1009,16 @@ wired, by "slots across".
 
 **How much is left.** An AMS's reading that nuvoxel.com has comes first, and so does what it has
 on record of a spool in a plastic bag, which the sensor can't see through. Both are kept when the spool moves or
-the Panel restarts. Otherwise a card shows about how much is left from the distance ("About 40% left", "~40%" on
+the Panel restarts. Filament only goes down, though: when the distance says clearly less than an AMS's
+reading or a scale's (`measured` in what nuvoxel.com says of the spool), by more than 15 points
+(`LEFT_USED_MARGIN`) in a slot that was measured, the spool was used since, and the distance is shown and
+sent. About the same or more, and the reading stays. Otherwise a card shows about how much is left from the distance ("About 40% left", "~40%" on
 the small cards): a spool's filament stands farther from the sensor as it is used up
 (`main/shelf/slot_light.h`). It always shows a number, even a wrong one. It is best for a slot that was measured
 (`gauge`) and a spool whose core is known; anything else is taken for the usual slot, core and 1 kg. Makers wind
 1 kg to different depths: until nuvoxel.com says how far across a new one of that product is (`fullMm`, read from a new
 one as `distance.across`), one that sits deep between its rims reads low. A spool in a plastic bag can read
-anything, and 250 g or 3 kg spools are off. It is never sent to nuvoxel.com. Without a usable distance an amount typed in on nuvoxel.com shows, and
+anything, and 250 g or 3 kg spools are off. Without a usable distance an amount typed in on nuvoxel.com shows, and
 without that nothing. A spool in its cardboard box counts as 100 %; "in its box" is said only when
 the tag's color can't look like cardboard.
 

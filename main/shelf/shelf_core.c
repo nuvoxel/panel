@@ -83,7 +83,7 @@ typedef struct {
     bool     has_left;                            // nuvoxel.com has an amount on record. It says so when that changes (shelf_tags_changed),
     uint8_t  left;                                // so it stays through a move and a restart. Percent
     uint16_t core, net, full;                     // spool_item_t
-    bool     presumed;
+    bool     presumed, measured;                  // spool_item_t
 } tag_t;
 
 typedef struct {
@@ -130,6 +130,7 @@ typedef struct { uint8_t len, uid[8]; spool_info_t info; } kept_info_t;
 typedef struct { uint8_t len, uid[8], use; char item[40]; } kept_link_t;
 
 // How much is left on it, which no older firmware kept. left: LEFT_UNKNOWN, none on record
+// presumed: bit 0, and bit 1 for measured (spool_item_t), which older firmware kept as 0.
 typedef struct { uint8_t len, uid[8], left, presumed; uint16_t core, net, full; } kept_left_t;
 #define LEFT_UNKNOWN 255
 
@@ -485,7 +486,8 @@ static void card_load(card_t *c)
             t->core = p[s].core;
             t->full = p[s].full;
             t->net = p[s].net;
-            t->presumed = p[s].presumed;
+            t->presumed = p[s].presumed & 1;
+            t->measured = p[s].presumed >> 1 & 1;
         }
         if (on) {
             t->use = l[s].use;
@@ -548,7 +550,7 @@ static void card_save(const card_t *c)
             p[s].core = t->core;
             p[s].full = t->full;
             p[s].net = t->net;
-            p[s].presumed = t->presumed;
+            p[s].presumed = (uint8_t)(t->presumed | t->measured << 1);
         }
         strlcpy(k[s].name, t->name, sizeof(k[s].name));
         strlcpy(k[s].material, t->material, sizeof(k[s].material));
@@ -706,7 +708,7 @@ static tag_clash_t clash_in(const card_t *c, int s, uint32_t now)
 
 static void tag_is(const tag_t *t, spool_item_t *i)
 {
-    *i = (spool_item_t){.has_color = t->has_color, .r = t->r, .g = t->g, .b = t->b, .percent = t->has_left ? (int8_t)t->left : -1, .core = t->core, .net = t->net, .full = t->full, .presumed = t->presumed};
+    *i = (spool_item_t){.has_color = t->has_color, .r = t->r, .g = t->g, .b = t->b, .percent = t->has_left ? (int8_t)t->left : -1, .core = t->core, .net = t->net, .full = t->full, .presumed = t->presumed, .measured = t->measured};
     text_copy(i->id, sizeof(i->id), t->item);
     text_copy(i->name, sizeof(i->name), t->name[0] ? t->name : t->material);
     text_copy(i->brand, sizeof(i->brand), t->info.brand);
@@ -727,6 +729,7 @@ static void tag_put_on(tag_t *t, const spool_item_t *i, uint32_t now)      // it
     t->full = i->full;
     t->net = i->net;
     t->presumed = i->presumed;
+    t->measured = i->measured;
     t->done = true;
     t->again = false;
     t->stale = t->asked;                                    // an answer on its way is from before
@@ -1125,12 +1128,15 @@ static void publish(void)
             if (o->state == SL_FULL) {
                 const left_t step = (left_t)c->left[s].step;
                 // An AMS's amount comes first, and what is on record of a spool in a bag: so nuvoxel.com says. Then the distance, and
-                // only then an amount it calls a guess.
-                const bool said = t && t->use == TU_LINKED && t->has_left;
+                // only then an amount it calls a guess. But filament only goes down: a distance clearly under an AMS's reading or
+                // a scale's says the spool was used since, and is shown (left_used). Only from a slot that was measured: the
+                // typical values of one that was not are too far off to say so.
+                const bool said = t && t->use == TU_LINKED && t->has_left, firm = said && !t->presumed;
                 o->box = (!said || t->presumed) && step == LEFT_FULL && c->measured[s] && t && t->has_color && sl_in_box(c->light[s], c->white[s], c->empty[s], t->r, t->g, t->b);
                 // And anything else gets a percent too, however rough: a number that is off says more than none.
-                int p = (said && !t->presumed) || o->box || !c->finely[s] ? LEFT_NO
+                int p = o->box || !c->finely[s] || (firm && !(t->measured && o->gauged)) ? LEFT_NO
                       : left_about(left_percent(c->reading[s], &c->gauge[s], t ? t->core : 0, !t ? 0 : t->info.grams ? t->info.grams : t->net, t ? t->full : 0), c->about[s]);
+                if (firm && !left_used(p, t->left)) p = LEFT_NO;
                 if (c->about[s] != (int8_t)(p < 0 ? 0 : p)) c->about_at[s] = now;
                 c->about[s] = (int8_t)(p < 0 ? 0 : p);
                 o->tell = t && t->use == TU_LINKED && left_steady(c->about[s], now - c->about_at[s]) ? (uint8_t)c->about[s] : 0;
@@ -1948,6 +1954,7 @@ static void on_cloud(cloud_result_t *r)
     t->full = r->full;
     t->net = r->net;
     t->presumed = r->presumed;
+    t->measured = r->measured;
     strlcpy(t->item, r->item, sizeof(t->item));
     if (r->use && !s_links) {                               // it did not use to say, or older firmware did not keep it
         s_links = true;

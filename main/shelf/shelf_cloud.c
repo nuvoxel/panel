@@ -169,6 +169,7 @@ static void scan(const job_t *j, cloud_result_t *r)
         r->full = on->full;
         r->net = on->net;
         r->presumed = on->presumed;
+        r->measured = on->measured;
         if (on->percent >= 0) { r->has_left = true; r->left = (uint8_t)on->percent; }
         item_info(on, m ? m : "", &r->info);
         if (!r->name[0]) strlcpy(r->name, on->name, sizeof(r->name));

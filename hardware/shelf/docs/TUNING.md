@@ -214,13 +214,23 @@ from the distance, for one of the owner's spools, is sent with the slots (`left`
 shown for a minute without changing, and again when it becomes another. It moves a step at a time
 (5 below 30, 10 above) and holds against a few points of noise, so that is once per step and never
 per reading. What is shown from the record, for a spool in its box or in a bag, or from the rough
-steps of a board with no fine reading, is not sent. nuvoxel.com decides: it writes nothing over an
-AMS's reading or a scale's, nothing for a spool in a bag, and nothing closer than 5 points to what
-it has. What it writes stays a guess there, so the shelf goes on showing its own reading.
+steps of a board with no fine reading, is not sent. nuvoxel.com decides: it writes nothing for a
+spool in a bag, and nothing closer than 5 points to what it has. What it writes is a guess there, so
+the shelf goes on showing its own reading.
+
+An AMS's reading or a scale's is better than the distance, so it stays, on the shelf and in the
+record, while the distance says about the same or more. But filament only goes down. When the
+distance says less by more than 15 points (`LEFT_USED_MARGIN` here, `SHELF_USED_MARGIN` on
+nuvoxel.com, which checks for itself), the spool was used since: the shelf shows the distance and
+sends it, and nuvoxel.com writes it as the shelf's. From then on it is a guess like any other, and
+the shelf's reading wins until an AMS or a scale reads the spool again. The 15 is how far off the
+sensor can be in a slot that was measured; make it smaller when the sensor is better. A slot that was
+not measured (`gauge`) goes by typical values, which can be 10 to 31 points off, so it
+never says a spool was used. Nor does a spool in a bag.
 
 At the ends it is what the shelf shows. Anything near the rim is 100 and is written as 100. The
-lowest a usual spool shows is about 20, which means "no more than this": it lowers a record, and
-never raises one that says less. It is never 0, so no spool is marked as used up by the shelf.
+lowest a usual spool shows is about 20, which means "no more than this": it lowers a record (an
+AMS's or a scale's too, when that says more than 35), and never raises one that says less. It is never 0, so no spool is marked as used up by the shelf.
 
 ```sh
 curl -X POST http://<panel>/api/v1/shelf -d '{"do": "tof", "slot": 1, "as": "look"}'    # registers and data, in GET as "tof"

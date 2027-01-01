@@ -80,6 +80,7 @@ bool item_read(const cJSON *o, spool_item_t *i)
     const cJSON *w0 = cJSON_GetObjectItem(o, "fullMm");
     if (cJSON_IsNumber(w0) && w0->valuedouble >= 50 && w0->valuedouble <= 200) i->full = (uint16_t)(w0->valuedouble * 10 + 0.5);
     i->presumed = cJSON_IsTrue(cJSON_GetObjectItem(o, "presumedFull"));
+    i->measured = !i->presumed && cJSON_IsTrue(cJSON_GetObjectItem(o, "measured"));       // not from an older website
     if (cJSON_IsNumber(t) && t->valuedouble > 0) i->tags = t->valuedouble < 255 ? (uint8_t)t->valuedouble : 255;
     const char *w = str(o, "why");
     i->why = !w ? WHY_NONE : !strcmp(w, "here") ? WHY_HERE : !strcmp(w, "tag") ? WHY_TAG : !strcmp(w, "color") ? WHY_COLOR : WHY_NONE;

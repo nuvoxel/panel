@@ -207,7 +207,7 @@ typedef struct {
     bool    has_left;            // how much is left of that spool, in percent
     uint8_t left;
     uint16_t core, net, full;    // spool_item_t
-    bool    presumed;
+    bool    presumed, measured;
 } cloud_result_t;
 void cloud_start(void);
 bool cloud_ready(void);                                 // connected and paired

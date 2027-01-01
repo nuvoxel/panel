@@ -29,6 +29,7 @@ typedef struct {
     uint8_t why, tags;                       // item_why_t; how many tags it has
     uint16_t core, net, full;                // its spool's core in tenths of a mm, grams of filament when new, and how far across that is. 0: not known
     bool     presumed;                       // percent is a guess, such as typed in: a distance comes before it
+    bool     measured;                       // percent is an AMS's reading or a scale's, of a spool the sensor can see: a distance clearly under it comes before it (left_used)
 } spool_item_t;
 
 // One page of the owner's spools, and what they can be narrowed to. A website from before the pages
