@@ -168,3 +168,44 @@ void clear_color(const char *name, uint8_t *r, uint8_t *g, uint8_t *b)
     if (*r || *g || *b || (strcasecmp(name, "clear") && strcasecmp(name, "transparent"))) return;
     *r = 222; *g = 232; *b = 236;
 }
+
+bool contents_read(const cJSON *o, tag_contents_t *out)
+{
+    const char *what = str(o, "do"), *chip = str(o, "chip");
+    memset(out, 0, sizeof(*out));
+    if (!what) return false;
+    text_copy(out->say, sizeof(out->say), str(o, "say"));
+    text_copy(out->holds, sizeof(out->holds), str(o, "holds"));
+    text_copy(out->chip, sizeof(out->chip), chip);
+    if (!strcmp(what, "nothing")) return true;
+    if (!strcmp(what, "ask")) { out->what = TC_ASK; return true; }
+    if (!strcmp(what, "choose")) {
+        const cJSON *c;
+        cJSON_ArrayForEach(c, cJSON_GetObjectItem(o, "choices")) {
+            const char *key = str(c, "for"), *name = str(c, "name");
+            if (out->n == CHOICES_MAX) break;
+            if (!item_id_ok(key) || strlen(key) >= sizeof(out->choice[0].key) || !name || !*name) continue;
+            text_copy(out->choice[out->n].key, sizeof(out->choice[0].key), key);
+            text_copy(out->choice[out->n].name, sizeof(out->choice[0].name), name);
+            text_copy(out->choice[out->n].note, sizeof(out->choice[0].note), str(c, "note"));
+            out->n++;
+        }
+        if (out->n) out->what = TC_CHOOSE;
+        return true;
+    }
+    if (strcmp(what, "write")) return false;
+    const cJSON *w = cJSON_GetObjectItem(o, "write"), *first = cJSON_GetObjectItem(w, "first"), *last = cJSON_GetObjectItem(w, "last");
+    const char *hex = str(w, "hex");
+    size_t n = hex ? strlen(hex) : 0;
+    if (!n || n % 8 || n / 2 > CONTENTS_MAX || !cJSON_IsNumber(first) || !cJSON_IsNumber(last) || first->valueint < 0 || first->valueint > 255 || last->valueint < 0 || last->valueint > 255) return false;
+    for (size_t i = 0; i < n / 2; i++) {
+        int a = nibble(hex[i * 2]), b = nibble(hex[i * 2 + 1]);
+        if (a < 0 || b < 0) return false;
+        out->data[i] = (uint8_t)(a << 4 | b);
+    }
+    out->len = (int)(n / 2);
+    out->first = (uint8_t)first->valueint;
+    out->last = (uint8_t)last->valueint;
+    out->what = TC_WRITE;
+    return true;
+}

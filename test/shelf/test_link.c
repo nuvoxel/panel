@@ -2,6 +2,7 @@
 // (tag_link.c). How the shelf goes through them with real slots is in test_core.c.
 #include "check.h"
 #include "tag_link.h"
+#include "shelf_proto.h"
 #include "cJSON.h"
 #include <string.h>
 int g_fail, g_run;
@@ -64,10 +65,22 @@ static void see(const char *uid, int u, const char *item)
     S.tag[0] = S.in;
 }
 static void wait(uint32_t ms) { for (uint32_t t = 0; t < ms; t += 500) { T += 500; lk_tick(&L, &S, T); } }
-static void linked(void)                                    // to where the first side is on spool "a"
+static bool what(const char *j) { cJSON *o = cJSON_Parse(j); bool ok = contents_read(o, &A.contents); cJSON_Delete(o); return ok; }
+#define ONE "{\"do\":\"choose\",\"chip\":\"iso15693\",\"choices\":[{\"for\":\"prusa\",\"name\":\"Prusa printers\",\"note\":\"OpenPrintTag\"}],\"holds\":null}"
+#define THREE "{\"do\":\"choose\",\"chip\":\"ntag\",\"choices\":[{\"for\":\"openspool\",\"name\":\"Snapmaker U1\"},{\"for\":\"anycubic\",\"name\":\"Anycubic ACE\"},{\"for\":\"elegoo\",\"name\":\"Elegoo Canvas\"}]}"
+#define BYTES "{\"do\":\"write\",\"chip\":\"iso15693\",\"write\":{\"format\":\"open_print_tag\",\"first\":0,\"last\":1,\"hex\":\"E140280103000000\"},\"say\":\"Written for Prusa printers.\"}"
+static void just_linked(const char *uid, const char *chip)   // the tag is on spool "a", and what it can be for is asked
+{
+    see(uid, TU_FREE, ""); lk_link(&L, 1, uid, "a", false, T); CHECK(next(LKA_LINK));
+    A.has_item = true; strcpy(A.item.id, "a"); strcpy(A.item.material, "PLA"); lk_answer(&L, &A, T); see(uid, TU_LINKED, "a");
+    CHECK(L.v.state == LK_LINKING && next(LKA_CONTENTS) && !A.to.use[0] && !A.to.replace && !strcmp(A.to.uid, uid) && !strcmp(A.to.item, "a"));
+    strcpy(A.chip, chip);
+}
+static void linked(void)                                    // the first tag is on spool "a", and another is wanted
 {
     see("11", TU_FREE, ""); lk_link(&L, 1, "11", "a", false, T); CHECK(next(LKA_LINK) && !A.to.move && !strcmp(A.to.item, "a"));
-    A.has_item = true; strcpy(A.item.id, "a"); strcpy(A.item.material, "PLA"); lk_answer(&L, &A, T); CHECK(L.v.state == LK_SIDE); see("11", TU_LINKED, "a");
+    A.has_item = true; strcpy(A.item.id, "a"); strcpy(A.item.material, "PLA"); lk_answer(&L, &A, T); see("11", TU_LINKED, "a");
+    CHECK(next(LKA_CONTENTS)); A.said = LA_NOT_YET; lk_answer(&L, &A, T); CHECK(L.v.state == LK_DONE && !L.v.why[0] && !L.v.second); lk_yes(&L, T); CHECK(L.v.state == LK_SIDE);
 }
 
 static void steps(void)
@@ -81,10 +94,10 @@ static void steps(void)
     // An answer to an earlier question is not taken for this one's.
     lk_offer(&L, 1, "11", T); CHECK(next(LKA_CHOICES)); lk_answer_t old = A; lk_offer(&L, 2, "22", T); lk_answer(&L, &old, T); CHECK(L.v.state == LK_ASKING); lk_no(&L, T); CHECK(!next(LKA_CHOICES));
 
-    // It stays open about a minute, longer only for a tag being looked up.
+    // It stays open about two minutes, longer only for a tag being looked up.
     linked(); wait(LK_SIDE_MS - 1000); CHECK(L.v.state == LK_SIDE); wait(1500); CHECK(L.v.state == LK_IDLE);
     linked(); wait(LK_SIDE_MS - 5000); see("22", TU_FREE, ""); S.tag[0].known = false; wait(10000); CHECK(L.v.state == LK_SIDE); S.tag[0].known = true; wait(500); CHECK(L.v.state == LK_LINKING && next(LKA_LINK) && !strcmp(A.to.uid, "22") && !strcmp(A.to.item, "a"));
-    A.has_item = true; A.item = L.v.item; lk_answer(&L, &A, T); CHECK(L.v.state == LK_DONE); wait(LK_DONE_MS + 1000); CHECK(L.v.state == LK_IDLE);
+    A.has_item = true; A.item = L.v.item; lk_answer(&L, &A, T); CHECK(next(LKA_CONTENTS) && !strcmp(A.to.uid, "22")); A.said = LA_NOT_YET; lk_answer(&L, &A, T); CHECK(L.v.state == LK_DONE && L.v.second); wait(LK_DONE_MS + 1000); CHECK(L.v.state == LK_IDLE);
     // Lifted out a moment: nothing. For long: over.
     linked(); S.here = false; wait(LK_AWAY_MS - 1000); CHECK(L.v.state == LK_SIDE); S.here = true; wait(1000); S.here = false; wait(LK_AWAY_MS - 1000); CHECK(L.v.state == LK_SIDE); wait(3000); CHECK(L.v.state == LK_IDLE);
     // Its own tag from before, on the other side.
@@ -99,6 +112,58 @@ static void steps(void)
     lk_yes(&L, T); CHECK(next(LKA_LINK) && A.to.move && !strcmp(A.to.item, "a"));
     // Two spools in the slot while the list is open.
     see("11", TU_FREE, ""); lk_offer(&L, 1, "11", T); S.clash = 1; wait(500); CHECK(L.v.state == LK_FAILED); S.clash = 0; lk_no(&L, T); lk_no(&L, T); lk_yes(&L, T); lk_pick(&L, "a", T); CHECK(L.v.state == LK_IDLE);
+}
+
+static void writing(void)
+{
+    // What is not as it should be is never written.
+    CHECK(what(BYTES) && A.contents.what == TC_WRITE && A.contents.len == 8 && !A.contents.first && A.contents.last == 1 && A.contents.data[1] == 0x40);
+    CHECK(!what("{}") && !what("7") && !what("{\"do\":\"burn\"}") && !what("{\"do\":\"write\"}") && !what("{\"do\":\"write\",\"write\":{\"first\":4,\"last\":4,\"hex\":\"E1402\"}}") && !what("{\"do\":\"write\",\"write\":{\"first\":4,\"last\":4,\"hex\":\"E140280G\"}}") && !what("{\"do\":\"write\",\"write\":{\"first\":-1,\"last\":4,\"hex\":\"E1402801\"}}") && !what("{\"do\":\"write\",\"write\":{\"last\":4,\"hex\":\"E1402801\"}}"));
+    { char j[900] = "{\"do\":\"write\",\"write\":{\"first\":4,\"last\":4,\"hex\":\""; for (int i = 0; i < 81; i++) strcat(j, "00000000"); strcat(j, "\"}}"); CHECK(!what(j)); }
+    CHECK(what("{\"do\":\"choose\",\"chip\":\"ntag\",\"choices\":[{\"for\":\"a&b\",\"name\":\"x\"},{\"for\":\"c\"},9]}") && A.contents.what == TC_NOTHING);
+
+    // One it can be for: offered as that. No is no, and the link stands.
+    just_linked("11", "iso15693"); CHECK(what(ONE)); lk_answer(&L, &A, T); CHECK(L.v.state == LK_WRITE && L.v.what.n == 1 && !next(LKA_CONTENTS)); lk_no(&L, T); CHECK(L.v.state == LK_DONE && !L.v.why[0] && !next(LKA_WRITE));
+    just_linked("11", "iso15693"); CHECK(what(ONE)); lk_answer(&L, &A, T); lk_yes(&L, T); CHECK(L.v.state == LK_WRITING && next(LKA_CONTENTS) && !strcmp(A.to.use, "prusa") && !A.to.replace);
+    strcpy(A.chip, "iso15693"); CHECK(what(BYTES)); lk_answer(&L, &A, T); CHECK(next(LKA_WRITE) && !A.to.replace && !strcmp(A.to.uid, "11") && L.v.what.len == 8 && !next(LKA_WRITE));
+    lk_wrote(&L, "22", SP_W_OK, T); lk_wrote(&L, "11", SP_W_TAKEN, T); CHECK(L.v.state == LK_WRITING); lk_wrote(&L, "11", SP_W_OK, T); CHECK(L.v.state == LK_DONE && !strcmp(L.v.why, "Written for Prusa printers.") && !L.v.retry);
+    // Several: only one of those shown.
+    just_linked("11", "ntag"); CHECK(what(THREE)); lk_answer(&L, &A, T); CHECK(L.v.state == LK_WRITE && L.v.what.n == 3); lk_yes(&L, T); lk_use(&L, "prusa", T); CHECK(L.v.state == LK_WRITE && !next(LKA_CONTENTS)); lk_use(&L, "anycubic", T); CHECK(next(LKA_CONTENTS) && !strcmp(A.to.use, "anycubic"));
+    // Meant for another chip than is there, or for none: not offered, and not written either.
+    static const char *const chip[] = {"ntag", ""};
+    for (int i = 0; i < 2; i++) {
+        just_linked("11", chip[i]); CHECK(what(ONE)); lk_answer(&L, &A, T); CHECK(L.v.state == LK_DONE && !L.v.why[0]);
+        just_linked("11", "iso15693"); CHECK(what(ONE)); lk_answer(&L, &A, T); lk_yes(&L, T); CHECK(next(LKA_CONTENTS)); strcpy(A.chip, chip[i]); CHECK(what(BYTES)); lk_answer(&L, &A, T); CHECK(!next(LKA_WRITE) && L.v.state == LK_DONE && L.v.why[0]);
+    }
+    // Something on it: asked first, whether nuvoxel.com knew it at once or only then. No leaves it.
+    for (int i = 0; i < 2; i++) for (int yes = 0; yes < 2; yes++) {
+        just_linked("11", "iso15693"); CHECK(what(ONE)); if (i) strcpy(A.contents.holds, "An Anycubic spool"); lk_answer(&L, &A, T); lk_yes(&L, T);
+        if (!i) { CHECK(next(LKA_CONTENTS) && !A.to.replace); strcpy(A.chip, "iso15693"); CHECK(what("{\"do\":\"ask\",\"say\":\"It holds a link.\"}")); lk_answer(&L, &A, T); CHECK(!strcmp(L.v.why, "It holds a link.")); }
+        CHECK(L.v.state == LK_REPLACE && !next(LKA_CONTENTS) && !next(LKA_WRITE));
+        if (!yes) { lk_no(&L, T); CHECK(L.v.state == LK_DONE && !next(LKA_CONTENTS)); continue; }
+        lk_yes(&L, T); CHECK(next(LKA_CONTENTS) && A.to.replace && !strcmp(A.to.use, "prusa")); strcpy(A.chip, "iso15693"); CHECK(what(BYTES)); lk_answer(&L, &A, T); CHECK(next(LKA_WRITE) && A.to.replace);
+    }
+    // It did not work: said, with the link still there, and again only where that helps.
+    for (int r = -1; r <= SP_W_PART; r++) {
+        if (r == SP_W_OK || r == SP_W_TAKEN) continue;
+        just_linked("11", "iso15693"); CHECK(what(ONE)); lk_answer(&L, &A, T); lk_yes(&L, T); CHECK(next(LKA_CONTENTS)); strcpy(A.chip, "iso15693"); CHECK(what(BYTES)); lk_answer(&L, &A, T); CHECK(next(LKA_WRITE));
+        lk_wrote(&L, "11", r, T); CHECK(L.v.state == LK_DONE && strstr(L.v.why, "still finds this spool") && L.v.retry == (r < 0 || r == SP_W_GONE || r == SP_W_PART || r == SP_W_REFUSED));
+        lk_yes(&L, T); if (L.v.state == LK_WRITING) CHECK(next(LKA_CONTENTS) && !strcmp(A.to.use, "prusa") && A.to.replace == (r == SP_W_PART)); else CHECK(L.v.state == LK_SIDE);
+    }
+    just_linked("11", "iso15693"); CHECK(what(ONE)); lk_answer(&L, &A, T); lk_yes(&L, T); CHECK(next(LKA_CONTENTS)); wait(LK_WRITE_MS + 1000); CHECK(L.v.state == LK_DONE && L.v.retry); lk_wrote(&L, "11", SP_W_OK, T); CHECK(L.v.retry);
+    just_linked("11", "iso15693"); CHECK(what(ONE)); lk_answer(&L, &A, T); lk_yes(&L, T); CHECK(next(LKA_CONTENTS)); A.said = LA_NO_ANSWER; lk_answer(&L, &A, T); CHECK(L.v.state == LK_DONE && L.v.retry && L.v.why[0]);
+    just_linked("11", "iso15693"); CHECK(what("{\"do\":\"nothing\",\"why\":\"missing\",\"say\":\"Its material is not known.\"}")); lk_answer(&L, &A, T); CHECK(L.v.state == LK_DONE && !strcmp(L.v.why, "Its material is not known.") && !L.v.retry);
+    // No answer to what it can be for: done, as without.
+    just_linked("11", "iso15693"); wait(LK_MORE_MS + 1000); CHECK(L.v.state == LK_DONE && !L.v.why[0]); lk_answer(&L, &A, T); CHECK(L.v.state == LK_DONE); wait(LK_DONE_MS + 1000); CHECK(L.v.state == LK_IDLE);
+
+    // Another tag that can only be on this spool: offered, and added only on yes.
+    for (int yes = 0; yes < 2; yes++) {
+        just_linked("11", ""); A.said = LA_NOT_YET; lk_answer(&L, &A, T); S.has_also = true; S.also = (lk_tag_t){.known = true, .use = TU_FREE, .uid = "22"}; wait(500); CHECK(L.v.state == LK_DONE && !strcmp(L.v.more, "22") && !next(LKA_LINK));
+        if (yes) { lk_yes(&L, T); CHECK(next(LKA_LINK) && !strcmp(A.to.uid, "22") && !strcmp(A.to.item, "a") && !A.to.move); } else { wait(LK_DONE_MS + 1000); CHECK(L.v.state == LK_IDLE && !next(LKA_LINK)); }
+    }
+    just_linked("11", ""); A.said = LA_NOT_YET; lk_answer(&L, &A, T);
+    S.also.use = TU_LINKED; wait(500); CHECK(!L.v.more[0]); S.also.use = TU_FREE; S.also.twice = true; wait(500); CHECK(!L.v.more[0]); S.also.twice = false; strcpy(S.also.is.material, "PETG"); wait(500); CHECK(!L.v.more[0]); S.also.known = false; S.also.is.material[0] = 0; wait(500); CHECK(!L.v.more[0]);
+    lk_no(&L, T); memset(&S, 0, sizeof(S));
 }
 
 static void offered(bool paged)
@@ -128,4 +193,4 @@ static void narrowing(void)
 int main(void) {
     { uint8_t r = 0, g = 0, b = 0; clear_color("Black", &r, &g, &b); clear_color("", &r, &g, &b); clear_color("Clear Black", &r, &g, &b); CHECK(!r && !g && !b);
       clear_color("Clear", &r, &g, &b); CHECK(r > 200 && b > 200); r = 9; g = b = 0; clear_color("Clear", &r, &g, &b); CHECK(r == 9 && !b); }
- reading(); steps(); narrowing(); printf("link: %d checks, %d failed\n", g_run, g_fail); return g_fail != 0; }
+ reading(); steps(); writing(); narrowing(); printf("link: %d checks, %d failed\n", g_run, g_fail); return g_fail != 0; }

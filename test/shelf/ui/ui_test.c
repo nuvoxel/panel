@@ -30,6 +30,7 @@ static lk_view_t LV; static uint32_t s_lkv;
 uint32_t shelf_link_version(void) { return s_lkv; }
 void shelf_link_view(lk_view_t *o) { *o = LV; }
 bool shelf_link_pick(const char *i) { (void)i; return true; }
+bool shelf_link_for(const char *k) { (void)k; return true; }
 bool shelf_link_brand(const char *k) { (void)k; return true; }
 bool shelf_link_color(const char *k) { (void)k; return true; }
 void shelf_net(shelf_net_t *o) { *o = N; }
@@ -136,7 +137,11 @@ int main(int c, char **v)
     item_page_t *all = malloc(sizeof(*all)); *all = *pg; strcpy(pg->brand, "b5"); strcpy(pg->color, "c3"); pg->item[0] = pg->item[1]; pg->n = pg->total = 1; s_lkv++; shot(dir, "15h-sunlu-brown"); pg->n = pg->total = 0; s_lkv++; shot(dir, "15i-none-left"); lv_obj_send_event(s_l_by[BY_BRAND], LV_EVENT_CLICKED, NULL); shot(dir, "15j-brand-chosen"); show(s_l_sheet, false);
     *pg = *all; pg->brands = BRANDS_MAX; for (int i = 8; i < BRANDS_MAX; i++) { pg->by_brand[i] = pg->by_brand[i % 8]; snprintf(pg->by_brand[i].key, 40, "b%d", i); } s_lkv++; lv_obj_send_event(s_l_by[BY_BRAND], LV_EVENT_CLICKED, NULL); shot(dir, "15k-48-brands"); show(s_l_sheet, false); free(all);
     LV.item = LV.page.item[0]; LV.other = LV.page.item[2]; LV.state = LK_LINKING; s_lkv++; shot(dir, "14f-saving"); LV.state = LK_ON_OTHER; s_lkv++; shot(dir, "14g-on-other");
-    LV.state = LK_SIDE; s_lkv++; shot(dir, "14h-turn"); strcpy(LV.why, LK_CHANGING_ID); s_lkv++; shot(dir, "14i-turn-refused"); LV.state = LK_SURE; s_lkv++; shot(dir, "14j-sure"); LV.state = LK_DONE; s_lkv++; shot(dir, "14k-done"); LV.state = LK_FAILED; s_lkv++; shot(dir, "14l-failed");
+    LV.state = LK_SIDE; s_lkv++; shot(dir, "14h-turn"); strcpy(LV.why, LK_CHANGING_ID); s_lkv++; shot(dir, "14i-turn-refused"); LV.state = LK_SURE; s_lkv++; shot(dir, "14j-sure"); LV.why[0] = 0; LV.state = LK_DONE; s_lkv++; shot(dir, "14k-done");
+    strcpy(LV.more, "22"); s_lkv++; shot(dir, "14k1-another"); LV.more[0] = 0; strcpy(LV.why, "Writing on the tag stopped part way, so it reads as empty. The tag still finds this spool here."); LV.retry = true; s_lkv++; shot(dir, "14k2-not-written"); LV.retry = false; LV.why[0] = 0;
+    LV.what = (tag_contents_t){.what = TC_CHOOSE, .n = 1, .choice = {{"prusa", "Prusa printers", "OpenPrintTag, for other printers and apps too"}}}; LV.state = LK_WRITE; s_lkv++; shot(dir, "14k3-write-one");
+    LV.what = (tag_contents_t){.what = TC_CHOOSE, .n = 3, .choice = {{"openspool", "Snapmaker U1", "OpenSpool. The U1 needs the Extended Firmware"}, {"anycubic", "Anycubic ACE", ""}, {"elegoo", "Elegoo Canvas", "Other readers will call it an Elegoo spool"}}}; s_lkv++; shot(dir, "14k4-write-which");
+    strcpy(LV.what.holds, "Anycubic PLA"); LV.state = LK_REPLACE; s_lkv++; shot(dir, "14k5-replace"); LV.state = LK_WRITING; s_lkv++; shot(dir, "14k6-writing"); LV.state = LK_FAILED; s_lkv++; shot(dir, "14l-failed");
     LV.state = LK_IDLE; s_lkv++; strcpy(n->name, "PLA Basic Jade White"); strcpy(n->material, "PLA"); strcpy(n->info.brand, "Bambu Lab"); strcpy(n->info.color, "Jade White"); n->has_color = true; n->r = n->g = n->b = 255; shot(dir, "14m-tag-without-link");
     n->use = TU_LINKED; strcpy(n->item, "x"); s_logos = true; shot(dir, "14n-linked"); ask_off(); shot(dir, "14o-take-off"); s_l_off = false; draw_link(); s_logos = false;
     n->name[0] = n->material[0] = n->item[0] = 0; memset(&n->info, 0, sizeof(n->info)); n->has_color = false; n->use = TU_CHANGING; shot(dir, "14p-changing-id"); n->use = TU_FREE; n->clash = CLASH_TWO_SPOOLS; shot(dir, "14q-two-spools"); s_open = 0; shot(dir, "14r-two-spools-shelf");

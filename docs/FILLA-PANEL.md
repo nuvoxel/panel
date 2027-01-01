@@ -1002,10 +1002,50 @@ Over HTTP, each slot has `light` as it was read, `emptyLight` when known, and `l
 "half" | "low", "from": "distance" | "box"}` or `{"percent": 64, "from": "recorded"}`.
 
 **Tags of one's own.** A spool with no factory tag can have any NFC sticker the shelf reads. It is linked
-to the spool on nuvoxel.com by its ID alone; nothing is ever written to it. A slot with such a tag says
-"New tag": touch it, pick the spool, then turn the spool around to add a sticker on its other side
-(about a minute, or Skip). A tag that is on another spool is moved only after asking, and one whose ID
-changes with every read is refused. A linked spool's card has "Add the other side" and "Take this tag off".
+to the spool on nuvoxel.com by its ID. A slot with such a tag says "New tag": touch it and pick the spool.
+One tag is enough. "Add another tag" is there for who wants one on the other side too, and when a second new
+tag is read that can only be on the same spool (the slot beside it is empty, no other bay hears it, nothing
+else was moved just then), the Panel asks whether it is on this spool. It never adds one by itself then. A tag
+that is on another spool is moved only after asking, and one whose ID changes with every read is refused. A
+linked spool's card has "Add another tag" and "Take this tag off".
+
+**Writing on one's own tag.** Once it is linked, the spool's details can also be written on the tag, for
+printers and apps that read them. Only what fits the chip that is really there is offered:
+
+| Tag | What it can be written for |
+|---|---|
+| ICODE SLIX2 and other ISO 15693 | Prusa printers and others that read OpenPrintTag |
+| NTAG215, NTAG216 | Snapmaker U1 with the Extended Firmware (OpenSpool), Anycubic ACE, Elegoo Canvas |
+| NTAG213 | Anycubic ACE, Elegoo Canvas: it is too small for OpenSpool |
+| MIFARE Classic | nothing: it is linked by its ID, and no writing is offered |
+
+nuvoxel.com makes the bytes (`POST /api/v1/shelf/tags/contents`), from what is known of the spool: what is not
+known is left out or said, never made up, and nothing of its owner is on the tag. The bay board
+(`bay/common/tag_write.c`, firmware 37) looks at the tag again itself, writes only while that ID answers, reads
+each part back, and writes the start of the message last, so a tag taken away halfway reads as empty. A tag
+with something on it is changed only after the person agrees, one that describes a spool as its maker's never,
+except OpenSpool and what NuVoxel wrote as OpenPrintTag. Nothing is ever locked, and no password, lock bit or
+settings page is written. If writing fails, the link by ID stands and the screen says so. With an older board,
+Panel or website, tags are linked as before and no writing is offered.
+
+**Which tags to buy.** Best: ICODE SLIX2 stickers. They read well from either side of a spool, and
+hold all of OpenPrintTag. For a Snapmaker U1, Anycubic ACE or Elegoo Canvas: NTAG215, which those read and ISO 15693
+they don't. The older ICODE SLIX (112 bytes) has room only for the most needed details. MIFARE Classic works for
+finding the spool, nothing more.
+
+**Test tool: what does a printer do to a tag?** Over HTTP only; it is on no screen. Use a sticker you can spare: it
+is full of the pattern afterwards.
+
+1. `POST /api/v1/shelf` `{"do": "tagtest", "slot": 1, "uid": "<the tag's ID>", "as": "write"}` puts a pattern on all
+   of a blank tag in that slot (NTAG21x, ISO 15693 or MIFARE Classic 1K). It is refused for any other ID, and when
+   there is anything on the tag. Of a MIFARE Classic only data blocks are written, never block 0 or a sector's keys,
+   and only if all its sectors open with the factory key.
+2. `GET /api/v1/shelf/tag-test` says when it is done.
+3. Put the tag in the printer, then back in a slot, and post the same with `"as": "check"`. The GET then has
+   `same`, `cleared` and `changed` counts, `differs` (each block with what was expected and found; `settings` for lock
+   bits and sector settings), `closedSectors` (they no longer open with the factory key) and all the data.
+
+Nothing is stored in between, so restarts don't matter.
 
 **Which spool is this?** shows all the owner's spools, best first: the one recorded in that slot, those the
 tag describes, those in no slot (nearest to the measured color first), those in one, and those with a tag on
@@ -1022,7 +1062,8 @@ what a tag is on (`tagUse` in its answer to a scan), nothing of this shows.
 Over HTTP: `GET /api/v1/shelf` has `tagUse` ("free", "linked" or "changing_id") and `itemId` for each slot,
 `tagProblem` ("two_spools" or "in_two_slots") when nothing can be offered, and `link` while a tag is being
 put on a spool. `POST {"do": "link", "slot": 1, "item": "<spool id>"}` does what the screen does, with
-`"move": true` to take the tag from another spool; `{"do": "unlink", "slot": 1}` takes it off.
+`"move": true` to take the tag from another spool. When `link.state` is "write_for", `{"do": "write", "as": "<for>"}`
+takes one of `link.choices`; when it is "replace", `"as"` is "yes" or "no"; `{"do": "unlink", "slot": 1}` takes it off.
 
 When a link changes elsewhere, nuvoxel.com says so on `fiq/s/<hw>/shelf/tags`
 (`{"v": 1, "uids": ["<ID in hex>"]}`, at most 48): the Panel forgets what it knew of these tags, also what it

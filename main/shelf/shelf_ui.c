@@ -482,7 +482,7 @@ static void make_card(lv_obj_t *scr)
     B(B_SETUP, 24, 296, 84, "Set up", C_LINE);
     B(B_PRINT, 118, 296, 108, "Print label", C_LINE);
     B(B_SPOOL, 118, 296, 210, "Which spool is this?", C_BLUE);
-    B(B_SIDE, 236, 296, 168, "Add the other side", C_LINE);
+    B(B_SIDE, 236, 296, 168, "Add another tag", C_LINE);
     B(B_OFF, 414, 296, 160, "Take this tag off", C_LINE);
     B(B_EMPTY, 24, 296, 122, "Teach empty", C_LINE);
     B(B_FULL, 154, 296, 104, "Teach full", C_LINE);
@@ -499,7 +499,7 @@ static void make_card(lv_obj_t *scr)
 // ── putting a tag on a spool (tag_link.h), over the card ─────────────────────
 #define ROW_H 68
 typedef struct { lv_obj_t *box, *color, *name, *more, *why; } choice_t;
-static lv_obj_t *s_link, *s_l_title, *s_l_text, *s_l_note, *s_l_color, *s_l_list, *s_l_yes, *s_l_no;
+static lv_obj_t *s_link, *s_l_title, *s_l_text, *s_l_note, *s_l_color, *s_l_list, *s_l_yes, *s_l_no, *s_l_for[CHOICES_MAX];
 static choice_t s_choice[ITEM_PAGE];
 static lv_obj_t *s_l_by[2], *s_l_count, *s_l_turn[2];       // the filters, how many there are, and to the page before and after
 static lv_obj_t *s_l_sheet, *s_l_s_title, *s_l_opts;        // a filter's choices, over the list
@@ -659,8 +659,9 @@ static void draw_link(void)
     const lk_view_t *l = s_l;
     lk_state_t st = s_l_off ? LK_IDLE : l->state;
     if (st == LK_IDLE && !s_l_off) { show(s_link, false); return; }
-    char t[256] = "", title[48] = "";
+    char t[320] = "", title[48] = "";
     const char *yes = NULL, *no = "Close";
+    bool several = false;
     const spool_item_t *of = &l->item;
     spool_item_t off = {0};
     if (s_l_off) {
@@ -689,16 +690,34 @@ static void draw_link(void)
         snprintf(t, sizeof(t), "This tag says %s. Add it to %s all the same?", l->other.name[0] ? l->other.name : "it is another filament", l->item.name);
         break;
     case LK_SIDE:
-        strcpy(title, "Turn it around"); no = "Skip";
-        snprintf(t, sizeof(t), "%s\n\nTurn it around to add the other side. Put a tag there first if it has none.", l->item.name);
+        strcpy(title, "Add another tag"); no = "Not now";
+        snprintf(t, sizeof(t), "%s\n\nPut the tag on the spool, or turn the spool so that its other tag is read.", l->item.name);
         break;
-    case LK_DONE:    strcpy(title, "Done"); snprintf(t, sizeof(t), "%s\n\nBoth sides are on it.", l->item.name); break;
+    case LK_DONE:
+        strcpy(title, l->retry ? "Linked, but not written" : "Done");
+        yes = l->retry ? "Try again" : l->more[0] ? "Yes, add it" : "Add another tag";
+        if (l->more[0]) snprintf(t, sizeof(t), "%s\n\nAnother tag is read here too. Is it on this spool?", l->item.name);
+        else snprintf(t, sizeof(t), "%s\n\n%s", l->item.name, l->why[0] ? l->why : l->second ? "This tag is on it too." : "The tag is on it. One is enough.");
+        break;
+    case LK_WRITE:
+        no = "Not now"; several = l->what.n > 1;
+        strcpy(title, several ? "What is this tag for?" : "Write on the tag too?");
+        if (several) { strcpy(t, "It is on your spool. Its details can be written on it for:"); break; }
+        yes = "Write it";
+        snprintf(t, sizeof(t), "The tag is on %s. Its details can be written on it, for %s.%s%s", l->item.name, l->what.choice[0].name, l->what.choice[0].note[0] ? "\n" : "", l->what.choice[0].note);
+        break;
+    case LK_REPLACE:
+        strcpy(title, "Replace what is on it?"); yes = "Replace it"; no = "Leave it";
+        if (l->why[0]) snprintf(t, sizeof(t), "%s", l->why);
+        else snprintf(t, sizeof(t), "On the tag now: %s. Replace that with %s?", l->what.holds, l->item.name);
+        break;
+    case LK_WRITING: strcpy(title, "Writing on the tag"); snprintf(t, sizeof(t), "%s\n\nLeave the spool where it is.", l->item.name); no = NULL; break;
     case LK_FAILED:  strcpy(title, "That did not work"); snprintf(t, sizeof(t), "%s.", l->why); break;
     }
     put(s_l_title, title);
     put(s_l_text, t);
     put(s_l_note, st == LK_SIDE ? l->why : "");
-    bool picture = !list && (s_l_off || (st == LK_LINKING && l->item.name[0]) || st == LK_ON_OTHER || st == LK_SURE || st == LK_SIDE || st == LK_DONE);
+    bool picture = !list && (s_l_off || (st == LK_LINKING && l->item.name[0]) || st == LK_ON_OTHER || st == LK_SURE || st == LK_SIDE || st == LK_DONE || (st == LK_WRITE && !several) || st == LK_REPLACE || st == LK_WRITING);
     show(s_l_color, picture);
     item_color(s_l_color, of);
     lv_obj_set_x(s_l_text, picture ? 198 : 24);
@@ -707,8 +726,15 @@ static void draw_link(void)
     show(s_l_list, list);
     if (st == LK_CHOICES) draw_choices();
     draw_filters(list && l->page.paged);
+    for (int i = 0; i < CHOICES_MAX; i++) {
+        show(s_l_for[i], several && i < l->what.n);
+        if (!several || i >= l->what.n) continue;
+        put(lv_obj_get_child(s_l_for[i], 0), l->what.choice[i].name);
+        put(lv_obj_get_child(s_l_for[i], 1), l->what.choice[i].note);
+    }
     show(s_l_yes, yes != NULL);
     if (yes) button_put(s_l_yes, yes);
+    lv_obj_set_style_bg_color(s_l_yes, st == LK_DONE && !l->retry && !l->more[0] ? C_LINE : C_BLUE, 0);      // one tag is enough
     show(s_l_no, no != NULL);
     if (no) button_put(s_l_no, no);
     // Beside the title when the list needs the rest.
@@ -716,6 +742,7 @@ static void draw_link(void)
     lv_obj_set_height(s_l_no, list ? 48 : 64);
     show(s_link, true);
 }
+static void on_for(lv_event_t *e) { shelf_link_for(s_l->what.choice[(int)(intptr_t)lv_event_get_user_data(e)].key); }
 static void hide_link(void) { s_l_off = false; show(s_link, false); if (s_l->state != LK_IDLE) shelf_do(SHELF_NO, 0, 0); }
 static void ask_off(void) { if (s_open < 1 || s_open > s_v->bays * 2) return; s_l_off = true; draw_link(); }
 static void on_link(lv_event_t *e)
@@ -772,6 +799,13 @@ static void make_link(lv_obj_t *card)
     lv_obj_set_style_text_align(s_l_count, LV_TEXT_ALIGN_RIGHT, 0);
     s_l_yes = button_at(s_link, 410, 296, 162, 64, "", C_BLUE, on_link, 1);
     s_l_no = button_at(s_link, 584, 296, 130, 64, "", C_LINE, on_link, 0);
+    for (int i = 0; i < CHOICES_MAX; i++) {
+        lv_obj_t *b = s_l_for[i] = button_at(s_link, 24 + i % 2 * 350, 132 + i / 2 * 92, 340, 82, "", C_LINE, on_for, i), *name = lv_obj_get_child(b, 0);
+        lv_obj_align(name, LV_ALIGN_TOP_LEFT, 16, 8);
+        lv_obj_t *note = text(b, 16, 32, 308, F_S, C_DIM);
+        lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
+        lv_obj_set_height(note, 2 * lv_font_get_line_height(F_S));
+    }
     s_l_sheet = box(s_link, 0, 0, W - 64, 376, C_TILE, 16);
     lv_obj_add_flag(s_l_sheet, LV_OBJ_FLAG_CLICKABLE);
     s_l_s_title = text(s_l_sheet, 24, 16, 540, F_L, C_TEXT);
