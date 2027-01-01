@@ -18,6 +18,8 @@ static bool     s_passing, s_last;
 static slot_sense_t s_slot[2];
 static uint16_t s_mm[2] = {SS_NONE, SS_NONE};
 static bool     s_state_due;
+static uint32_t s_turn_at;                 // the last SP_CMD_TURN, 0: none yet
+static bool     s_my_turn;
 static ss_cal_t s_learned;                 // from the controller, for a slot that was not taught
 static bool     s_busy = true;             // service() must not run now: set-up, or in the middle of something
 
@@ -103,24 +105,30 @@ static void pass(bool on)
     else pinMode(PIN_DIO_OUT, INPUT);
 }
 // A next board's pull-up holds the line high against our 100k. With nothing there the antenna's
-// field gets into the line, so one look proves nothing: it has to stay high.
+// field gets into the line, so one look proves nothing: it has to be high nearly all the time.
 static bool next_there()
 {
+    int high = 0;
     for (int i = 0; i < 40; i++) {
-        if (digitalRead(PIN_DIO_OUT) != HIGH) return false;
+        if (digitalRead(PIN_DIO_OUT) == HIGH) high++;
         delayMicroseconds(50);
     }
-    return true;
+    return high >= 34;
 }
 static void end_resistor()
 {
     if (s_passing) return;
     static bool first = true;
     static uint32_t high;                  // since when
-    if (first) { first = false; s_last = !next_there(); }
-    else if (digitalRead(PIN_DIO_OUT) != HIGH) { high = 0; s_last = true; }
-    else if (!high) high = millis() | 1;
-    else if (s_last && millis() - high > 3000) s_last = !next_there();
+    static uint8_t low;                    // looks in a row
+    bool there = next_there();
+    if (first) { first = false; s_last = !there; }
+    else if (!there) { if (low < 2) low++; if (low == 2) { high = 0; s_last = true; } }
+    else {
+        low = 0;
+        if (!high) high = millis() | 1;
+        else if (millis() - high > 3000) s_last = false;
+    }
     digitalWrite(PIN_TERM_ON, s_last ? HIGH : LOW);
 }
 
@@ -144,12 +152,12 @@ static void calibrate(uint8_t slot, uint8_t what)
     send_cal();
 }
 
-static void command(const uint8_t *d, uint8_t n, bool mine)
+static void command(const uint8_t *d, uint8_t n, bool mine, bool picked)
 {
     switch (d[0]) {
     case SP_CMD_ENUM_BEGIN: s_node = 0; pass(false); break;
     case SP_CMD_ASSIGN:
-        if (n < 2 || (s_node && s_node != d[1]) || d[1] < 1 || d[1] > SP_NODES || digitalRead(PIN_ID_IN) != LOW) break;
+        if (n < 2 || (s_node && s_node != d[1]) || d[1] < 1 || d[1] > SP_NODES || !picked) break;
         s_node = d[1];
         ack(SP_CMD_ASSIGN, SP_OK, SP_ASSIGN_ARG(SP_TYPE_BAY, next_there()));
         break;
@@ -170,6 +178,10 @@ static void command(const uint8_t *d, uint8_t n, bool mine)
     case SP_CMD_CALIBRATE: if (mine && n > 2) calibrate(d[1], d[2]); break;
     case SP_CMD_COLOR: if (mine && n > 1 && d[1] < 2) s_do_color = (int8_t)d[1]; break;
     case SP_CMD_BLINK: if (mine && n > 2) { white_blink(d[1], d[2]); ack(SP_CMD_BLINK, SP_OK); } break;
+    case SP_CMD_TURN: if (n > 1) { s_turn_at = millis() | 1; s_my_turn = s_node && d[1] == s_node; } break;
+    case SP_CMD_SIGNAL: tags_signal(); break;
+    case SP_CMD_TUNE: if (n > SP_TUNES) tags_tune(d + 1); break;
+    case SP_CMD_TEST: if (n > 2) white_test(d[1], d[2]); break;
     case SP_CMD_NO_KEYS: if (mine && n > 4) tags_no_keys(d + 1); break;
     case SP_CMD_CLONE: if (mine) s_do_clone = n > 1 && d[1] ? 1 : 0; break;
     case SP_CMD_REBOOT: NVIC_SystemReset(); break;
@@ -191,7 +203,7 @@ void service()
         uint8_t to = SP_NODE(f.id);
         bool mine = s_node && to == s_node;
         if (!mine && to != 0) continue;
-        if (SP_KIND(f.id) == SP_K_CMD) command(f.d, f.len, mine);
+        if (SP_KIND(f.id) == SP_K_CMD) command(f.d, f.len, mine, f.picked);
         else if (SP_KIND(f.id) == SP_K_MSG_DOWN && mine && sp_rx_frame(&rx, f.d, f.len) && rx.type == SP_MSG_KEYS && rx.len == SP_KEYS_LEN) {
             tags_keys(down);
             memset(down, 0, sizeof(down));
@@ -206,6 +218,13 @@ void service()
     }
     white_poll();
     uint32_t now = millis();
+    static uint32_t raw_at;
+    if (s_node && white_testing() && now - raw_at >= 500) {
+        raw_at = now;
+        uint8_t d[SP_RAW_LEN] = {0};
+        for (int i = 0; i < 2; i++) tof_raw(i, &d[1 + i * 3], &d[2 + i * 3], &d[3 + i * 3]);
+        send_msg(SP_MSG_RAW, d, sizeof(d));
+    }
     if (now - second >= 1000) { second = now; s_state_due = true; end_resistor(); }
     // Until both sensors have settled, a full slot would be reported empty.
     bool settled = (s_slot[0].known || !tof_ok(0)) && (s_slot[1].known || !tof_ok(1));
@@ -246,7 +265,6 @@ static void c_idle() { IWatchdog.reload(); }
 static void clone(bool force)
 {
     static const swd_pins_t pins = {c_drive, c_dio, c_read, c_clk, c_us, c_idle};
-    if (!next_there()) { ack(SP_CMD_CLONE, SP_E_NO_NEXT); return; }
     white_off();
     s_busy = true;                         // service() looks at the same wires
     // Everything up to the last byte in use is this firmware.
@@ -255,12 +273,12 @@ static void clone(bool force)
     while (len > 4 && me[len - 1] == 0xFF) len--;
     pinMode(PIN_CLK_OUT, OUTPUT);
     bool blank = false;
-    swd_err_t e = swd_connect(&pins, &blank);
+    // Whether one is there is for the wires to say: a blank board's line is not always high.
+    bool there = next_there();
+    swd_err_t e = swd_job(&pins, me, len, force, &blank);
     uint8_t r = SP_OK;
     if (e == SWD_OK && !blank && !force) r = SP_E_NOT_BLANK;
-    else if (e == SWD_OK) e = swd_program(&pins, me, len);
-    if (e != SWD_OK) { r = e == SWD_VERIFY ? SP_E_VERIFY : SP_E_SWD; logf("next board: %s", swd_err_text(e)); }
-    swd_release(&pins);
+    if (e != SWD_OK) { r = e == SWD_VERIFY ? SP_E_VERIFY : e == SWD_NO_ANSWER && !there ? SP_E_NO_NEXT : SP_E_SWD; logf("next board: %s", swd_err_text(e)); }
     pinMode(PIN_CLK_OUT, INPUT);
     pinMode(PIN_DIO_OUT, INPUT);
     s_busy = false;
@@ -269,9 +287,14 @@ static void clone(bool force)
 
 static void color(int slot)
 {
-    uint32_t v[4];
+    uint32_t v[4], dark[4];
     uint8_t m[SP_COLOR_LEN] = {(uint8_t)slot};
-    if (!color_read(slot, v)) { ack(SP_CMD_COLOR, SP_E_SENSOR, (uint8_t)slot); return; }
+    if (!color_read(slot, v, dark)) { ack(SP_CMD_COLOR, SP_E_SENSOR, (uint8_t)slot); return; }
+    if (white_testing()) {
+        uint8_t r[SP_COLOR_LEN] = {1, (uint8_t)slot};
+        memcpy(r + 2, dark, 16);
+        send_msg(SP_MSG_RAW, r, sizeof(r));
+    }
     memcpy(m + 2, v, 16);
     send_msg(SP_MSG_COLOR, m, sizeof(m));
 }
@@ -306,6 +329,13 @@ void loop()
     service();
     if (s_do_clone >= 0) { bool f = s_do_clone; s_do_clone = -1; clone(f); }
     if (s_do_color >= 0) { int s = s_do_color; s_do_color = -1; color(s); }
-    tags_poll();
-    wait_ms(150);
+    if (s_turn_at && millis() - s_turn_at > SP_TURN_MS) s_turn_at = 0;
+    if (!s_turn_at) {
+        tags_poll();
+        wait_ms(150);
+    } else if (s_my_turn) {
+        tags_poll();
+        s_my_turn = false;
+        ack(SP_CMD_TURN, SP_OK);
+    } else wait_ms(1);
 }

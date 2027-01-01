@@ -54,3 +54,4 @@ U9,1,LTR-381RGB right,Lite-On_LTR-303ALS-01,LTR-381RGB-01,C2944020,,dual
 Y1,1,"16MHz, CL 9pF",Crystal_SMD_3225-4Pin_3.2x2.5mm,X322516MLB4SI,C13738,,
 Y2,1,"27.12MHz, CL 10pF",Crystal_SMD_3225-4Pin_3.2x2.5mm,X32252712MMB4SI,C29975,,
 J5,1,QWIIC,JST_SH_SM04B-SRSS-TB_1x04-1MP_P1.00mm_Horizontal,SM04B-SRSS-TB(LF)(SN),C160404,,
+CABLE1,1,"Bay-to-bay cable: 6-pin PH 2.0 both ends, straight (pin 1 to pin 1), 25 cm",,JST PHR-6 plugs,,DNP,

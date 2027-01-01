@@ -2,6 +2,7 @@
 #include "tag_item.h"
 #include "cJSON.h"
 #include <string.h>
+#include <strings.h>
 
 void text_copy(char *out, size_t size, const char *in)
 {
@@ -121,4 +122,10 @@ void item_info(const spool_item_t *i, const char *material, spool_info_t *f)
     }
     if (!f->brand[0]) text_copy(f->brand, sizeof(f->brand), i->brand);
     if (!f->color[0]) text_copy(f->color, sizeof(f->color), i->color);
+}
+
+void clear_color(const char *name, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    if (*r || *g || *b || (strcasecmp(name, "clear") && strcasecmp(name, "transparent"))) return;
+    *r = 222; *g = 232; *b = 236;
 }

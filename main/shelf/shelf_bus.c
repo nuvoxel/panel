@@ -143,12 +143,10 @@ const char *bus_program(int chain, const uint8_t *image, uint32_t len, bool forc
     static const swd_pins_t pins = {p_drive, p_dio, p_read, p_clk, p_us, p_idle};
     s_dio = DATA[chain];
     bool blank = false;
-    swd_err_t e = swd_connect(&pins, &blank);
+    swd_err_t e = swd_job(&pins, image, len, force, &blank);
     *not_blank = e == SWD_OK && !blank;
-    if (e == SWD_OK && (blank || force)) e = swd_program(&pins, image, len);
-    if (e != SWD_NO_ANSWER) swd_release(&pins);
     gpio_set_level(PIN_CLOCK, 0);
     gpio_set_direction(s_dio, GPIO_MODE_INPUT);
     if (e != SWD_OK) { ESP_LOGW(TAG, "chain %c: %s", 'A' + chain, swd_err_text(e)); return swd_err_text(e); }
-    return !blank && !force ? "it has other firmware on it" : NULL;
+    return !blank && !force ? "it has firmware but does not answer. Check its plugs" : NULL;
 }

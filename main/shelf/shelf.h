@@ -49,6 +49,8 @@ typedef struct {
     bool     learned;            // not taught: it goes by what the other slots were taught
     bool     white_taught;       // it has read white paper, so its readings can become a color
     uint32_t light[4];           // r, g, b, ir: lit minus unlit
+    uint32_t dark[4];            // SHELF_TEST: unlit
+    uint8_t  raw[3];             // SHELF_TEST: its distance sensor's status, coarse and fine
 } shelf_slot_t;
 
 typedef struct {
@@ -56,6 +58,9 @@ typedef struct {
     uint8_t  node, fw, type, flags;    // type: SP_TYPE_*, flags: SP_S_*
     uint32_t id;
     uint8_t  tags;               // tags answering
+    bool     counted, signaled;  // the two that follow were sent
+    uint16_t nfc[SP_NFC_COUNTS]; // NF_*, over the last SP_NFC_MS
+    uint8_t  signal[SP_SIGNAL_LEN]; uint16_t signals;   // SHELF_SIGNAL's latest, and how many there were
     bool     unplaced;           // one of them could be in either slot
 } shelf_bay_t;
 
@@ -63,6 +68,9 @@ typedef struct {
     uint32_t     version;        // changes with every change
     bool         present;        // there is a shelf, now or since before (its power can be off)
     bool         power;          // the breakout has its 5 V
+    uint8_t      tape;           // LEDs in a meter of the tape
+    bool         testing, tape_lit;  // SHELF_TEST is on; it holds the tape lit
+    bool         working;        // programming a board
     int          bays;
     int          across;         // slots in one row of a rack nobody described
     char         rack[40];       // the rack it is in on nuvoxel.com, "" not said
@@ -79,7 +87,8 @@ const char *shelf_board_name(uint8_t type);             // "bay"
 void     shelf_view(shelf_view_t *out);
 
 typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHELF_RESCAN, SHELF_ENUMERATE, SHELF_FLASH, SHELF_USE, SHELF_NAME, SHELF_REMOVE, SHELF_ACROSS, SHELF_BLINK,
-               SHELF_OFFER, SHELF_SIDE, SHELF_UNLINK, SHELF_YES, SHELF_NO, SHELF_LINK, SHELF_PICK } shelf_cmd_t;
+               SHELF_OFFER, SHELF_SIDE, SHELF_UNLINK, SHELF_YES, SHELF_NO, SHELF_LINK, SHELF_PICK,
+               SHELF_TEST, SHELF_FORGET, SHELF_READERS, SHELF_SIGNAL, SHELF_TUNE, SHELF_TAPE } shelf_cmd_t;
 // slot from 1. arg: LOCATE seconds (0: off); CALIBRATE SP_CAL_*; FLASH chain (0 A, 1 B), slot being the
 // position on it from 1. WHITE: read the white paper that is in the slot now. Queued; the outcome is in view.note.
 // REMOVE: forget that there was a shelf, when its power is off.
@@ -87,6 +96,12 @@ typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHEL
 // tell which board it is.
 // ACROSS: arg slots in a row, an even number.
 // USE: arg 0, the slot is not used; 1, it is.
+// TEST, for trying the sensors out: arg seconds (0: off) + 256 to hold the white lights lit + 512 for the tape.
+// READERS: arg 0, all read when they like; 1, they take turns; 1 + n, only the n-th bay reads. Not kept.
+// SIGNAL: each reader says how well it hears the tags there. TUNE, for trying readers out: slot the bay (0: all),
+// arg four hex digits, SP_TUNE_* from the top one, f for the chip's own. Not kept.
+// TAPE: arg LEDs in a meter of the tape along the front, 30 or 60.
+// FORGET what slots nobody taught go by, and every slot's white.
 // Its tag (tag_link.h): OFFER which spool is it on; SIDE add the spool's other side; UNLINK take it off. YES and
 // NO answer what shelf_link_view shows. LINK and PICK: shelf_link, shelf_link_pick.
 bool shelf_link(int slot, const char *item, bool move); // put the slot's tag on this spool

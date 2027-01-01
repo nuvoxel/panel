@@ -47,6 +47,14 @@ Six pins, JST PH, 2 mm pitch, wired straight (pin 1 to pin 1):
 
 DIO and CLK are for programming a blank board through the cable.
 
+**The cables do not come with the boards.** They are in each board's BOM as `CABLE1`
+and `CABLE2`, but not in the JLCPCB files, so order them separately: one 25 cm cable
+from each bay board to the next, one 60 cm cable from the breakout per chain, and the
+LED data cable.
+
+The connector and the status lights are due to change: see
+[what we want in the next revision](NEXT-REV.md).
+
 ## The fourth board
 
 The controller's carrier board has its own repository, because the NuVoxel

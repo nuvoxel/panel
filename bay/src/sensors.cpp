@@ -21,6 +21,8 @@ static uint32_t s_started[2];
 static uint8_t s_raw[2][3], s_miss[2];
 static uint32_t s_blink_at[2], s_blink_ms[2];   // since when, and how long. 0: not
 static bool s_hurry[2];
+static uint32_t s_test_at, s_test_ms;      // trying out: since when, and how long. 0: not
+static uint8_t s_test;                     // the white lights held lit meanwhile
 static bool s_lit;                         // blinking, and on now
 static bool s_hold;                        // no distance readings while a white light is on
 
@@ -128,7 +130,8 @@ bool tof_poll(int s, uint16_t *mm)
     if (!rd(s, TOF, 0x2E, &r[0], 1) || !result(s, 100, &r[1]) || !result(s, 110, &r[2])) return false;
     // 0x10 ("WAF" in the driver) is set on every reading of the r1.0 boards, good ones too.
     if (r[0] & ~0x10) *mm = SS_NONE;                           // too little light back, or too much around
-    else if (r[1] <= 4) *mm = (uint16_t)(r[2] * 7 / 10);
+    // The fine one counts whatever the coarse one says: spools at 50 to 70 mm read a coarse 5. It stops at 115.
+    else if (r[2] < 115 || r[1] <= 4) *mm = (uint16_t)(r[2] * 7 / 10);
     else *mm = (uint16_t)((r[1] - 3) * 70);
     return true;
 }
@@ -165,10 +168,26 @@ void white_blink(uint8_t slots, uint8_t seconds)
     for (int s = 0; s < 2; s++) if (slots & (1 << s)) { s_blink_at[s] = millis(); s_blink_ms[s] = seconds * 1000u; }
 }
 bool white_blinking(bool *lit) { *lit = s_lit; return s_blink_ms[0] || s_blink_ms[1]; }
+void white_test(uint8_t slots, uint8_t seconds)
+{
+    s_test = slots;
+    s_test_at = millis();
+    s_test_ms = seconds * 1000u;
+}
+bool white_testing()
+{
+    if (s_test_ms && millis() - s_test_at >= s_test_ms) s_test_ms = 0;
+    return s_test_ms;
+}
 void white_poll()
 {
     if (s_hold) return;                                        // a color is being measured
     uint32_t now = millis();
+    if (white_testing()) {
+        for (int s = 0; s < 2; s++) digitalWrite(PIN_WHITE[s], s_test & (1 << s) ? LOW : HIGH);
+        s_lit = false;
+        return;
+    }
     for (int s = 0; s < 2; s++) if (s_blink_ms[s] && now - s_blink_at[s] >= s_blink_ms[s]) s_blink_ms[s] = 0;
     bool lit = (s_blink_ms[0] || s_blink_ms[1]) && now % BLINK_MS < BLINK_LIT_MS;
     if (lit && !s_lit && (s_running[0] || s_running[1])) return;   // let a distance reading finish
@@ -176,10 +195,10 @@ void white_poll()
     s_lit = lit;
 }
 
-bool color_read(int s, uint32_t out[4])
+bool color_read(int s, uint32_t out[4], uint32_t dark[4])
 {
     if (!s_color[s]) return false;
-    uint32_t dark[4], lit[4];
+    uint32_t lit[4];
     s_hold = true;
     white_off();
     wait_ms(60);                                               // let a distance reading finish

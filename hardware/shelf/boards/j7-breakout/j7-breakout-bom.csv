@@ -29,3 +29,5 @@ JP2,1,1 CHAIN,SolderJumper-2_P1.3mm_Open_RoundedPad1.0x1.5mm,,
 U5,1,74AHCT1G125,SOT-23-5,74AHCT1G125,C7484
 R14,1,330,R_0402_1005Metric,,C25104
 J5,1,LED DATA,PH_Clone_HX20007-2AWB_1x02_P2.00mm_Horizontal,HX20007-2AWB,C442222
+CABLE1,1,"Panel cable: 6-pin PH 2.0 both ends, straight (pin 1 to pin 1), 60 cm. One per chain used",,JST PHR-6 plugs,
+CABLE2,1,"LED data cable: 2-pin PH 2.0 on one end, 100 cm",,JST PHR-2 plug,

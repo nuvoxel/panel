@@ -39,6 +39,9 @@ swd_err_t swd_connect(const swd_pins_t *p, bool *blank);
 swd_err_t swd_program(const swd_pins_t *p, const uint8_t *image, uint32_t len);
 // Start it again without programming, and let go of the wires.
 void swd_release(const swd_pins_t *p);
+// All of it: connect, write it if it is blank (or force), start it. Tries again, slower, when the
+// wires fail part way. blank: it was, before. Not blank and no force: only started again.
+swd_err_t swd_job(const swd_pins_t *p, const uint8_t *image, uint32_t len, bool force, bool *blank);
 const char *swd_err_text(swd_err_t e);
 
 #ifdef __cplusplus

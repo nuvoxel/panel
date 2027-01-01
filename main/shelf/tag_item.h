@@ -35,6 +35,7 @@ typedef struct { uint8_t len, b[8]; } tag_uid_t;
 void      text_copy(char *out, size_t size, const char *in);      // never ends in the middle of a letter; NULL is ""
 bool      text_fits(const char *a, const char *b);                // one has the other's words in it, or says nothing
 bool      item_id_ok(const char *id);
+void      clear_color(const char *name, uint8_t *r, uint8_t *g, uint8_t *b);   // filament with no color says 0, 0, 0: drawn pale, not black
 tag_use_t tag_use(const struct cJSON *o);                         // "tagUse"
 const char *tag_use_word(int use);                                // in the local API; NULL for TU_NONE
 bool      item_read(const struct cJSON *o, spool_item_t *out);    // false: not a spool

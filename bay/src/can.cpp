@@ -18,6 +18,7 @@ extern "C" void USB_LP_CAN1_RX0_IRQHandler(void)
             f->id = f->ext ? ir >> 3 : ir >> 21;
             f->len = CAN1->sFIFOMailBox[0].RDTR & 15;
             if (f->len > 8) f->len = 8;
+            f->picked = !(GPIOB->IDR & GPIO_PIN_14);      // PIN_ID_IN, now: by the time it is looked at another board's turn may have come
             for (int i = 0; i < 4; i++) { f->d[i] = lo >> (8 * i); f->d[i + 4] = hi >> (8 * i); }
             s_in = next;
         }
@@ -60,7 +61,7 @@ bool can_read(CanFrame *f)
 {
     if (s_out == s_in) return false;
     volatile CanFrame *s = &s_ring[s_out];
-    f->id = s->id; f->ext = s->ext; f->len = s->len;
+    f->id = s->id; f->ext = s->ext; f->len = s->len; f->picked = s->picked;
     for (int i = 0; i < 8; i++) f->d[i] = s->d[i];
     s_out = (s_out + 1) % RING;
     return true;

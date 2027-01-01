@@ -22,7 +22,7 @@ The same list for two bays is in [parts.csv](parts.csv).
 | Part | You need | Two bays | Get it | Notes |
 |---|---|---|---|---|
 | Bay-to-bay cable, 6-pin JST PH, 25 cm | bays − 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-bay-to-bay-cable) (backorder) | Must be wired straight, pin 1 to pin 1 |
-| Panel cable, 6-pin JST PH, 60 cm | 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-panel-cable) (backorder) | Must be wired straight, pin 1 to pin 1 |
+| Panel cable, 6-pin JST PH, 60 cm | 1 per chain | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-panel-cable) (backorder) | Must be wired straight, pin 1 to pin 1 |
 | LED data cable, 2-pin JST PH, 100 cm | 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-led-data-cable) (backorder) | Plug on one end only |
 | Power supply for panel and boards, 5 V 4 A, right-angle plug | 1 | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-power-supply) (backorder) | 5.5 x 2.1 mm, center positive. A straight plug does not fit in the case |
 | Power supply for the LED tape, 5 V 4 A | 1 per 7 bays | 1 | [Shop](https://shop.nuvoxel.com/products/nuvoxel-shelf-power-supply) (backorder) | Only for the lights |

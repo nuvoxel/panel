@@ -35,9 +35,14 @@ static bool recent(const slot_map_t *m, int s, uint32_t now)
 static int choose(slot_map_t *m, const sm_tag_t *t, uint32_t now)
 {
     bool fit[2];
-    for (int s = 0; s < 2; s++) fit[s] = m->occ[s] && !holder(m, s, true);
-    if (!fit[0] && !fit[1]) return -1;
+    for (int s = 0; s < 2; s++) fit[s] = m->occ[s] && !holder(m, s, false);
     if (!m->known[0] || !m->known[1]) return -1;          // wait to hear about both slots
+    if (!fit[0] && !fit[1]) {
+        // Both have a tag, or are empty. The one full slot's may only be silent: this one is passing by, unless it stays.
+        if (m->occ[0] == m->occ[1]) return -1;
+        int s = m->occ[0] ? 0 : 1;
+        return !holder(m, s, true) && now - t->seen >= SM_QUIET_MS ? s : -1;
+    }
     if (fit[0] != fit[1]) return fit[0] ? 0 : 1;
     // Both are full and free. A slot filled while we watched beats what was there before.
     bool r0 = recent(m, 0, now), r1 = recent(m, 1, now);
@@ -74,6 +79,7 @@ static bool place(slot_map_t *m, uint32_t now)
             if (!was && !recent(m, s, now) && t->seen - m->began > SM_FILL_MS && now - t->seen < SM_PASS_MS) continue;
             sm_tag_t *old = holder(m, s, false);           // one that stopped answering
             if (old) memset(old, 0, sizeof(*old));
+            if (was && !m->filled[s]) t->kept = true;
             t->slot = (int8_t)s;
             memcpy(m->was[s], t->uid, 8);
             m->was_len[s] = t->len;
@@ -91,10 +97,29 @@ bool sm_slot(slot_map_t *m, int slot, bool occupied, uint32_t now)
     m->known[slot] = true;
     m->occ[slot] = occupied;
     if (first && m->known[1 - slot]) m->began = now;
-    if (occupied) m->filled[slot] = first ? 0 : now;
+    if (occupied) {
+        m->filled[slot] = first ? 0 : now;
+        // Not said again until it answers: after a restart a silent one is still the one it was.
+        if (first && m->was_len[slot] && !find(m, m->was[slot], m->was_len[slot]))
+            for (int i = 0; i < SM_TAGS; i++) {
+                if (m->tag[i].used) continue;
+                m->tag[i] = (sm_tag_t){.used = true, .kept = true, .len = m->was_len[slot], .slot = (int8_t)slot, .seen = now};
+                memcpy(m->tag[i].uid, m->was[slot], 8);
+                break;
+            }
+        // A tag that turned up just before this slot filled, in the other that was full already: it was on its way here.
+        sm_tag_t *t = holder(m, 1 - slot, true);
+        if (!first && t && now - t->seen < SM_PASS_MS && (int32_t)(t->seen - m->filled[1 - slot]) > SM_PASS_MS) {
+            m->was_len[1 - slot] = 0;
+            t->slot = (int8_t)slot;
+            memcpy(m->was[slot], t->uid, 8);
+            m->was_len[slot] = t->len;
+        }
+    }
     else {
         m->emptied[slot] = now;
         m->filled[slot] = 0;
+        m->was_len[slot] = 0;                              // whatever comes next is another spool
         sm_tag_t *t = holder(m, slot, false);
         if (t && !t->present) memset(t, 0, sizeof(*t));
     }
@@ -135,6 +160,14 @@ bool sm_gone(slot_map_t *m, const uint8_t *uid, uint8_t len, uint32_t now)
     memset(t, 0, sizeof(*t));
     place(m, now);
     return true;
+}
+
+void sm_drop(slot_map_t *m, const uint8_t *uid, uint8_t len, uint32_t now)
+{
+    sm_tag_t *t = find(m, uid, len);
+    if (t) memset(t, 0, sizeof(*t));
+    for (int s = 0; s < 2; s++) if (m->was_len[s] == len && !memcmp(m->was[s], uid, len)) m->was_len[s] = 0;
+    place(m, now);
 }
 
 bool sm_tick(slot_map_t *m, uint32_t now)

@@ -22,9 +22,10 @@ bool ss_init(slot_sense_t *s, const ss_cal_t *cal)
     if (mid <= band) mid = band + 1;
     s->near_mm = (uint16_t)(mid - band);
     s->far_mm = (uint16_t)(mid + band);
+    s->sure_mm = ok && cal && cal->full_mm ? s->near_mm : SS_SURE_MM;      // taught: every reading counts
     s->occupied = false;
     s->known = false;
-    s->run = 0;
+    s->run = s->sure = 0;
     return ok;
 }
 
@@ -32,13 +33,15 @@ bool ss_feed(slot_sense_t *s, uint16_t mm)
 {
     // Between the two limits it stays what it was.
     bool now = mm == SS_NONE ? false : s->occupied ? mm < s->far_mm : mm < s->near_mm;
-    if (s->known && now == s->occupied) { s->run = 0; return false; }
-    if (!s->known && s->run && now != s->occupied) s->run = 0;
+    if (s->known && now == s->occupied) { s->run = s->sure = 0; return false; }
+    if (!s->known && s->run && now != s->occupied) s->run = s->sure = 0;
     s->occupied = s->known ? s->occupied : now;
-    if (++s->run < SS_SAMPLES) return false;
+    s->run++;
+    if (!s->known || (now ? mm < s->sure_mm : mm != SS_NONE)) s->sure++;
+    if (s->sure < SS_SAMPLES && s->run < (now ? SS_SAMPLES_FAR : SS_SAMPLES_NONE)) return false;
     s->occupied = now;
     s->known = true;
-    s->run = 0;
+    s->run = s->sure = 0;
     return true;
 }
 

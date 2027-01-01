@@ -256,6 +256,18 @@ DEMO. Turn it off for real use (`idf.py menuconfig`, or set
 | Alarm | blink 2 Hz | red |
 | Asleep | off | — |
 
+A Panel with a shelf and no machine shows the shelf instead (`main/shelf/shelf_halo.h`):
+
+| Condition | Pattern | Color |
+|---|---|---|
+| Programming a bay board | chase | blue |
+| No 5 V, or a board does not answer | breathe | amber |
+| Somebody is looking for a slot | breathe | white |
+| It asks something (putting a tag on a spool) | breathe | amber |
+| A spool was put in, its tag being read | chase, 10 s at most | gray |
+| That spool is known | one sweep, 1.2 s | the spool's own |
+| At rest | solid, dim | white |
+
 Source of truth: `update_halo()` in `main/panel_model.c` (the boot sweep: `halo_sweep()`
 in `main/halo.c`, started by the splash); keep this table in step with it.
 

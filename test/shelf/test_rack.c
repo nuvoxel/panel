@@ -2,9 +2,35 @@
 #include <string.h>
 #include "check.h"
 #include "rack_layout.h"
+#include "shelf_halo.h"
 int g_fail, g_run;
+static void t_halo(void)
+{
+    halo_rgb_t w = tape_color((halo_rgb_t){255, 255, 255}), br = tape_color((halo_rgb_t){54, 33, 17}), no = tape_color((halo_rgb_t){0, 0, 0}), pu = tape_color((halo_rgb_t){94, 67, 183});
+    CHECK(w.r == 255 && w.g == 255 && w.b == 255); CHECK(br.r == 54 && br.g == 20 && br.b == 5); CHECK(!no.r && !no.g && !no.b); CHECK(pu.b == 183 && pu.r == 48 && pu.g == 25);
+
+    static shelf_view_t v; static sh_state_t s; sh_out_t o;
+    v.power = true; v.bays = 1; v.bay[0].online = true;
+    v.slot[0].state = SL_FULL; v.slot[0].has_color = true; v.slot[0].r = 200; v.slot[1].state = SL_EMPTY;
+    o = shelf_halo(&s, &v, false, 0); CHECK(o.p == HALO_SOLID && !o.sweep);                 // there at the start: not news
+    v.slot[1].state = SL_FULL; o = shelf_halo(&s, &v, false, 100); CHECK(o.p == HALO_CHASE && !o.sweep);
+    v.slot[1].has_color = true; v.slot[1].g = 99; o = shelf_halo(&s, &v, false, 2000); CHECK(o.p == HALO_SOLID && o.sweep && o.c.g == 99);
+    o = shelf_halo(&s, &v, false, 2100); CHECK(!o.sweep);                                    // once
+    v.slot[1].state = SL_EMPTY; v.slot[1].has_color = false; shelf_halo(&s, &v, false, 3000);
+    v.slot[1].state = SL_FULL; o = shelf_halo(&s, &v, false, 4000); CHECK(o.p == HALO_CHASE);
+    o = shelf_halo(&s, &v, false, 4000 + SH_READ_MS + 1); CHECK(o.p == HALO_SOLID);          // no tag
+    v.slot[1].has_color = true; v.slot[1].g = 0; o = shelf_halo(&s, &v, false, 20000); CHECK(!o.sweep);
+    v.bay[0].online = false; v.slot[0].state = v.slot[1].state = SL_OFFLINE; o = shelf_halo(&s, &v, false, 21000); CHECK(o.p == HALO_BREATHE && o.a.b == 0);
+    v.working = true; CHECK(shelf_halo(&s, &v, false, 22000).p == HALO_CHASE); v.working = false;
+    v.bay[0].online = true; v.slot[0].state = v.slot[1].state = SL_FULL; o = shelf_halo(&s, &v, false, 23000); CHECK(o.p == HALO_SOLID && !o.sweep);   // the same spools
+    v.slot[0].located = true; o = shelf_halo(&s, &v, true, 24000); CHECK(o.p == HALO_BREATHE && o.a.b == 255); v.slot[0].located = false;
+    o = shelf_halo(&s, &v, true, 25000); CHECK(o.p == HALO_BREATHE && o.a.g == 140);
+    v.slot[0].state = SL_EMPTY; shelf_halo(&s, &v, false, 26000); v.slot[0].state = SL_FULL; v.slot[0].r = 5; o = shelf_halo(&s, &v, false, 27000); CHECK(o.sweep && o.c.r == 60);
+}
+
 int main(void)
 {
+    t_halo();
     static const int scr[][2] = {{800, 424}, {480, 744}, {1280, 744}, {800, 1224}, {1024, 544}};
     for (unsigned s = 0; s < sizeof(scr) / sizeof(scr[0]); s++)
         for (int across = 2; across <= RACK_ACROSS_MAX; across += 2)

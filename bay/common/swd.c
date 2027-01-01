@@ -27,15 +27,16 @@
 
 static const swd_pins_t *P;
 
-static void clock_bit(void) { P->clk(false); P->delay_us(1); P->clk(true); P->delay_us(1); }
+static uint32_t s_half = 1;                           // us for half a clock: longer after each fault, for a poor cable
+static void clock_bit(void) { P->clk(false); P->delay_us(s_half); P->clk(true); P->delay_us(s_half); }
 static void out_bits(uint32_t v, int n) { while (n--) { P->dio(v & 1); v >>= 1; clock_bit(); } }
 static uint32_t in_bits(int n)
 {
     uint32_t v = 0;
     for (int i = 0; i < n; i++) {
-        P->clk(false); P->delay_us(1);
+        P->clk(false); P->delay_us(s_half);
         if (P->dio_read()) v |= 1u << i;
-        P->clk(true); P->delay_us(1);
+        P->clk(true); P->delay_us(s_half);
     }
     return v;
 }
@@ -98,15 +99,42 @@ static uint32_t s_csw;
 static bool csw(uint32_t v) { if (s_csw == v) return true; if (!ap_w(AP_CSW, v)) return false; s_csw = v; return true; }
 // Reading RDBUFF waits for the write to reach memory, so a fault shows here, not later.
 static bool settle(void) { uint32_t x; return dp_r(DP_RDBUFF, &x); }
-static bool mem_w(uint32_t a, uint32_t v) { return csw(CSW_WORD) && ap_w(AP_TAR, a) && ap_w(AP_DRW, v) && settle(); }
-static bool mem_r(uint32_t a, uint32_t *v)
+static bool mem_w1(uint32_t a, uint32_t v) { return csw(CSW_WORD) && ap_w(AP_TAR, a) && ap_w(AP_DRW, v) && settle(); }
+static bool mem_r1(uint32_t a, uint32_t *v)
 {
     uint32_t x;
     return csw(CSW_WORD) && ap_w(AP_TAR, a) && xfer(true, true, AP_DRW, &x) == 1 && dp_r(DP_RDBUFF, v);
 }
-static bool mem_w16(uint32_t a, uint16_t v)
+static bool mem_w16_1(uint32_t a, uint16_t v)
 {
     return csw(CSW_HALF) && ap_w(AP_TAR, a) && ap_w(AP_DRW, (uint32_t)v << ((a & 2) * 8)) && settle();
+}
+
+// One bad bit and the two ends no longer agree on where they are. Start the wire over, the chip
+// stays stopped, and do that one access again.
+#define TRIES 8
+static void resync(void)
+{
+    uint32_t id;
+    if (s_half < 4) s_half++;
+    line_reset();
+    (void)dp_r(DP_IDCODE, &id);
+    (void)dp_w(DP_ABORT, 0x1E);
+    (void)dp_w(DP_SELECT, 0);
+    s_csw = 0;
+}
+static bool mem_w(uint32_t a, uint32_t v) { for (int i = 0; i < TRIES; i++) { if (mem_w1(a, v)) return true; resync(); } return false; }
+static bool mem_r(uint32_t a, uint32_t *v) { for (int i = 0; i < TRIES; i++) { if (mem_r1(a, v)) return true; resync(); } return false; }
+static bool mem_w16(uint32_t a, uint16_t v)
+{
+    for (int i = 0; i < TRIES; i++) {
+        uint32_t is;
+        if (mem_w16_1(a, v)) return true;
+        resync();
+        P->delay_us(80);
+        if (mem_r(a & ~3u, &is) && (uint16_t)(is >> ((a & 2) * 8)) == v) return true;     // it did arrive: a cell takes only one write
+    }
+    return false;
 }
 
 swd_err_t swd_connect(const swd_pins_t *p, bool *blank)
@@ -130,7 +158,7 @@ swd_err_t swd_connect(const swd_pins_t *p, bool *blank)
     // Stop it, then reset it so that it stops at its first instruction with everything off.
     // Its watchdog must stand still while it is stopped, or it resets half way through.
     if (!mem_w(DHCSR, 0xA05F0003) || !mem_w(DEMCR, 1)) return SWD_FAULT;
-    (void)mem_w(AIRCR, 0x05FA0004);                   // the reset can cut its own answer short
+    (void)mem_w1(AIRCR, 0x05FA0004);                  // the reset can cut its own answer short
     P->delay_us(20000);
     (void)dp_w(DP_ABORT, 0x1E);
     s_csw = 0;
@@ -160,53 +188,111 @@ static bool flash_wait(uint32_t *sr, int ms)
     return false;
 }
 
+static swd_err_t erase(uint32_t at)
+{
+    uint32_t v;
+    if (!mem_w(FLASH_SR, 0x34) || !mem_w(FLASH_CR, 0x02) || !mem_w(FLASH_AR, SWD_FLASH_BASE + at) || !mem_w(FLASH_CR, 0x42)) return SWD_FAULT;
+    return !flash_wait(&v, 100) || (v & 0x14) ? SWD_ERASE : SWD_OK;
+}
+static swd_err_t write_page(uint32_t at, const uint8_t *image, uint32_t len)
+{
+    uint32_t v;
+    if (!mem_w(FLASH_CR, 0x01)) return SWD_FAULT;
+    for (uint32_t a = at; a < at + SWD_PAGE && a < len; a += 2) {
+        uint16_t h = (uint16_t)(image[a] | ((a + 1 < len ? image[a + 1] : 0xFF) << 8));
+        if (h == 0xFFFF) continue;
+        if (!mem_w16(SWD_FLASH_BASE + a, h)) return SWD_FAULT;
+        P->delay_us(80);                              // a half-word takes at most 70 us
+    }
+    return !flash_wait(&v, 10) || (v & 0x14) ? SWD_WRITE : SWD_OK;
+}
+static swd_err_t check_page(uint32_t at, const uint8_t *image, uint32_t len)
+{
+    for (uint32_t a = at; a < at + SWD_PAGE && a < len; a += 4) {
+        bool same = false;
+        for (int i = 0; i < 3 && !same; i++) {        // it can be the reading that went wrong
+            uint32_t v;
+            if (!mem_r(SWD_FLASH_BASE + a, &v)) return SWD_FAULT;
+            same = true;
+            for (uint32_t k = 0; k < 4 && a + k < len; k++) if ((uint8_t)(v >> (k * 8)) != image[a + k]) same = false;
+        }
+        if (!same) return SWD_VERIFY;
+    }
+    return SWD_OK;
+}
+
 swd_err_t swd_program(const swd_pins_t *p, const uint8_t *image, uint32_t len)
 {
     P = p;
     uint32_t v;
+    swd_err_t e = SWD_OK;
     if (len == 0 || len > SWD_APP_MAX) return SWD_TOO_BIG;
     if (!mem_r(FLASH_CR, &v)) return SWD_FAULT;
-    if (v & 0x80) { if (!mem_w(FLASH_KEYR, 0x45670123) || !mem_w(FLASH_KEYR, 0xCDEF89AB)) return SWD_FAULT; }
-    if (!mem_w(FLASH_SR, 0x34)) return SWD_FAULT;
+    if (v & 0x80) { if (!mem_w1(FLASH_KEYR, 0x45670123) || !mem_w1(FLASH_KEYR, 0xCDEF89AB)) return SWD_FAULT; }   // a key sent twice locks it until a reset
     // The first page goes first and is written last: a job cut short leaves a board that
     // reads as blank, so it is found and programmed again.
     for (uint32_t a = 0; a < len; a += SWD_PAGE) {
-        if (!mem_w(FLASH_CR, 0x02) || !mem_w(FLASH_AR, SWD_FLASH_BASE + a) || !mem_w(FLASH_CR, 0x42)) return SWD_FAULT;
-        if (!flash_wait(&v, 100) || (v & 0x14)) return SWD_ERASE;
+        for (int i = 0; i < 4; i++) if ((e = erase(a)) == SWD_OK) break;
+        if (e != SWD_OK) return e;
         if (P->idle) P->idle();
     }
-    if (!mem_w(FLASH_CR, 0x01)) return SWD_FAULT;
+    // Each page is read back at once, and done over when a bit went wrong. Then all of them once
+    // more before the first: an address that went wrong lands in another page.
     uint32_t pages = (len + SWD_PAGE - 1) / SWD_PAGE;
-    for (uint32_t n = 0; n < pages; n++) {
-        uint32_t pg = pages - 1 - n;
-        for (uint32_t a = pg * SWD_PAGE; a < (pg + 1) * SWD_PAGE && a < len; a += 2) {
-            uint16_t h = (uint16_t)(image[a] | ((a + 1 < len ? image[a + 1] : 0xFF) << 8));
-            if (h == 0xFFFF) continue;
-            if (!mem_w16(SWD_FLASH_BASE + a, h)) return SWD_FAULT;
-            P->delay_us(80);                          // a half-word takes at most 70 us
+    for (int round = 0; round < 2; round++)
+        for (uint32_t pg = pages; pg-- > (round ? 0u : 1u);) {
+            uint32_t at = pg * SWD_PAGE;
+            bool fresh = !round || !pg;               // not written yet
+            for (int i = 0; i < 25; i++) {
+                e = SWD_OK;
+                if (i) e = erase(at);
+                if (e == SWD_OK && (i || fresh)) e = write_page(at, image, len);
+                if (e == SWD_OK) e = check_page(at, image, len);
+                if (e == SWD_OK) break;
+            }
+            if (e != SWD_OK) return e;
+            if (P->idle) P->idle();
         }
-        if (!flash_wait(&v, 10) || (v & 0x14)) return SWD_WRITE;
-        if (P->idle) P->idle();
-    }
-    if (!mem_w(FLASH_CR, 0x80)) return SWD_FAULT;
-    for (uint32_t a = 0; a < len; a += 4) {
-        if (!mem_r(SWD_FLASH_BASE + a, &v)) return SWD_FAULT;
-        for (uint32_t k = 0; k < 4 && a + k < len; k++)
-            if ((uint8_t)(v >> (k * 8)) != image[a + k]) return SWD_VERIFY;
-        if (P->idle && !(a & 1023)) P->idle();
-    }
-    return SWD_OK;
+    return mem_w(FLASH_CR, 0x80) ? SWD_OK : SWD_FAULT;
 }
 
 void swd_release(const swd_pins_t *p)
 {
     P = p;
-    (void)mem_w(DEMCR, 0);
-    (void)mem_w(DHCSR, 0xA05F0000);
-    (void)mem_w(AIRCR, 0x05FA0004);                   // reset and run
-    P->delay_us(1000);
+    for (int i = 0; i < 5; i++) {                     // until it is seen to run: one left stopped is a dead board
+        uint32_t v;
+        (void)mem_w(DEMCR, 0);
+        (void)mem_w(DHCSR, 0xA05F0000);
+        (void)mem_w1(AIRCR, 0x05FA0004);              // reset and run
+        P->delay_us(5000);
+        resync();
+        if (mem_r(DHCSR, &v) && !(v & 0x00020001)) break;
+    }
     P->dio_drive(false);
     P->clk(false);
+}
+
+swd_err_t swd_job(const swd_pins_t *p, const uint8_t *image, uint32_t len, bool force, bool *blank)
+{
+    swd_err_t e = SWD_NO_ANSWER;
+    bool wrote = false;
+    *blank = false;
+    s_half = 1;
+    for (int i = 0; i < 6; i++) {
+        bool b = false;
+        if (i) { p->delay_us(20000); if (p->idle) p->idle(); }
+        e = swd_connect(p, &b);
+        if (e == SWD_OK && !wrote) *blank = b;
+        if (e == SWD_OK) {
+            if (!b && !force && !wrote) break;
+            wrote = true;
+            e = swd_program(p, image, len);
+        }
+        if (e == SWD_OK || e == SWD_WRONG_CHIP || e == SWD_LOCKED || e == SWD_TOO_BIG) break;
+        if (s_half < 4) s_half++;
+    }
+    if (e != SWD_NO_ANSWER) swd_release(p);
+    return e;
 }
 
 const char *swd_err_text(swd_err_t e)
