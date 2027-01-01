@@ -638,14 +638,18 @@ void shelf_caps(cJSON *caps)
     free(v);
 }
 // Which spool is in which slot, for fiq/d/<hw>/shelf/slots: {v: 1, slots: [{board, side: 0 left | 1 right,
-// state: "full" | "empty" | "unknown", uid, taught}]}, all of the shelf each time. uid only when its tag is
+// state: "full" | "empty" | "unknown", uid, taught, left}]}, all of the shelf each time. uid only when its tag is
 // known. taught: it was shown what empty or full looks like, so nuvoxel.com goes by its "empty" whatever is
 // recorded there. Told again when a board gets another place in the rack.
+// left: the percent shown for one of the owner's spools, when it comes from the distance and has stood still
+// (left_steady), so the spool's record can follow it. Never one from the record, a box or a rough step. Told
+// again when it becomes another, or the record does; nuvoxel.com decides whether to write it.
 // Slots that are not used are left out. NULL when there is nothing new to say. A spool that left is told almost
 // at once; one put in once its tag is known, or has had a few seconds to be. again: say it anyway.
 #define SLOTS_STILL_US 3000000
 #define SLOTS_LEFT_US  300000
 static uint64_t s_told;                           // the slots last told as full
+static int told_left(const shelf_slot_t *k) { return k->state == SL_FULL && k->tagged ? k->tell : 0; }
 char *shelf_slots_json(bool again)
 {
     static uint32_t sent, seen;
@@ -661,7 +665,7 @@ char *shelf_slots_json(bool again)
         const shelf_slot_t *k = &v->slot[i];
         if (k->state == SL_FULL) full |= 1ull << i;
         if (k->state == SL_FULL && !k->tagged && !k->plain && !(s_told >> i & 1)) waiting = true;
-        const uint32_t w[2] = {v->bay[i / 2].id, (uint32_t)k->state | (uint32_t)k->off << 4 | (uint32_t)k->taught << 5};
+        const uint32_t w[2] = {v->bay[i / 2].id, (uint32_t)k->state | (uint32_t)k->off << 4 | (uint32_t)k->taught << 5 | (uint32_t)told_left(k) << 8 | (told_left(k) ? (uint32_t)k->record << 16 : 0)};
         for (int b = 0; b < 8; b++) h = (h ^ ((const uint8_t *)w)[b]) * 16777619u;
         for (const char *c = k->at; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
         for (const char *c = k->state == SL_FULL && k->tagged ? k->uid : ""; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
@@ -685,6 +689,7 @@ char *shelf_slots_json(bool again)
         cJSON_AddStringToObject(s, "state", !v->power || k->state == SL_OFFLINE ? "unknown" : k->state == SL_FULL ? "full" : "empty");
         if (v->power && k->state == SL_FULL && k->tagged) cJSON_AddStringToObject(s, "uid", k->uid);
         if (k->taught) cJSON_AddTrueToObject(s, "taught");
+        if (v->power && told_left(k)) cJSON_AddNumberToObject(s, "left", told_left(k));
     }
     free(v);
     char *j = cJSON_PrintUnformatted(o);

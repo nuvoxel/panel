@@ -997,7 +997,9 @@ Over HTTP: `{"do": "locate", "slots": [1, 5], "seconds": 30}` (`"slot": 1` for o
 
 **What is in it.** A few seconds after a spool comes or goes, and on each connection, the Panel tells
 nuvoxel.com which tag is in which slot on `fiq/d/<hw>/shelf/slots` (`shelf_slots_json`), so a spool
-can be recorded where it stands.
+can be recorded where it stands. With it goes how much is left on a spool of the owner's, when the
+shelf shows that from its distance sensor and it has stood still for a minute, so the spool's record
+can follow the shelf where nothing better is known (hardware/shelf/docs/TUNING.md, "The amount left").
 
 **The rack it is in.** nuvoxel.com can say which bay of a rack each board serves, on
 `fiq/s/<hw>/shelf/layout` (retained; see `shelf_message` in `main/shelf/shelf_api.c`). The slots are then

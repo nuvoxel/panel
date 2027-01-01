@@ -59,6 +59,8 @@ typedef struct {
     uint8_t  percent;
     uint8_t  left;               // left_t: roughly, from its distance
     bool     box;                // and surely in its cardboard box
+    uint8_t  tell;               // percent, when it is worth telling nuvoxel.com: one of the owner's spools, a fine reading, shown long enough (left_steady). 0: not
+    uint8_t  record;             // 1 + the percent nuvoxel.com has on record for it, 0 none
     bool     finely, gauged;     // reading is known; zero and low are
     uint16_t across;            // how far across its filament is by that, in tenths of a mm
     int16_t  reading, zero, low; // what SP_MSG_LEFT says, and what it is compared with (left_cal_t)

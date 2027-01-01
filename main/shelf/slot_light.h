@@ -123,6 +123,16 @@ static inline int left_about(int p, int was)
     return now < 5 ? 5 : now;
 }
 
+// ── what nuvoxel.com is told of it ──
+// A percent shown from the distance goes to the spool's record there, and nuvoxel.com decides whether it is better
+// than what it has: never than an AMS's reading or a scale's. Only once it has been shown this long without
+// changing. The one shown moves a step at a time and holds against a point or two of noise (left_about), so this is
+// told once per step and never per reading; a spool just put in reads a few before it settles.
+// At the ends it says what is shown: never under 5, so no spool is used up by it, and 100 for anything wound nearer
+// the rim than LEFT_NEAR_GAP. A usual spool shows no less than about 20 however little is on it.
+#define LEFT_TELL_MS   60000
+static inline bool left_steady(int shown, uint32_t for_ms) { return shown > 0 && for_ms >= LEFT_TELL_MS; }
+
 // ── a spool still in its cardboard box ──
 // It stands as near as a full spool, and a full beige or gold one looks the same. So it is sure only when the
 // tag's color is one that cannot look like cardboard: gray, black, white, green, blue, purple or red.

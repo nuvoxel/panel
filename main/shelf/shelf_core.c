@@ -112,6 +112,7 @@ typedef struct {
     bool     finely[2];
     int16_t  reading[2];                          // SP_MSG_LEFT, smoothed
     int8_t   about[2];                            // the percent shown for it, 0 none yet
+    uint32_t about_at[2];                         // since when it is that one
     left_cal_t gauge[2];                          // of the slot, and kept
     uint32_t empty[2][4];                         // what it returns with nothing in it. [s][1] 0: not known
     uint32_t take[2][EMPTY_TAKES][4], take_at[2]; // being measured
@@ -1130,7 +1131,10 @@ static void publish(void)
                 // And anything else gets a percent too, however rough: a number that is off says more than none.
                 int p = (said && !t->presumed) || o->box || !c->finely[s] ? LEFT_NO
                       : left_about(left_percent(c->reading[s], &c->gauge[s], t ? t->core : 0, !t ? 0 : t->info.grams ? t->info.grams : t->net, t ? t->full : 0), c->about[s]);
+                if (c->about[s] != (int8_t)(p < 0 ? 0 : p)) c->about_at[s] = now;
                 c->about[s] = (int8_t)(p < 0 ? 0 : p);
+                o->tell = t && t->use == TU_LINKED && left_steady(c->about[s], now - c->about_at[s]) ? (uint8_t)c->about[s] : 0;
+                o->record = said ? (uint8_t)(t->left + 1) : 0;
                 if (p < 0 && (!said || t->presumed) && step) { o->left = step; p = left_rough(step); }
                 o->about = p >= 0;
                 o->has_percent = o->about || said;

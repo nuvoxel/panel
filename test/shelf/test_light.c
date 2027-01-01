@@ -67,6 +67,7 @@ int main(void)
     for (int r = 101, was = 101; r < 960; r++) { int p = left_percent(r, &c, 799, 1000, 0); CHECK(p >= 0 && p <= was); was = p; }       // never more with the filament farther
     CHECK(left_percent(890, &c, 1000, 850, 0) < left_percent(890, &c, 799, 1000, 0));
     CHECK(left_about(0, 0) == 5 && left_about(22, 0) == 20 && left_about(23, 0) == 25 && left_about(44, 0) == 40 && left_about(97, 0) == 100 && left_about(LEFT_NO, 40) == LEFT_NO);
+    CHECK(!left_steady(40, 0) && !left_steady(40, LEFT_TELL_MS - 1) && left_steady(40, LEFT_TELL_MS) && left_steady(5, LEFT_TELL_MS * 10) && !left_steady(0, LEFT_TELL_MS) && !left_steady(LEFT_NO, LEFT_TELL_MS));
     CHECK(left_about(46, 40) == 40 && left_about(47, 40) == 40 && left_about(48, 40) == 50 && left_about(33, 40) == 40 && left_about(32, 40) == 30 && left_about(24, 20) == 20 && left_about(25, 20) == 25);
     printf("light: %d checks, %d failed\n", g_run, g_fail);
     return g_fail != 0;
