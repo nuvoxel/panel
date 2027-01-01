@@ -22,20 +22,23 @@
 #define C_DIM    lv_color_hex(0x9AA7BD)
 #define C_BLUE   lv_color_hex(0x2F6BFF)
 #define C_WARN   lv_color_hex(0xFFB020)
+#define C_RED    lv_color_hex(0xFF4D4D)
+#define C_GREEN  lv_color_hex(0x2FBF71)
 
 enum { B_CLOSE, B_SETUP, B_BACK, B_EMPTY, B_FULL, B_WHITE, B_FORGET, B_USE, B_PRINT, B_SPOOL, B_SIDE, B_OFF, B_N };
 typedef struct { lv_obj_t *box, *color, *num, *mat, *name, *info, *left; } tile_t;
 static lv_font_t *F_XS, *F_S, *F_M, *F_L, *F_XL;
 static lv_obj_t *s_title, *s_net, *s_grid, *s_big, *s_sub;
 static lv_obj_t *s_map;                           // the whole rack in small, when its cards scroll
+static lv_obj_t *s_put_bar, *s_put_text, *s_put_stop;    // over the top line, while a spool is being put away
 static lv_obj_t *s_mach, *s_m_name, *s_m_state;   // the machine this Panel is also for
 static tile_t s_tile[SLOTS_MAX];
 static int s_tiles = -1, s_open;                  // s_open: the slot shown in the card, 0 none
 static lv_obj_t *s_card, *s_c_title, *s_c_text, *s_c_more, *s_c_left, *s_c_color, *s_c_btn[B_N], *s_c_name;
 static bool s_printed;                            // Print was touched in this card
-static bool s_c_printed;                          // and in the scanned one
+static bool s_c_printed, s_c_put;                 // and in the scanned one; so was Put away
 static shelf_slot_t s_label;                      // what the printer picker prints: a slot's spool, or what was scanned
-static lv_obj_t *s_code, *s_k_title, *s_k_text, *s_k_more, *s_k_color, *s_k_print;
+static lv_obj_t *s_code, *s_k_title, *s_k_text, *s_k_more, *s_k_color, *s_k_print, *s_k_put;
 static void draw_code(void);
 static lv_obj_t *s_pick, *s_p_note, *s_p_btn[SHELF_PRINTERS];   // the printers to choose from, over the card
 static shelf_printer_t s_printer[SHELF_PRINTERS];
@@ -812,13 +815,16 @@ static void draw_code(void)
     show(s_k_color, filament);
     spool_color(s_k_color, &s);
     char said[96] = "";
-    if (s_c_printed) shelf_print_said(said, sizeof(said));
+    if (s_c_put) shelf_put_said(said, sizeof(said));
+    else if (s_c_printed) shelf_print_said(said, sizeof(said));
     put(s_k_more, said[0] ? said : s_c.code);
     show(s_k_print, found);
+    show(s_k_put, found && s_c.item[0] && shelf_present());
     show(s_code, true);
 }
 static void on_code_close(lv_event_t *e) { (void)e; show(s_code, false); }
-static void on_code_print(lv_event_t *e) { (void)e; shelf_slot_t s = code_label(); ask_printer(s_code, &s); }
+static void on_code_print(lv_event_t *e) { (void)e; s_c_put = false; shelf_slot_t s = code_label(); ask_printer(s_code, &s); }
+static void on_code_put(lv_event_t *e) { (void)e; s_c_put = true; shelf_put_ask(s_c.item); draw_code(); }
 static void make_code(void)
 {
     s_code = box(lv_layer_top(), 30, BAR + 12, W - 60, 380, C_TILE, 16);
@@ -830,6 +836,7 @@ static void make_code(void)
     s_k_text = text(s_code, 24, 76, 0, F_M, C_TEXT);
     s_k_more = text(s_code, 24, 258, 680, F_S, C_DIM);
     s_k_print = button_at(s_code, 24, 296, 150, 64, "Print label", C_LINE, on_code_print, 0);
+    s_k_put = button_at(s_code, 184, 296, 150, 64, "Put away", C_LINE, on_code_put, 0);
     button_at(s_code, 584, 296, 130, 64, "Close", C_BLUE, on_code_close, 0);
     make_pick(s_code);
 }
@@ -843,12 +850,12 @@ static void code_tick(lv_timer_t *t)
         usb_scanner_last(&s_c);
         if (!s_c.state) return;
         if (!s_code) make_code();
-        if (s_c.state == CODE_LOOKING) { s_c_printed = false; if (lv_obj_get_parent(s_pick) == s_code) show(s_pick, false); }
+        if (s_c.state == CODE_LOOKING) { s_c_printed = s_c_put = false; if (lv_obj_get_parent(s_pick) == s_code) show(s_pick, false); }
         s_c_at = lv_tick_get();
         lv_display_trigger_activity(NULL);
         draw_code();
-    } else if (open && said != shelf_print_version()) {
-        said = shelf_print_version();
+    } else if (open && said != shelf_print_version() + shelf_put_version()) {
+        said = shelf_print_version() + shelf_put_version();
         s_c_at = lv_tick_get();
         if (lv_obj_get_parent(s_pick) == s_code && !lv_obj_has_flag(s_pick, LV_OBJ_FLAG_HIDDEN)) draw_pick();
         else draw_code();
@@ -880,6 +887,10 @@ static void rack_to(int x, int y, lv_anim_enable_t anim)
 {
     lv_obj_scroll_to(s_grid, within(x, RACK_GAP + s_lay.cols * pitch_x() - s_lay.map_x), within(y, s_lay.rows * pitch_y() - RACK_H), anim);
 }
+static lv_color_t front_color(const shelf_slot_t *s, lv_color_t else_)      // a spool is being put away: as the shelf's own lights
+{
+    return s->front == FL_GO ? C_BLUE : s->front == FL_WRONG ? C_RED : s->front == FL_RIGHT ? C_GREEN : else_;
+}
 static void map_draw(lv_event_t *e)
 {
     lv_layer_t *l = lv_event_get_layer(e);
@@ -903,8 +914,8 @@ static void map_draw(lv_event_t *e)
         bool full = s->state == SL_FULL;
         d.bg_color = full && s->has_color ? lv_color_make(s->r, s->g, s->b) : C_EMPTY;
         d.border_width = cw <= 8 && full && s->has_color ? 0 : 1;          // a thin one is all color
-        d.border_color = s->located ? C_BLUE : s->state == SL_OFFLINE ? C_WARN : full ? C_DIM : C_LINE;
-        if (s->located || s->state == SL_OFFLINE) d.border_width = cw > 8 ? 2 : 1;
+        d.border_color = front_color(s, s->located ? C_BLUE : s->state == SL_OFFLINE ? C_WARN : full ? C_DIM : C_LINE);
+        if (s->front >= FL_FIND || s->located || s->state == SL_OFFLINE) d.border_width = cw > 8 ? 2 : 1;
         lv_draw_rect(l, &d, &a);
     }
 }
@@ -1142,6 +1153,25 @@ static void draw_pair(void)
     show(s_pair, s_n.code[0] && !s_pair_later && !s_open);
 }
 
+// A spool is being put away: where it goes, and a way to stop.
+static void on_put_stop(lv_event_t *e) { (void)e; shelf_put(NULL); }
+static void draw_put(void)
+{
+    char t[120];
+    const int step = s_v->put.step, to = s_v->put.slot, in = s_v->put.wrong, n = s_v->bays * 2;
+    const char *name = s_v->put.name[0] ? s_v->put.name : "The spool";
+    show(s_put_bar, step != PUT_OFF);
+    if (step == PUT_OFF) return;
+    if (step == PUT_NO_ROOM) snprintf(t, sizeof(t), "No empty slot for it");
+    else if (to < 1 || to > n) snprintf(t, sizeof(t), "Looking for an empty slot");
+    else if (step == PUT_DONE) snprintf(t, sizeof(t), "It's in %s: %s", sn(to), name);
+    else if (step == PUT_WRONG && in >= 1 && in <= n) snprintf(t, sizeof(t), "It's in %s. It goes in %s", sn(in), sn(to));
+    else snprintf(t, sizeof(t), "Put it in %s: %s", sn(to), name);
+    put(s_put_text, t);
+    lv_obj_set_style_text_color(s_put_text, step == PUT_WRONG ? C_RED : step == PUT_DONE ? C_GREEN : step == PUT_NO_ROOM ? C_WARN : C_TEXT, 0);
+    show(s_put_stop, step == PUT_GO || step == PUT_WRONG);
+}
+
 static void draw(void)
 {
     char t[256];
@@ -1158,7 +1188,7 @@ static void draw(void)
         if (s_lay.mini) snprintf(t, sizeof(t), "%s", sn(i + 1));          // no room for its label
         put(k->num, t);
         lv_obj_set_style_bg_color(k->box, is_full ? C_TILE : C_EMPTY, 0);
-        lv_obj_set_style_border_color(k->box, s->located ? C_BLUE : off ? C_WARN : is_full ? C_TILE : C_LINE, 0);
+        lv_obj_set_style_border_color(k->box, front_color(s, s->located ? C_BLUE : off ? C_WARN : is_full ? C_TILE : C_LINE), 0);
         show(k->color, is_full);
         spool_color(k->color, s);
         put(k->left, is_full ? left_text(s, s_lay.mini || !k->info) : "");
@@ -1188,6 +1218,7 @@ static void draw(void)
                    !s_v->power ? "Plug the 5 V supply into the breakout" : "Plug the first bay board into CHAIN A");
     }
     lv_obj_invalidate(s_map);
+    draw_put();
     draw_card();
     draw_pair();
 }
@@ -1220,6 +1251,10 @@ static void tick(lv_timer_t *t)
     for (int i = 0; i < s_v->bays * 2; i++) now |= (uint64_t)(s_v->slot[i].state == SL_FULL) << i;
     int moved = now == was ? -1 : __builtin_ctzll(now ^ was);
     bool hands = lv_display_get_inactive_time(NULL) < 4000 && s_lay.scrolls;     // somebody is looking through it
+    static int goes;                                  // where a spool is to go: show that slot
+    const int to = s_v->put.step == PUT_GO ? s_v->put.slot : s_v->put.step ? goes : 0;
+    if (to && to != goes && same_grid()) { lv_display_trigger_activity(NULL); show_slot(to - 1, LV_ANIM_ON); }
+    goes = to;
     if (now != was || s_v->note[0]) lv_display_trigger_activity(NULL);
     was = now;
     bool same = same_grid();
@@ -1260,6 +1295,11 @@ void shelf_ui_build(lv_obj_t *scr, void (*settings)(void), void (*machine)(void)
     s_m_name = text(s_mach, 10, 3, MACH_W - 20, F_S, C_DIM);
     s_m_state = text(s_mach, 10, 20, MACH_W - 20, F_S, C_TEXT);
     show(s_mach, false);
+    s_put_bar = box(scr, 0, 0, 692, BAR, C_BG, 0);
+    lv_obj_add_flag(s_put_bar, LV_OBJ_FLAG_CLICKABLE);
+    s_put_text = text(s_put_bar, 14, 14, 570, F_M, C_TEXT);
+    s_put_stop = button_at(s_put_bar, 598, 6, 86, 42, "Stop", C_LINE, on_put_stop, 0);
+    show(s_put_bar, false);
     lv_obj_set_style_text_align(s_net, LV_TEXT_ALIGN_RIGHT, 0);
     s_grid = box(scr, 0, BAR, W, RACK_H, C_BG, 0);
     lv_obj_add_flag(s_grid, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);

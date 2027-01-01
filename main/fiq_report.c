@@ -562,7 +562,7 @@ static void on_message(const char *channel, const char *data, int len)
         return;
     }
 #if CONFIG_FILLA_PANEL_SHELF
-    if (!strncmp(channel, "shelf/", 6)) {           // the rack it is in, or a board to light up
+    if (!strncmp(channel, "shelf/", 6)) {           // the rack it is in, slots to light up, a spool to put away
         shelf_message(channel + 6, o);
         cJSON_Delete(o);
         return;
@@ -882,6 +882,8 @@ static void cloud_task(void *arg)
             char *js = shelf_slots_json(s_slots_resend);
             s_slots_resend = false;
             if (js) { pub("shelf/slots", js, 1, false); cJSON_free(js); }
+            js = shelf_put_json();                     // after where the tags are
+            if (js) { pub("shelf/put-away", js, 1, false); cJSON_free(js); }
         }
 #endif
         if (now - last_tel > 30LL * 1000000) {

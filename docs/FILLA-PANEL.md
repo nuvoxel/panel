@@ -940,6 +940,39 @@ for a minute). Until there is one, and under a name too long to leave it room, a
 board and its two white lights blink for 15 seconds (touch again to stop). The same over HTTP:
 `{"do": "identify", "board": "<id>", "seconds": 15}`. Finding a slot blinks that slot's light alone.
 
+**The lights along the front** are off, until somebody looks for a spool or puts one away
+(`main/shelf/front_light.h`, run by `test/shelf/test_front.c`):
+
+| Light | Means |
+|---|---|
+| blinking white | a spool somebody is looking for; any number at once |
+| steady white | the spool being put away goes here |
+| red | that spool was put here instead; for 20 seconds, and then it lives here |
+| green, for 2.5 seconds | it is in its slot |
+
+The more slots are lit, the dimmer each is, so that a 5 V 4 A supply is enough: 60% for one or two, 21% for 8,
+12% for 14, 3% for 48. Nothing is ever red unless somebody is putting a spool away.
+
+**Putting a spool away** starts from the spool's page on nuvoxel.com, or with "Put away" after its barcode is
+scanned at the Panel. It goes in the slot it is recorded in, or when that is full or unknown, in an empty one.
+The top of the screen says which, with Stop. A spool is known by its tag; one without a tag by its slot being
+filled, and one whose tag isn't heard within 10 seconds too. If another spool is put in the lit slot, the next empty one
+is lit. It ends when the spool is there, when it has stayed in another slot, with Stop, or after 3 minutes.
+
+- `fiq/s/<hw>/shelf/locate` `{"slots": [{"board": "<id>", "side": 0}], "seconds": 60}`: these blink and all others
+  stop; `[]` turns all off. `{"board": "<id>", "seconds": 15}` still shows which board is which.
+- `fiq/s/<hw>/shelf/put-away` `{"v": 1, "item": "<spool id>", "name": "PLA Basic", "uids": ["<ID in hex>"], "board":
+  "<id>", "side": 0, "seconds": 180}`, or `{"stop": true}`. Without a board the Panel picks an empty slot. At most
+  8 IDs and 600 seconds. `POST /api/v1/shelf/put-away {"itemId"}` on nuvoxel.com answers the same under `putAway`.
+- `fiq/d/<hw>/shelf/put-away` `{"v": 1, "item", "board", "side"}`: it is in its slot. Sent after the slot was
+  reported full.
+- `capabilities.shelf.lights` is 1 in firmware that takes these; older firmware ignores them.
+
+Over HTTP: `{"do": "locate", "slots": [1, 5], "seconds": 30}` (`"slot": 1` for one, as before), and
+`{"do": "put-away", "item": "<spool id>", "name": "PLA Basic", "uids": [], "slot": 3}` or `{"do": "put-away", "stop": true}`.
+`GET /api/v1/shelf` has `located` on slots that are, and `putAway` while a spool is: `step` ("waiting",
+"wrong_slot", "done" or "no_room"), `slot`, and `in` where it is instead.
+
 **What is in it.** A few seconds after a spool comes or goes, and on each connection, the Panel tells
 nuvoxel.com which tag is in which slot on `fiq/d/<hw>/shelf/slots` (`shelf_slots_json`), so a spool
 can be recorded where it stands.

@@ -514,8 +514,37 @@ static void t_rolled(void)
     never_read = false;
 }
 
+// Lights along the front: looked for, several at once, and a spool put away.
+static int lights(front_t f) { int n = 0; for (int i = 1; i <= s_n * 2; i++) n += slot(i)->front == f; return n; }
+static void t_front(void)
+{
+    shelf(3, 0); boot(); run(3); put_in(0, 0, 0, 0x61, 7); put_in(0, 1, 1, 0x62, 7); run(20); CHECK(lights(FL_OFF) == 6);
+    // One, as before; then two others in one message, which the first is not; then none.
+    shelf_do(SHELF_LOCATE, 1, 30); run(1); CHECK(slot(1)->front == FL_FIND && lights(FL_FIND) == 1 && ch[0][0].blink[0] == 1 && ch[0][0].blink[1] == 30);
+    shelf_light(1ull << 1 | 1ull << 3 | 1ull << 4, 60); run(1); CHECK(lights(FL_FIND) == 3 && slot(1)->front == FL_OFF && slot(2)->front == FL_FIND && slot(4)->located && slot(5)->located);
+    CHECK(ch[0][0].blink[0] == 2 && ch[0][0].blink[1] == 60 && ch[0][1].blink[0] == 2 && ch[0][2].blink[0] == 1);
+    shelf_light(1ull << 3, 60); run(1); CHECK(lights(FL_FIND) == 1 && ch[0][0].blink[0] == 2 && !ch[0][0].blink[1] && !ch[0][2].blink[1]);
+    run(70); CHECK(lights(FL_OFF) == 6); shelf_light(63, 60); run(1); CHECK(lights(FL_FIND) == 6); shelf_light(0, 0); run(1); CHECK(lights(FL_OFF) == 6);
+
+    // Into the slot of the board and side it is told, known by its tag's ID alone.
+    static put_ask_t a; uint16_t was = s_view->put.count;
+    strcpy(a.item, "spool-3"); strcpy(a.name, "PLA Basic"); uint8_t u[7] = {0x63, 2, 3, 4}; uid_text(u, 7, a.uid[0]); a.n = 1; a.board = ch[0][2].id; a.side = 1;
+    shelf_put(&a); run(1); CHECK(slot(6)->front == FL_GO && lights(FL_OFF) == 5 && s_view->put.slot == 6 && !strcmp(s_view->put.name, "PLA Basic"));
+    put_in(0, 2, 0, 0x63, 7); run(4); CHECK(slot(5)->front == FL_WRONG && slot(6)->front == FL_GO && s_view->put.wrong == 5);
+    take(0, 2, 0); run(4); CHECK(slot(5)->front == FL_OFF && s_view->put.step == PUT_GO); put_in(0, 2, 1, 0x63, 7);
+    bool green = false; for (int i = 0; i < 8; i++) { run(1); green |= slot(6)->front == FL_RIGHT; } CHECK(green); CHECK(lights(FL_OFF) == 6 && s_view->put.count == was + 1 && s_view->put.done_slot == 6 && !strcmp(s_view->put.done, "spool-3"));
+    // Later it goes elsewhere, and nobody asked: no light.
+    take(0, 2, 1); run(5); put_in(0, 1, 0, 0x63, 7); run(10); CHECK(lights(FL_OFF) == 6);
+    // Its slot has another spool in it: the empty one beside. Stopped.
+    a.board = ch[0][0].id; a.side = 0; shelf_put(&a); run(1); CHECK(slot(2)->front == FL_GO && lights(FL_OFF) == 5); shelf_put(NULL); run(1); CHECK(lights(FL_OFF) == 6 && !s_view->put.step);
+    // No tag: filling the lit slot is enough. And the boards being numbered again does not lose it.
+    memset(&a, 0, sizeof(a)); strcpy(a.item, "spool-9"); a.slot = 5; shelf_put(&a); run(1); shelf_do(SHELF_ENUMERATE, 0, 0); run(5); CHECK(slot(5)->front == FL_GO);
+    was = s_view->put.count; ch[0][2].occ[0] = true; run(6); CHECK(s_view->put.count == was + 1 && s_view->put.done_slot == 5); run(4); CHECK(lights(FL_OFF) == 6);
+}
+
 int main(void)
 {
+    t_front();
     t_rolled();
     t_far_tag();
     t_light();

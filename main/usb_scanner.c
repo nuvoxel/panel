@@ -62,6 +62,7 @@ static void look_up(void *arg)
         const cJSON *h = cJSON_GetObjectItem(o, "have");
         c.have = cJSON_IsNumber(h) ? h->valueint : 0;
         field(o, "where", c.where, sizeof(c.where));
+        field(o, "putAway", c.item, sizeof(c.item));
         cJSON_Delete(o);
         if (st == 404 || st == 405) strlcpy(c.where, "nuvoxel.com cannot look up codes yet.", sizeof(c.where));
         ESP_LOGI(TAG, "%s: %s", code, c.state == CODE_FOUND ? c.name : c.state == CODE_UNKNOWN ? "not in the catalog" : "no answer");

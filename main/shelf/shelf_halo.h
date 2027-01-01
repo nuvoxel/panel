@@ -42,13 +42,3 @@ static inline sh_out_t shelf_halo(sh_state_t *s, const shelf_view_t *v, bool que
     else if (reading)  { o.p = HALO_CHASE;   o.a = (halo_rgb_t){120, 120, 120}; }
     return o;
 }
-
-// A color as LEDs need it. They are linear and screens are not: without this purple is blue, and red pink.
-// Its strongest part stays as it is, so a dark color still shows.
-static inline halo_rgb_t tape_color(halo_rgb_t c)
-{
-    unsigned m = c.r > c.g ? c.r : c.g;
-    if (c.b > m) m = c.b;
-    if (!m) return c;
-    return (halo_rgb_t){(uint8_t)((c.r * c.r + m / 2) / m), (uint8_t)((c.g * c.g + m / 2) / m), (uint8_t)((c.b * c.b + m / 2) / m)};
-}

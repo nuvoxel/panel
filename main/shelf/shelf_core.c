@@ -129,6 +129,12 @@ static EXT_RAM_BSS_ATTR card_t s_card[BAYS_MAX];
 static int          s_n, s_on_chain[2];
 static sp_rx_t      s_rx[SP_NODES + 1];
 static uint32_t     s_locate[SLOTS_MAX];          // until when
+static put_t        s_put;                        // the spool being put away
+static put_ask_t    s_put_what, *s_put_next;
+static bool         s_put_new;                    // to start with the next picture
+static uint16_t     s_put_count;
+static char         s_put_done[40];
+static uint8_t      s_put_done_slot;
 static uint32_t     s_test_until;                 // SHELF_TEST, 0 off
 static bool         s_test_tape;
 static int          s_readers;                    // SHELF_READERS
@@ -216,6 +222,28 @@ int shelf_tof_seen(uint8_t *out)
     memcpy(out, s_tof_seen, SP_TOF_LEN);
     xSemaphoreGive(s_mx);
     return n;
+}
+bool shelf_light(uint64_t slots, int seconds)
+{
+    ask_t a = {.cmd = SHELF_LIGHT, .arg = (int16_t)(seconds < 0 ? 0 : seconds > 240 ? 240 : seconds)};
+    memcpy(a.text, &slots, sizeof(slots));
+    return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
+}
+bool shelf_put(const put_ask_t *a)
+{
+    if (!s_cmds) return false;
+    put_ask_t *n = NULL;
+    if (a) {
+        if (!(n = heap_caps_malloc(sizeof(*n), MALLOC_CAP_SPIRAM))) return false;
+        memcpy(n, a, sizeof(*n));
+    }
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    put_ask_t *was = s_put_next;
+    s_put_next = n;
+    xSemaphoreGive(s_mx);
+    free(was);
+    ask_t q = {.cmd = SHELF_PUT};
+    return xQueueSend(s_cmds, &q, 0) == pdTRUE;
 }
 bool shelf_blink_board(uint32_t board, int seconds)
 {
@@ -764,6 +792,44 @@ static void link_run(void)
 }
 
 // ── the picture others see ───────────────────────────────────────────────────
+static void putting(shelf_view_t *v, uint32_t now)
+{
+    static put_slot_t s[SLOTS_MAX];
+    _Static_assert((int)PS_FULL == SL_FULL && (int)PS_EMPTY == SL_EMPTY && SLOTS_MAX <= FL_SLOTS, "front_light.h");
+    const int n = v->bays * 2;
+    if (s_put_new || s_put.step) {
+        for (int i = 0; i < n; i++) {
+            const shelf_slot_t *k = &v->slot[i];
+            bool ours = k->tagged && k->item[0] && !strcmp(k->item, s_put_what.item);
+            for (int u = 0; u < s_put_what.n && k->tagged; u++) ours |= !strcmp(k->uid, s_put_what.uid[u]);
+            s[i] = (put_slot_t){.state = v->power ? k->state : PS_OFFLINE, .off = k->off, .tagged = k->tagged, .ours = ours, .other = k->tagged && !ours && k->looked_up};
+        }
+        if (s_put_new) {
+            int slot = s_put_what.slot;
+            for (int i = 0; i < v->bays && !slot; i++) if (s_put_what.board && v->bay[i].id == s_put_what.board) slot = i * 2 + 1 + (s_put_what.side & 1);
+            put_start(&s_put, s_put_what.n > 0, slot, s, n, now, s_put_what.seconds);
+            s_put_new = false;
+        }
+        if (put_run(&s_put, s, n, now)) {
+            s_put_count++;
+            s_put_done_slot = (uint8_t)s_put.slot;
+            memcpy(s_put_done, s_put_what.item, sizeof(s_put_done));
+            ESP_LOGI(TAG, "put away in %s", v->slot[s_put.slot - 1].at);
+        }
+    }
+    v->put.step = s_put.step;
+    v->put.count = s_put_count;
+    v->put.done_slot = s_put_done_slot;
+    memcpy(v->put.done, s_put_done, sizeof(v->put.done));
+    if (s_put.step) {
+        v->put.slot = (uint8_t)s_put.slot;
+        v->put.wrong = (uint8_t)s_put.wrong;
+        memcpy(v->put.name, s_put_what.name, sizeof(v->put.name));
+        memcpy(v->put.item, s_put_what.item, sizeof(v->put.item));
+    }
+    for (int i = 0; i < n; i++) v->slot[i].front = front_of(&s_put, i + 1, v->slot[i].located, v->tape_lit);
+}
+
 static void publish(void)
 {
     rack_take();
@@ -845,6 +911,7 @@ static void publish(void)
             o->has_color = t->has_color; o->r = t->r; o->g = t->g; o->b = t->b;
         }
     }
+    putting(v, now);
     xSemaphoreTake(s_mx, portMAX_DELAY);
     v->version = s_view->version;
     memcpy(v->note, s_view->note, sizeof(v->note));
@@ -1270,6 +1337,8 @@ static void number_cards(void)
         if (s_tail[c]) settle();
         bus_select(c, false);
     }
+    const int put_was = s_put.slot - 1;
+    const uint32_t put_at = s_put.step && put_was >= 0 && put_was < s_n * 2 ? s_card[put_was / 2].id : 0;
     memcpy(s_card, next, sizeof(s_card));
     s_n = n;
     s_late = s_tail[0] || s_tail[1];
@@ -1281,6 +1350,11 @@ static void number_cards(void)
     for (int i = 0; i < s_n; i++)
         if (s_card[i].resend && cmd(s_card[i].node, SP_CMD_RESEND, NULL, 0)) s_card[i].resend = false;
     memset(s_locate, 0, sizeof(s_locate));
+    if (s_put.step) {                                       // its slot may have another number now
+        int slot = 0;
+        for (int i = 0; i < n && put_at; i++) if (s_card[i].id == put_at) slot = i * 2 + 1 + put_was % 2;
+        put_moved(&s_put, slot);
+    }
     ESP_LOGI(TAG, "%d on chain A, %d on chain B", s_on_chain[0], s_on_chain[1]);
 }
 
@@ -1406,6 +1480,33 @@ static void do_ask(const ask_t *a)
 {
     if (a->cmd == SHELF_ENUMERATE) { s_want_enum = true; return; }
     if (a->cmd == SHELF_RESCAN) { cmd(0, SP_CMD_RESCAN, NULL, 0); return; }
+    if (a->cmd == SHELF_LIGHT) {
+        uint64_t slots;
+        memcpy(&slots, a->text, sizeof(slots));
+        uint32_t now = now_ms();
+        for (int i = 0; i < s_n; i++) {
+            uint8_t on[2] = {(uint8_t)(a->arg ? slots >> (i * 2) & 3 : 0), (uint8_t)a->arg}, off[2] = {0, 0};
+            for (int k = 0; k < 2; k++) {
+                uint32_t *u = &s_locate[i * 2 + k];
+                if (on[0] & 1 << k) *u = (now + (uint32_t)a->arg * 1000) | 1;
+                else { if (*u) off[0] |= (uint8_t)(1 << k); *u = 0; }
+            }
+            if (off[0]) cmd(s_card[i].node, SP_CMD_BLINK, off, 2);
+            if (on[0]) cmd(s_card[i].node, SP_CMD_BLINK, on, 2);
+        }
+        return;
+    }
+    if (a->cmd == SHELF_PUT) {
+        xSemaphoreTake(s_mx, portMAX_DELAY);
+        put_ask_t *n = s_put_next;
+        s_put_next = NULL;
+        xSemaphoreGive(s_mx);
+        memset(&s_put, 0, sizeof(s_put));
+        s_put_new = n != NULL;
+        if (n) memcpy(&s_put_what, n, sizeof(*n));
+        free(n);
+        return;
+    }
     if (a->cmd == SHELF_SIGNAL) { cmd(0, SP_CMD_SIGNAL, NULL, 0); return; }
     if (a->cmd == SHELF_TUNE) {
         uint8_t d[SP_TUNES];

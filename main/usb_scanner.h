@@ -10,6 +10,7 @@ typedef struct {
     uint8_t r, g, b;
     int     have;                // how many of these the owner has
     char    where[96];           // and where; with CODE_NO_ANSWER, why
+    char    item[40];            // one of them that is not on the shelf now, to put away; "" none
 } code_t;
 uint32_t usb_scanner_version(void);              // changes with each scan and each answer
 void     usb_scanner_last(code_t *out);

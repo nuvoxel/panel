@@ -1,5 +1,5 @@
-// The tape along the front of the shelf: each full slot shows its spool's color, dim, and
-// a slot somebody is looking for blinks white. 60 LEDs a meter, or 30, and 158 mm a bay, so a
+// The tape along the front of the shelf: dark, but for what front_light.h has it say: a slot somebody is
+// looking for, or where a spool goes that is being put away. 60 LEDs a meter, or 30, and 158 mm a bay, so a
 // bay is not a whole number of LEDs: each is found from its millimeters.
 #include "shelf.h"
 #include "esp_heap_caps.h"
@@ -8,7 +8,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "led_strip.h"
-#include "prefs.h"
 #include "machine_choice.h"
 #include "shelf_halo.h"
 #include "psram_task.h"
@@ -19,9 +18,6 @@
 #define GREEN_PCT 88                  // even parts of the three look blue on these
 #define BLUE_PCT  70
 #define LEDS_MAX  (BAYS_MAX * BAY_UM / LED_UM + 1)
-#define SHOW_PCT  12                  // colors: a 5 V 4 A supply feeds 7 bays
-#define FIND_PCT  60                  // one slot at a time
-#define TEST_PCT  25                  // all of it, for SHELF_TEST
 
 static led_strip_handle_t s_strip;
 
@@ -48,34 +44,22 @@ static void task(void *arg)
     (void)arg;
     shelf_view_t *v = heap_caps_calloc(1, sizeof(*v), MALLOC_CAP_SPIRAM);
     uint32_t seen = 0;
-    bool finding = false, power = false;
+    bool blinking = false, power = false;
     for (int tick = 0; v; tick++, vTaskDelay(pdMS_TO_TICKS(100))) {
         bool same = shelf_version() == seen;
         if (!same || tick % 10 == 0) { shelf_view(v); halo(v); }
-        if (same && !finding && tick % 50) continue;    // refreshed now and then: the tape can be plugged in later
+        if (same && !blinking && tick % 50) continue;    // refreshed now and then: the tape can be plugged in later
         seen = v->version;
-        finding = false;
+        blinking = false;
         if (!v->power && !power) continue;
         power = v->power;
-        prefs_t p;
-        prefs_get(&p);
+        int lit = 0;
+        for (int i = 0; i < v->bays * 2; i++) { lit += v->slot[i].front != FL_OFF; blinking |= v->slot[i].front == FL_FIND; }
         for (int i = 0; i < LEDS_MAX; i++) {
             int um = 1000000 / v->tape, slot = (int)(((int64_t)i * um + um / 2) / (BAY_UM / 2));
-            uint32_t r = 0, g = 0, b = 0;
-            if (slot < v->bays * 2 && power) {
-                const shelf_slot_t *s = &v->slot[slot];
-                if (v->tape_lit) {
-                    finding = true;
-                    r = g = b = 255 * TEST_PCT / 100;
-                } else if (s->located) {
-                    finding = true;
-                    r = g = b = tick % 6 < 4 ? 255 * FIND_PCT / 100 : 0;
-                } else if (s->state == SL_FULL && s->has_color) {
-                    halo_rgb_t c = tape_color((halo_rgb_t){s->r, s->g, s->b});
-                    r = c.r * SHOW_PCT * p.halo / 10000; g = c.g * SHOW_PCT * p.halo / 10000; b = c.b * SHOW_PCT * p.halo / 10000;
-                }
-            }
-            led_strip_set_pixel(s_strip, i, r, g * GREEN_PCT / 100, b * BLUE_PCT / 100);
+            uint8_t c[3] = {0};
+            if (slot < v->bays * 2 && power) front_rgb((front_t)v->slot[slot].front, lit, tick, c);
+            led_strip_set_pixel(s_strip, i, c[0], (uint32_t)c[1] * GREEN_PCT / 100, (uint32_t)c[2] * BLUE_PCT / 100);
         }
         led_strip_refresh(s_strip);
     }

@@ -7,11 +7,12 @@
 //   shelf_cloud.c asks nuvoxel.com for tag keys, and what a tag is
 //   shelf_tags.c  asks it which spool a tag of one's own is on (tag_link.c: the steps; tag_item.c: its answers)
 //   shelf_logo.c  the logos of the brands on the screen
-//   shelf_leds.c  the tape under the spools
+//   shelf_leds.c  the tape along the front (front_light.h: what it says)
 //   shelf_ui.c    the screen            shelf_api.c  HTTP and serial console
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include "front_light.h"
 #include "rack_layout.h"
 #include "slot_light.h"
 #include "shelf_proto.h"
@@ -45,6 +46,7 @@ typedef struct {
     uint16_t cell;               // where it stands (rack_layout.h)
     char     label[16];          // what its owner calls it, "" nothing
     bool     located;            // its lights are on for somebody looking for it
+    uint8_t  front;              // front_t: what its light at the front says
     bool     plain;              // full, and its spool has no tag; its color is the one measured
     bool     measured;           // light[] is what its color sensor read of this spool
     bool     learned;            // not taught: it goes by what the other slots were taught
@@ -78,6 +80,13 @@ typedef struct {
     uint8_t      tape;           // LEDs in a meter of the tape
     bool         testing, tape_lit;  // SHELF_TEST is on; it holds the tape lit
     bool         working;        // programming a board
+    struct {                     // a spool being put away (front_light.h)
+        uint8_t  step, slot, wrong;     // put_step_t; from 1, 0 none
+        char     name[48], item[40];
+        uint16_t count;          // how many reached their slot since the start, and the last of them
+        char     done[40];
+        uint8_t  done_slot;
+    } put;
     int          bays;
     int          across;         // slots in one row of a rack nobody described
     char         rack[40];       // the rack it is in on nuvoxel.com, "" not said
@@ -95,7 +104,7 @@ void     shelf_view(shelf_view_t *out);
 
 typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHELF_RESCAN, SHELF_ENUMERATE, SHELF_FLASH, SHELF_USE, SHELF_NAME, SHELF_REMOVE, SHELF_ACROSS, SHELF_BLINK,
                SHELF_OFFER, SHELF_SIDE, SHELF_UNLINK, SHELF_YES, SHELF_NO, SHELF_LINK, SHELF_PICK, SHELF_BRAND, SHELF_HUE, SHELF_PAGE,
-               SHELF_TEST, SHELF_FORGET, SHELF_READERS, SHELF_SIGNAL, SHELF_TUNE, SHELF_TAPE, SHELF_EMPTY_LIGHT, SHELF_TOF } shelf_cmd_t;
+               SHELF_TEST, SHELF_FORGET, SHELF_READERS, SHELF_SIGNAL, SHELF_TUNE, SHELF_TAPE, SHELF_EMPTY_LIGHT, SHELF_TOF, SHELF_LIGHT, SHELF_PUT } shelf_cmd_t;
 // slot from 1. arg: LOCATE seconds (0: off); CALIBRATE SP_CAL_*; FLASH chain (0 A, 1 B), slot being the
 // position on it from 1. WHITE: read the white paper that is in the slot now. Queued; the outcome is in view.note.
 // REMOVE: forget that there was a shelf, when its power is off.
@@ -119,6 +128,14 @@ bool shelf_link_color(const char *key);
 void     shelf_link_view(lk_view_t *out);               // which step it is at. Large: not on a stack
 uint32_t shelf_link_version(void);                      // changes with it
 void shelf_tags_changed(const tag_uid_t *uid, int n);   // forget what is known of these, and look them up again
+// The spool to put away: its id on nuvoxel.com, its tags' IDs in hex (n 0: it has none), and the slot it goes in
+// (slot from 1, else board and side; neither: an empty one).
+typedef struct { char item[40], name[48], uid[PUT_UIDS][17]; int n, slot, seconds; uint32_t board; uint8_t side; } put_ask_t;
+bool shelf_put(const put_ask_t *a);                     // NULL: stop
+void shelf_put_ask(const char *item);                   // ask nuvoxel.com where it goes, then start (shelf_tags.c)
+uint32_t shelf_put_version(void);                       // changes with what that came to
+void shelf_put_said(char *out, int n);
+bool shelf_light(uint64_t slots, int seconds);          // these slots, bit 0 the first, blink; all others stop. 0: none
 bool shelf_blink_board(uint32_t board, int seconds);    // by its id; false: not on this shelf
 void shelf_set_rack(const rack_map_t *m);               // kept across a restart. Zeroed: not in one
 bool shelf_do(shelf_cmd_t cmd, int slot, int arg);
@@ -193,7 +210,8 @@ uint32_t shelf_logo(const char *brand, bool ask, uint32_t have, uint8_t *px);
 void leds_start(void);
 void shelf_api_start(void);                             // the console commands
 struct cJSON;
-void shelf_message(const char *what, const struct cJSON *o);   // "layout", "locate" or "tags", from nuvoxel.com
+void shelf_message(const char *what, const struct cJSON *o);   // "layout", "locate", "put-away" or "tags", from nuvoxel.com
+char *shelf_put_json(void);                             // a spool was put in its slot; NULL nothing new
 char *shelf_slots_json(bool again);                     // what is in which slot, NULL nothing new (fiq_report.c)
 void shelf_caps(struct cJSON *caps);                    // what nuvoxel.com is told (fiq_report.c)
 void shelf_api_register(void *httpd);                   // webapi.c
