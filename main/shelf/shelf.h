@@ -60,6 +60,7 @@ typedef struct {
     uint8_t  left;               // left_t: roughly, from its distance
     bool     box;                // and surely in its cardboard box
     bool     finely, gauged;     // reading is known; zero and low are
+    uint16_t across;            // how far across its filament is by that, in tenths of a mm
     int16_t  reading, zero, low; // what SP_MSG_LEFT says, and what it is compared with (left_cal_t)
     uint32_t dark[4];            // SHELF_TEST: unlit
     uint8_t  raw[3];             // SHELF_TEST: its distance sensor's status, coarse and fine
@@ -203,7 +204,7 @@ typedef struct {
     uint8_t r, g, b;
     bool    has_left;            // how much is left of that spool, in percent
     uint8_t left;
-    uint16_t core, net;          // spool_item_t
+    uint16_t core, net, full;    // spool_item_t
     bool    presumed;
 } cloud_result_t;
 void cloud_start(void);

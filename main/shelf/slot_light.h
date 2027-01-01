@@ -77,6 +77,7 @@ static inline void left_feed(left_sense_t *l, uint16_t mm)
 // same way. It is no straight line: the sensor looks from above a spool's middle, and a low one turns away from it.
 typedef struct { int16_t zero, low; } left_cal_t;        // what it read of cardboard where a spool stands, and of LEFT_LOW_GAP. Both 0: not measured
 #define LEFT_RIM       100.0f                    // mm, from a spool's middle to its rim
+#define LEFT_NEAR_GAP  18.6f                     // mm: the nearest one it can tell. Anything wound closer to the rim reads as this
 #define LEFT_LOW_GAP   48.4f                     // mm from the rim to the filament on the spool that low is read from: 1 kg, 21 to 23 % left
 #define LEFT_G_MM2     0.2057f                   // grams in a ring of 1 mm2 as wide as a spool: 400 g from 39.95 to 59.4 mm
 #define LEFT_NO        (-1)
@@ -88,7 +89,7 @@ static inline bool left_cal_ok(const left_cal_t *c) { return c->low - c->zero >=
 // mm from the rim to the filament. Three spools measured with a tape or by their own gauge.
 static inline float left_gap(int reading, const left_cal_t *c)
 {
-    static const float at[3][2] = {{0.363f, 18.6f}, {0.605f, 40.6f}, {1.0f, LEFT_LOW_GAP}};
+    static const float at[3][2] = {{0.363f, LEFT_NEAR_GAP}, {0.605f, 40.6f}, {1.0f, LEFT_LOW_GAP}};
     const left_cal_t typical = LEFT_TYPICAL;
     if (!left_cal_ok(c)) c = &typical;
     float u = (float)(reading - c->zero) / (float)(c->low - c->zero);
@@ -96,12 +97,19 @@ static inline float left_gap(int reading, const left_cal_t *c)
     for (int i = 1; i < 3; i++) if (u <= at[i][0]) return at[i - 1][1] + (at[i][1] - at[i - 1][1]) * (u - at[i - 1][0]) / (at[i][0] - at[i - 1][0]);
     return LEFT_LOW_GAP;
 }
-// core: its diameter in tenths of a mm, grams: of filament when new, each 0 for not known.
-static inline int left_percent(int reading, const left_cal_t *c, uint16_t core, uint16_t grams)
+// core: its diameter in tenths of a mm, grams: of filament when new, full: across its filament when new, in tenths of
+// a mm, as read from a new one (left_across). Each 0 for not known. Makers wind 1 kg to different depths, so full says
+// more than the grams do.
+static inline int left_across(int reading, const left_cal_t *c) { return (int)((LEFT_RIM - left_gap(reading, c)) * 20 + 0.5f); }
+static inline int left_percent(int reading, const left_cal_t *c, uint16_t core, uint16_t grams, uint16_t full)
 {
     if (core < 400 || core > 1300) core = LEFT_CORE;
     if (grams < 700 || grams > 1100) grams = 1000;
-    float k = core / 20.0f, r = LEFT_RIM - left_gap(reading, c), p = r <= k ? 0 : (r * r - k * k) * LEFT_G_MM2 * 100 / grams;
+    float k = core / 20.0f, r = LEFT_RIM - left_gap(reading, c), f = full / 20.0f, all = grams / LEFT_G_MM2;
+    // A new one wound closer to the rim than can be told (a size from a tape measure): full is the nearest reading there is.
+    if (f > LEFT_RIM - LEFT_NEAR_GAP && f <= LEFT_RIM) f = LEFT_RIM - LEFT_NEAR_GAP;
+    if (f > k + 5 && f <= LEFT_RIM) all = f * f - k * k;
+    float p = r <= k ? 0 : (r * r - k * k) * 100 / all;
     return p > 100 ? 100 : (int)(p + 0.5f);
 }
 // Until the finer reading is there, or from a board whose firmware has none.

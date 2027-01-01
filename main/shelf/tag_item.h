@@ -27,7 +27,7 @@ typedef struct {
     uint8_t r, g, b;
     int8_t  percent;                         // left, -1: not known
     uint8_t why, tags;                       // item_why_t; how many tags it has
-    uint16_t core, net;                      // its spool's core in tenths of a mm, and grams of filament when new. 0: not known
+    uint16_t core, net, full;                // its spool's core in tenths of a mm, grams of filament when new, and how far across that is. 0: not known
     bool     presumed;                       // percent is a guess, such as typed in: a distance comes before it
 } spool_item_t;
 

@@ -1010,8 +1010,9 @@ on record of a spool in a plastic bag, which the sensor can't see through. Both 
 the Panel restarts. Otherwise a card shows about how much is left from the distance ("About 40% left", "~40%" on
 the small cards): a spool's filament stands farther from the sensor as it is used up
 (`main/shelf/slot_light.h`). It always shows a number, even a wrong one. It is best for a slot that was measured
-(`gauge`) and a spool whose core is known; anything else is taken for the usual slot, core and 1 kg. Filament
-that sits deep between its rims reads low (one new spool came out at half), a spool in a plastic bag can read
+(`gauge`) and a spool whose core is known; anything else is taken for the usual slot, core and 1 kg. Makers wind
+1 kg to different depths: until nuvoxel.com says how far across a new one of that product is (`fullMm`, read from a new
+one as `distance.across`), one that sits deep between its rims reads low. A spool in a plastic bag can read
 anything, and 250 g or 3 kg spools are off. It is never sent to nuvoxel.com. Without a usable distance an amount typed in on nuvoxel.com shows, and
 without that nothing. A spool in its cardboard box counts as 100 %; "in its box" is said only when
 the tag's color can't look like cardboard.

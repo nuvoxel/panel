@@ -96,6 +96,28 @@ A tag can be heard while the spool goes in and not once it rests. So:
   spool it already knows.
 - Once the tag can be read in full, it is.
 
+### Readers next to each other
+
+- With every reader on, each listen picked up noise 0.23 to 0.39 times a round. With the readers
+  taking turns it was 0 to 0.14 (one 11-second run). Turns cost about 66 ms a bay, so with six
+  bays or more a tag is noticed too late while it rolls past. Alternating odd and even bays is
+  the likely answer. All on is still the default.
+- Long-range tags (ISO 15693) are heard by the bays on either side too, and each of those reads
+  all 80 blocks again every time it finds one: about a third of the log. The Panel gives a tag
+  to the slot that filled as it turned up, so the right slot still gets it, but a spool with no
+  tag in the next bay can be given it if the tagged spool is held near the shelf first.
+- The match between reader and loop was worked out, never measured, and sits where a few
+  picofarads change the field a lot. One reader is always the worst, with load readings of 0 or
+  above 336 at times. Measuring one board with a network analyzer comes before anything else
+  here. NXP's antenna guide also says this kind of filter needs the chip's own power control
+  switched off; the firmware only logs whether it is on.
+
+```sh
+curl -X POST http://<panel>/api/v1/shelf -d '{"do": "readers", "as": "turns"}'
+curl -X POST http://<panel>/api/v1/shelf -d '{"do": "readers", "as": "all"}'
+curl http://<panel>/api/v1/log | grep 'power control'
+```
+
 ### Next loop
 
 Calculated, not built: field strength 20 mm from the board.
@@ -156,8 +178,36 @@ center of the inside one from the center of the returned one. Eight readings of 
 
 Black and brown, which the chip gives up on, come out close to each other and near what the
 photos show. The two boxes should read the same and don't, so **each sensor needs its own
-correction**: put the same spool in every slot and record the difference. That is not done yet,
-and the amount left still uses the chip's own millimeters.
+correction**: put the same spool in every slot and record the difference (`gauge`).
+
+### The amount left
+
+From bay firmware 39 the bay works this out itself and sends the middle one of 15 readings, every
+few seconds while a spool stands still. The Panel turns it into a percentage with the slot's own
+correction, the spool's core and, when the catalog has it, how far across that product is when new.
+
+What we found getting it to work on real boards:
+
+- The 40 results take about 12 ms to read and the next reading started after 30. Up to firmware
+  39 they were never all read. The next reading now waits for them.
+- The chip marks the reading right after them as a poor one, every time, with too little light in
+  it. It counted as the spool moving and the set of 15 was thrown away, so nothing was ever sent.
+  From firmware 45 that reading is taken in full and then not believed. Leaving it out without
+  collecting its results only makes the one after it poor instead.
+- The curve from reading to millimeters ends at both sides. A usual 1 kg spool on an 80 mm core
+  shows 20 to 100%: it never reads lower, and anything wound closer than 18.6 mm to the rim reads
+  as full.
+- Where the tallest result sits decides which seven are averaged. When two next to each other are
+  nearly as tall, the answer jumps by 0.1 to 0.2 of a step between readings of the same spool. A
+  window with soft edges, centered on the answer itself, has no such jump and a third less noise
+  on our recordings. It reads each spool a little differently, so every slot has to be measured
+  again with it. Not done yet.
+- An empty slot returns a pulse of its own, about 3,000 counts in the tallest result. That is a
+  tenth of what a white spool returns and a third of a black one's, so dark spools read nearer
+  than they are. Taking the slot's own empty reading off first would correct it. Not done yet.
+- Whether a spool is there is decided by light: the near results minus the far ones. Empty slots
+  read 2,700 on average and 4,160 at most (56 readings); the darkest spool we have reads 8,700 to
+  9,500. The limits are 6,000 to stay full and 7,500 to become full.
 
 ```sh
 curl -X POST http://<panel>/api/v1/shelf -d '{"do": "tof", "slot": 1, "as": "look"}'    # registers and data, in GET as "tof"
@@ -214,7 +264,7 @@ The first two digits are the resolution and gain codes. The answer is in `GET /a
 
 ## Still to do
 
-1. Correct each distance sensor with one spool moved through every slot.
-2. Work out the amount left from the raw data, so dark spools have one too.
+1. Measure every slot again with the soft-edged window and the empty slot's own pulse taken off.
+2. Measure the antenna match on one board, and settle the chip's power control.
 3. Use the longer color reading, with its own empty-slot measurement.
 4. Build and measure a 150 mm loop.

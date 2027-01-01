@@ -10,7 +10,7 @@ extern "C" {
 
 #define SP_BITRATE        250000
 #define SP_VERSION        1          // a card with another protocol version is flashed, not talked to
-#define SP_BAY_FW         39          // the bay firmware's version: raise it with every change to the bay code
+#define SP_BAY_FW         45          // the bay firmware's version: raise it with every change to the bay code
 #define SP_BAY_FW_LATCH   27          // from here on a board looks at its DIO wire the moment a command comes, not when it gets to it
 #define SP_BAY_FW_WRITE   37          // from here on it takes SP_MSG_WRITE
 

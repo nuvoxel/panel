@@ -230,11 +230,13 @@ void service()
             continue;
         }
         uint16_t light[SS_LIGHT_BINS];
-        if (tof_light(i, light)) mm = ss_judge(&s_slot[i], mm, light);
+        bool lit = tof_light(i, light);
+        if (tof_after_fine(i)) continue;
+        if (lit) mm = ss_judge(&s_slot[i], mm, light);
         s_mm[i] = mm == SS_GONE ? SS_NONE : mm;
         if (ss_feed(&s_slot[i], mm)) s_state_due = true;
         tof_hurry(i, ss_leaving(&s_slot[i]));
-        if (!s_slot[i].known || !s_slot[i].occupied || s_slot[i].run) still[i].n = 0;      // not standing still
+        if (!s_slot[i].known || !s_slot[i].occupied || s_slot[i].run > 2) still[i].n = 0;  // not standing still: one odd reading is not that
         else if (s_mm[i] != SS_NONE && !(++every[i] & 7)) tof_fine(i);                       // twice a second
     }
     if (const uint8_t *t = s_node ? tof_looked() : nullptr) send_msg(SP_MSG_TOF, t, SP_TOF_LEN);
