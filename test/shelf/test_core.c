@@ -546,6 +546,7 @@ static void color_is(uint8_t first, const uint8_t c[3], uint16_t grams)       //
     CHECK(t != NULL);
     if (t) { t->has_color = true; t->r = c[0]; t->g = c[1]; t->b = c[2]; t->info.grams = grams; }
 }
+static void says_far(int i, int s, int v) { uint8_t m[SP_LEFT_LEN] = {(uint8_t)s, 0, (uint8_t)v, (uint8_t)((uint16_t)v >> 8)}; up_msg(&ch[0][i], SP_MSG_LEFT, m, sizeof(m)); run(1); }
 static void t_light(void)
 {
     online = true; links = false;
@@ -569,15 +570,18 @@ static void t_light(void)
     // The eight spools.
     for (int i = 0; i < 8; i++) { memcpy(paint[0][i / 2][i % 2], SPOOL8[i], 16); dist[0][i / 2][i % 2] = MM8[i]; put_in(0, i / 2, i % 2, (uint8_t)(0x11 * (i + 1)), 7); run(32); }
     for (int i = 0; i < 8; i++) { CHECK(slot(i + 1)->tagged); color_is((uint8_t)(0x11 * (i + 1)), RGB8[i], 0); } save_all(); run(20);
-    static const uint8_t WANT[8] = {LEFT_FULL, LEFT_PLENTY, LEFT_LOW, LEFT_PLENTY, LEFT_NONE, LEFT_NONE, LEFT_FULL, LEFT_LOW};
-    for (int i = 0; i < 8; i++) { CHECK(slot(i + 1)->left == WANT[i]); CHECK(slot(i + 1)->box == (i == 0)); CHECK(slot(i + 1)->has_percent == (WANT[i] != LEFT_NONE) && (!WANT[i] || (slot(i + 1)->about && slot(i + 1)->percent == left_rough(WANT[i])))); CHECK(slot(i + 1)->light[1] == SPOOL8[i][1]); }
+    // No amount before the board says how far the filament is; then one for each, and the one at the rim is looked at for a box.
+    static const int16_t FAR8[8] = {-80, 420, 820, 300, 650, 500, 200, 760};
+    for (int i = 0; i < 8; i++) CHECK(!slot(i + 1)->has_percent && !slot(i + 1)->box);
+    for (int i = 0; i < 8; i++) says_far(i / 2, i % 2, FAR8[i]);
+    run(20); for (int i = 0; i < 8; i++) { CHECK(slot(i + 1)->box == (i == 0)); CHECK(slot(i + 1)->has_percent && slot(i + 1)->about && (i || slot(1)->percent == 100)); CHECK(slot(i + 1)->light[1] == SPOOL8[i][1]); }
+    CHECK(slot(3)->percent < slot(2)->percent && slot(8)->percent < slot(5)->percent);
     // After a restart the same, with one look at the one that stands near.
-    f = flashes; w = writes; boot(); run(40); for (int i = 0; i < 8; i++) { CHECK(slot(i + 1)->left == WANT[i]); CHECK(slot(i + 1)->box == (i == 0)); } CHECK(writes == w);
-    CHECK(flashes - f <= 2);
-    // A tag that says it is no 1 kg spool: as one of 1 kg, and 100 for one surely in its box.
-    color_is(0x11, RGB8[0], 250); color_is(0x22, RGB8[1], 250); color_is(0x77, RGB8[6], 250); run(1); CHECK(slot(1)->left == LEFT_FULL && slot(1)->box && slot(2)->percent == left_rough(WANT[1]) && slot(7)->has_percent == (WANT[6] != LEFT_NONE)); color_is(0x22, RGB8[1], 1000); run(1); CHECK(slot(2)->left == LEFT_PLENTY);
-    // It leaves, and the slot says nothing; no light from the coarse range, or nothing seen.
-    dist[0][1][1] = 140; run(10); CHECK(!slot(4)->left && slot(4)->state == SL_FULL); dist[0][1][1] = 30; run(10); CHECK(slot(4)->left == LEFT_PLENTY); take(0, 1, 1); run(5); CHECK(!slot(4)->left && slot(4)->state == SL_EMPTY);
+    f = flashes; w = writes; boot(); run(40); for (int i = 0; i < 8; i++) says_far(i / 2, i % 2, FAR8[i]); run(20);
+    for (int i = 0; i < 8; i++) CHECK(slot(i + 1)->box == (i == 0) && slot(i + 1)->has_percent); CHECK(writes == w); CHECK(flashes - f <= 2);
+    // What the chip itself calls the distance changes no amount. It leaves, and the slot says nothing.
+    int p4 = slot(4)->percent; dist[0][1][1] = 140; run(10); CHECK(slot(4)->percent == p4 && slot(4)->state == SL_FULL); dist[0][1][1] = 30; run(10); CHECK(slot(4)->percent == p4);
+    take(0, 1, 1); run(5); CHECK(!slot(4)->has_percent && slot(4)->state == SL_EMPTY);
 
     // What is sent goes without the slot's own, white too, taught before or after that was known. Too little: no color.
     take(0, 3, 1); run(5); memcpy(paint[0][3][1], SPOOL8[7], 16); put_in(0, 3, 1, 0x99, 7); run(20); CHECK(last_color.have && last_color.light[0] == 437 - slot(8)->empty[0] && last_color.light[1] == 975 - slot(8)->empty[1] && last_color.light[2] == 773 - slot(8)->empty[2] && last_color.light[1] >= 48 && !last_color.white[0]);
@@ -596,13 +600,12 @@ static void t_light(void)
     take(0, 3, 1); run(5); put_in(0, 3, 1, 0x9C, 7); run(20); CHECK(last_color.have && last_color.light[0] == 437);
 
     // What nuvoxel.com has recorded comes first, also after the spool was out.
-    links = true; set_on(0x9D, "a1"); take(0, 1, 0); run(5); dist[0][1][0] = 67; put_in(0, 1, 0, 0x9D, 7); run(20); CHECK(slot(3)->has_percent && slot(3)->percent == 50 && !slot(3)->left);
+    links = true; set_on(0x9D, "a1"); take(0, 1, 0); run(5); dist[0][1][0] = 67; put_in(0, 1, 0, 0x9D, 7); run(20); CHECK(slot(3)->has_percent && slot(3)->percent == 50);
     int n = posts; take(0, 1, 0); run(5); CHECK(!slot(3)->has_percent); put_in(0, 1, 0, 0x9D, 7); run(20); CHECK(slot(3)->has_percent && slot(3)->percent == 50 && !slot(3)->about && posts == n);
     links = false; link_writes = 0; memset(on, 0, sizeof(on)); memset(dist, 0, sizeof(dist)); memset(paint, 0, sizeof(paint)); memset(kv, 0, sizeof(kv));
 }
 
 // How much is left: kept with the spool's tag through a move and a restart, and asked again when nuvoxel.com says so.
-static void says_far(int i, int s, int v) { uint8_t m[SP_LEFT_LEN] = {(uint8_t)s, 0, (uint8_t)v, (uint8_t)((uint16_t)v >> 8)}; up_msg(&ch[0][i], SP_MSG_LEFT, m, sizeof(m)); run(1); }
 static void t_amount(void)
 {
     shelf(4, 0); boot(); links = true; memset(on, 0, sizeof(on)); set_on(0xD1, "a1"); item_percent = 40; item_core = 799;
@@ -621,16 +624,16 @@ static void t_amount(void)
     online = true; run(20); CHECK(slot(1)->has_percent && slot(1)->percent == 20 && posts == n + 3);
 
     // None on record: worked out from the distance, and with typical values for a slot that was not measured.
-    item_percent = -1; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(!slot(1)->finely && slot(1)->about == (slot(1)->left != LEFT_NONE));
-    says_far(0, 0, 490); CHECK(slot(1)->finely && slot(1)->reading == 490 && !slot(1)->gauged && slot(1)->about && slot(1)->percent >= 30 && slot(1)->percent <= 50);
-    shelf_gauge(1, -100, 900); run(1); CHECK(slot(1)->gauged && slot(1)->has_percent && slot(1)->about && slot(1)->percent == 40 && !slot(1)->left);
+    item_percent = -1; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(!slot(1)->finely && !slot(1)->has_percent);
+    says_far(0, 0, 653); CHECK(slot(1)->finely && slot(1)->reading == 653 && !slot(1)->gauged && slot(1)->about && slot(1)->percent >= 30 && slot(1)->percent <= 50);
+    shelf_gauge(1, true, -100); run(1); CHECK(slot(1)->gauged && slot(1)->has_percent && slot(1)->about && slot(1)->percent == 40);
     // Worth telling nuvoxel.com only once it has been shown a while, and again from the start when it becomes another.
     CHECK(!slot(1)->tell && !slot(1)->record); run(LEFT_TELL_MS / 1000 - 5); CHECK(!slot(1)->tell); run(6); CHECK(slot(1)->tell == 40 && slot(1)->percent == 40);
-    says_far(0, 0, 496); CHECK(slot(1)->reading == 491 && slot(1)->percent == 40); says_far(0, 0, 890); CHECK(slot(1)->reading == 890 && slot(1)->percent == 20 && !slot(1)->tell);
-    boot(); run(20); CHECK(slot(1)->gauged && slot(1)->zero == -100 && slot(1)->low == 900 && !slot(1)->finely && slot(1)->about == (slot(1)->left != LEFT_NONE));
-    run(LEFT_TELL_MS / 1000); CHECK(!slot(1)->finely && !slot(1)->tell);      // a rough step is not told, however long it is shown
-    says_far(0, 0, 890); CHECK(slot(1)->about && slot(1)->percent == 20);
-    shelf_gauge(1, 0, 0); run(1); CHECK(!slot(1)->gauged && slot(1)->about && slot(1)->percent == 20); shelf_gauge(1, -100, 900); run(1); CHECK(slot(1)->about);
+    says_far(0, 0, 659); CHECK(slot(1)->reading == 654 && slot(1)->percent == 40); says_far(0, 0, 815); CHECK(slot(1)->reading == 815 && slot(1)->percent == 20 && !slot(1)->tell);
+    boot(); run(20); CHECK(slot(1)->gauged && slot(1)->zero == -100 && !slot(1)->finely && !slot(1)->has_percent);
+    run(LEFT_TELL_MS / 1000); CHECK(!slot(1)->finely && !slot(1)->tell);      // nothing read yet, nothing told
+    says_far(0, 0, 815); CHECK(slot(1)->about && slot(1)->percent == 20);
+    shelf_gauge(1, false, 0); run(1); CHECK(!slot(1)->gauged && slot(1)->about && slot(1)->percent == 20); shelf_gauge(1, true, -100); run(1); CHECK(slot(1)->about);
     // What is on record wins, but for one that is only a guess.
     item_percent = 90; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 90 && !slot(1)->about);
     run(LEFT_TELL_MS / 1000); CHECK(!slot(1)->tell && slot(1)->record == 91);      // what is on record is never told back: a spool in a bag, say, however far under it the distance is
@@ -640,17 +643,17 @@ static void t_amount(void)
     item_percent = 30; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 30 && !slot(1)->about); run(LEFT_TELL_MS / 1000); CHECK(!slot(1)->tell && slot(1)->percent == 30);
     item_percent = 10; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 10 && !slot(1)->about); run(LEFT_TELL_MS / 1000); CHECK(!slot(1)->tell);
     // A slot that was not measured never says so, and does once it is. Kept over a restart.
-    item_percent = 90; shelf_gauge(1, 0, 0); changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(!slot(1)->gauged && slot(1)->percent == 90 && !slot(1)->about); run(LEFT_TELL_MS / 1000); CHECK(!slot(1)->tell);
-    shelf_gauge(1, -100, 900); run(1); CHECK(slot(1)->percent == 20 && slot(1)->about);
-    item_measured = false; boot(); run(20); CHECK(slot(1)->percent == 90 && !slot(1)->about); says_far(0, 0, 890); CHECK(slot(1)->percent == 20 && slot(1)->about);
+    item_percent = 90; shelf_gauge(1, false, 0); changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(!slot(1)->gauged && slot(1)->percent == 90 && !slot(1)->about); run(LEFT_TELL_MS / 1000); CHECK(!slot(1)->tell);
+    shelf_gauge(1, true, -100); run(1); CHECK(slot(1)->percent == 20 && slot(1)->about);
+    item_measured = false; boot(); run(20); CHECK(slot(1)->percent == 90 && !slot(1)->about); says_far(0, 0, 815); CHECK(slot(1)->percent == 20 && slot(1)->about);
     item_percent = 100; item_presumed = true; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 20 && slot(1)->about && !slot(1)->tell && slot(1)->record == 101); run(LEFT_TELL_MS / 1000); CHECK(slot(1)->tell == 20 && slot(1)->percent == 20);      // a guess on record: the distance is told
-    shelf_gauge(1, 0, 0); run(1); CHECK(slot(1)->percent == 20 && slot(1)->about);
+    shelf_gauge(1, false, 0); run(1); CHECK(slot(1)->percent == 20 && slot(1)->about);
     item_percent = 60; item_presumed = true; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 20 && slot(1)->about);
-    item_percent = -1; item_presumed = false; item_core = 0; shelf_gauge(1, -100, 900); changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->finely && slot(1)->about && slot(1)->percent == 20);        // no core: the usual one
+    item_percent = -1; item_presumed = false; item_core = 0; shelf_gauge(1, true, -100); changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->finely && slot(1)->about && slot(1)->percent == 20);        // no core: the usual one
     // How far across a new one is: this is a new one, also after a restart.
-    item_full = slot(1)->across; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 100 && slot(1)->about); boot(); run(20); says_far(0, 0, 890); CHECK(slot(1)->percent == 100); item_full = 0;
+    item_full = slot(1)->across; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 100 && slot(1)->about); boot(); run(20); says_far(0, 0, 815); CHECK(slot(1)->percent == 100); item_full = 0;
     // It leaves, and nothing of it stays with the slot. One that says nonsense is not heard.
-    item_core = 799; take(0, 0, 0); run(5); CHECK(!slot(1)->finely && !slot(1)->has_percent && !slot(1)->tell); says_far(0, 0, 490); CHECK(!slot(1)->finely); uint8_t bad[SP_LEFT_LEN] = {2}; up_msg(&ch[0][0], SP_MSG_LEFT, bad, 4); up_msg(&ch[0][0], SP_MSG_LEFT, bad, 2); run(1);
+    item_core = 799; take(0, 0, 0); run(5); CHECK(!slot(1)->finely && !slot(1)->has_percent && !slot(1)->tell); says_far(0, 0, 653); CHECK(!slot(1)->finely); uint8_t bad[SP_LEFT_LEN] = {2}; up_msg(&ch[0][0], SP_MSG_LEFT, bad, 4); up_msg(&ch[0][0], SP_MSG_LEFT, bad, 2); run(1);
 
     // A blank sticker on a spool: nothing can be read on it, and it is looked up again all the same.
     item_percent = 60; set_on(0xD2, "b2"); poor_reads = 1000; put_in(0, 1, 0, 0xD2, 7); run(40); CHECK(slot(3)->percent == 60);

@@ -13,8 +13,8 @@
 //                          white: slot, with white paper in it. color: slot. program: chain ("A"|"B"), bay (from 1).
 //                          name: slot, as (the name, "" for none). use: slot, as ("yes"|"no").
 //                          emptylight: slot, as ("r,g,b"): what it read while empty, when that was written down.
-//                          gauge: slot, as ("zero,low"): what its distance reads of cardboard where a spool stands, and
-//                          of a 1 kg spool with about 22 % left; "none": not measured, so typical values are used.
+//                          gauge: slot, as ("zero"): its reading of a spool, less 18.6 for each mm from that spool's rim to
+//                          its filament; "none": not measured, so the average slot's is used.
 //                          identify: board (its id) or slot, seconds: blinks that board's white lights.
 //                          link: slot, item (a spool's id on nuvoxel.com), move (true: also from another spool).
 //                          Then, as on the screen, what it can be written for is in "link" of the GET, and how it
@@ -171,12 +171,12 @@ static esp_err_t h_get(httpd_req_t *req)
             if (k->has_percent) {
                 cJSON *l = cJSON_AddObjectToObject(j, "left");
                 cJSON_AddNumberToObject(l, "percent", k->percent);
-                cJSON_AddStringToObject(l, "from", !k->about ? "recorded" : k->box ? "box" : "distance");
+                cJSON_AddStringToObject(l, "from", k->about ? "distance" : "recorded");
             }
             if (k->finely || k->gauged) {
                 cJSON *l = cJSON_AddObjectToObject(j, "distance");
                 if (k->finely) { cJSON_AddNumberToObject(l, "reading", k->reading); cJSON_AddNumberToObject(l, "across", k->across / 10.0); }
-                if (k->gauged) { cJSON_AddNumberToObject(l, "zero", k->zero); cJSON_AddNumberToObject(l, "low", k->low); }
+                if (k->gauged) cJSON_AddNumberToObject(l, "zero", k->zero);
             }
             if (v->testing) {
                 cJSON *l = cJSON_AddArrayToObject(j, "raw");
@@ -459,10 +459,10 @@ static const char *run(const char *what, int slot, int seconds, const char *as, 
         ok = shelf_tof(slot, set ? SP_TOF_SET : !strcmp(as, "look") ? SP_TOF_LOOK : SP_TOF_RESET, (int)r, (int)x);
     }
     else if (!strcmp(what, "gauge")) {
-        int z = 0, l = 0, n = 0;
-        if (strcmp(as, "none") && (sscanf(as, "%d,%d%n", &z, &l, &n) != 2 || as[n])) return "What it reads at zero and of a low spool, or none?";
-        if (n && (z < -1000 || z > 1000 || l - z < 500 || l - z > 1500)) return "That is not what a slot reads.";
-        ok = shelf_gauge(slot, z, l);
+        int z = 0, n = 0;
+        if (strcmp(as, "none") && (sscanf(as, "%d%n", &z, &n) != 1 || as[n])) return "What it reads at the rim, or none?";
+        if (n && (z < -1000 || z > 1000)) return "That is not what a slot reads.";
+        ok = shelf_gauge(slot, n > 0, z);
     }
     else if (!strcmp(what, "emptylight")) {
         int v[3], n = 0;
@@ -642,7 +642,7 @@ void shelf_caps(cJSON *caps)
 // known. taught: it was shown what empty or full looks like, so nuvoxel.com goes by its "empty" whatever is
 // recorded there. Told again when a board gets another place in the rack.
 // left: the percent shown for one of the owner's spools, when it comes from the distance and has stood still
-// (left_steady), so the spool's record can follow it. Never one from the record, a box or a rough step. Told
+// (left_steady), so the spool's record can follow it. Never one from the record. Told
 // again when it becomes another, or the record does; nuvoxel.com decides whether to write it.
 // Slots that are not used are left out. NULL when there is nothing new to say. A spool that left is told almost
 // at once; one put in once its tag is known, or has had a few seconds to be. again: say it anyway.

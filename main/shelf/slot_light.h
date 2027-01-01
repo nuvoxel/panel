@@ -5,9 +5,8 @@
 // differs per slot. What an empty slot returns is taken off the reading of a spool and off that of the
 // white paper, which both have it in them.
 //
-// Amount. The sensor looks at the filament from behind, so a fuller spool is nearer. For a 1 kg spool:
-// 113 mm from the sensor to its middle (103 to 119 on six spools), 92 mm of radius when full, 40 when
-// empty: about 21 to 73 mm. That error is most of a step, so there are only four of them.
+// Amount. The sensor looks at the filament from behind, level with the spool's middle, so its distance is a
+// straight line in how deep the filament lies under the rim. Every spool and slot goes the same way.
 #pragma once
 #include <math.h>
 #include <stdbool.h>
@@ -39,63 +38,23 @@ static inline bool sl_white(const uint32_t white[3], const uint32_t empty[4], ui
     return ok;
 }
 
-// ── how much is left ──
-typedef enum { LEFT_NONE = 0, LEFT_LOW, LEFT_HALF, LEFT_PLENTY, LEFT_FULL } left_t;
-#define LEFT_MM_MIN   10                         // nearer than any 1 kg spool or its box
-#define LEFT_MM_MAX   77                         // the fine range ends at 80: a dark spool reads that however full it is
-#define LEFT_HOLD_MM  2                          // this far past a limit before it changes
-#define LEFT_READINGS 5                          // averaged; as many bad ones in a row and nothing is said
-
-// 80 is the end of the fine range. What is beyond comes from the coarse one, 70 mm a step: clear filament.
-static inline bool left_trusted(uint16_t mm) { return mm >= LEFT_MM_MIN && mm <= LEFT_MM_MAX; }
-static inline left_t left_at(int mm) { return mm <= 26 ? LEFT_FULL : mm <= 35 ? LEFT_PLENTY : mm <= 45 ? LEFT_HALF : LEFT_LOW; }
-static inline left_t left_step(int mm, left_t was)
-{
-    left_t now = left_at(mm);
-    if (was == LEFT_NONE || now == was) return now;
-    left_t held = left_at(now < was ? mm - LEFT_HOLD_MM : mm + LEFT_HOLD_MM);
-    return now < was ? (held >= was ? was : now) : (held <= was ? was : now);
-}
-typedef struct { uint16_t sum; uint8_t n, bad, step; } left_sense_t;      // step: left_t
-static inline void left_feed(left_sense_t *l, uint16_t mm)
-{
-    if (!left_trusted(mm)) {
-        l->sum = l->n = 0;
-        if (l->bad < LEFT_READINGS && ++l->bad == LEFT_READINGS) l->step = LEFT_NONE;
-        return;
-    }
-    l->bad = 0;
-    l->sum += mm;
-    if (++l->n < LEFT_READINGS) return;
-    l->step = (uint8_t)left_step((l->sum + LEFT_READINGS / 2) / LEFT_READINGS, (left_t)l->step);
-    l->sum = l->n = 0;
-}
-
-// ── how much, in percent ──
-// From SP_MSG_LEFT, best for a slot that was measured (left_cal_t) and a spool whose core is known. Each sensor has a
-// zero of its own, and reads a low spool farther than the next one does; between its two readings all of them go the
-// same way. It is no straight line: the sensor looks from above a spool's middle, and a low one turns away from it.
-typedef struct { int16_t zero, low; } left_cal_t;        // what it read of cardboard where a spool stands, and of LEFT_LOW_GAP. Both 0: not measured
+// ── how much is left, in percent ──
+// From SP_MSG_LEFT: mm from the rim to the filament = (reading - the slot's zero) / LEFT_PER_MM. One slope for all of
+// them, one zero per slot, and nothing for any kind of spool. Fitted to 22 readings of 7 spools measured with a tape
+// or by their own gauge, in 8 slots: 3 to 4 mm off, 8 at most. A dark spool that is also low reads too full.
+typedef struct { int16_t zero; uint16_t known; } left_cal_t;      // what it would read of a spool wound up to its rim
 #define LEFT_RIM       100.0f                    // mm, from a spool's middle to its rim
-#define LEFT_NEAR_GAP  18.6f                     // mm: the nearest one it can tell. Anything wound closer to the rim reads as this
-#define LEFT_LOW_GAP   48.4f                     // mm from the rim to the filament on the spool that low is read from: 1 kg, 21 to 23 % left
+#define LEFT_PER_MM    18.6f                     // thousandths of a step
 #define LEFT_G_MM2     0.2057f                   // grams in a ring of 1 mm2 as wide as a spool: 400 g from 39.95 to 59.4 mm
 #define LEFT_NO        (-1)
-static inline bool left_cal_ok(const left_cal_t *c) { return c->low - c->zero >= 500 && c->low - c->zero <= 1500; }
-// It always says something, right or wrong: a slot that was not measured is taken for LEFT_TYPICAL, and a spool that
-// says nothing of its core or its weight for the most common one. Nearer or farther than any measured is full or low.
-#define LEFT_TYPICAL   ((left_cal_t){-120, 900})
+// It always says something: a slot nobody measured is taken for the average one, and a spool that says nothing of
+// its core or its weight for the most common one.
+#define LEFT_ZERO      (-90)
 #define LEFT_CORE      800                       // tenths of a mm
-// mm from the rim to the filament. Three spools measured with a tape or by their own gauge.
 static inline float left_gap(int reading, const left_cal_t *c)
 {
-    static const float at[3][2] = {{0.363f, LEFT_NEAR_GAP}, {0.605f, 40.6f}, {1.0f, LEFT_LOW_GAP}};
-    const left_cal_t typical = LEFT_TYPICAL;
-    if (!left_cal_ok(c)) c = &typical;
-    float u = (float)(reading - c->zero) / (float)(c->low - c->zero);
-    if (u <= at[0][0]) return at[0][1];
-    for (int i = 1; i < 3; i++) if (u <= at[i][0]) return at[i - 1][1] + (at[i][1] - at[i - 1][1]) * (u - at[i - 1][0]) / (at[i][0] - at[i - 1][0]);
-    return LEFT_LOW_GAP;
+    float mm = (reading - (c->known ? c->zero : LEFT_ZERO)) / LEFT_PER_MM;
+    return mm < 0 ? 0 : mm > LEFT_RIM ? LEFT_RIM : mm;
 }
 // core: its diameter in tenths of a mm, grams: of filament when new, full: across its filament when new, in tenths of
 // a mm, as read from a new one (left_across). Each 0 for not known. Makers wind 1 kg to different depths, so full says
@@ -106,14 +65,10 @@ static inline int left_percent(int reading, const left_cal_t *c, uint16_t core, 
     if (core < 400 || core > 1300) core = LEFT_CORE;
     if (grams < 700 || grams > 1100) grams = 1000;
     float k = core / 20.0f, r = LEFT_RIM - left_gap(reading, c), f = full / 20.0f, all = grams / LEFT_G_MM2;
-    // A new one wound closer to the rim than can be told (a size from a tape measure): full is the nearest reading there is.
-    if (f > LEFT_RIM - LEFT_NEAR_GAP && f <= LEFT_RIM) f = LEFT_RIM - LEFT_NEAR_GAP;
     if (f > k + 5 && f <= LEFT_RIM) all = f * f - k * k;
     float p = r <= k ? 0 : (r * r - k * k) * 100 / all;
     return p > 100 ? 100 : (int)(p + 0.5f);
 }
-// Until the finer reading is there, or from a board whose firmware has none.
-static inline int left_rough(left_t step) { return step == LEFT_FULL ? 100 : step == LEFT_PLENTY ? 70 : step == LEFT_HALF ? 40 : step == LEFT_LOW ? 20 : LEFT_NO; }
 // As it is shown: to 5 below 30, to 10 above, never 0. was: what is shown now, kept until it is clearly another.
 static inline int left_about(int p, int was)
 {
@@ -128,8 +83,7 @@ static inline int left_about(int p, int was)
 // than what it has: than an AMS's reading or a scale's only when clearly under it (left_used). Only once it has been shown this long without
 // changing. The one shown moves a step at a time and holds against a point or two of noise (left_about), so this is
 // told once per step and never per reading; a spool just put in reads a few before it settles.
-// At the ends it says what is shown: never under 5, so no spool is used up by it, and 100 for anything wound nearer
-// the rim than LEFT_NEAR_GAP. A usual spool shows no less than about 20 however little is on it.
+// It is never under 5, so no spool is used up by it.
 #define LEFT_TELL_MS   60000
 static inline bool left_steady(int shown, uint32_t for_ms) { return shown > 0 && for_ms >= LEFT_TELL_MS; }
 // Filament only goes down. So a spool whose record is an AMS's reading or a scale's, and whose distance says clearly
@@ -142,6 +96,8 @@ static inline bool left_used(int shown, int record) { return shown > 0 && record
 // ── a spool still in its cardboard box ──
 // It stands as near as a full spool, and a full beige or gold one looks the same. So it is sure only when the
 // tag's color is one that cannot look like cardboard: gray, black, white, green, blue, purple or red.
+// It is only said, and changes no amount: cardboard stands at the rim, which reads as 100 like any other.
+#define LEFT_BOX_MM    5                         // from the rim
 static inline float sl_linear(uint8_t v) { float c = v / 255.0f; return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f); }
 static inline bool sl_unlike_cardboard(uint8_t r8, uint8_t g8, uint8_t b8)
 {

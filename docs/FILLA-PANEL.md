@@ -1014,13 +1014,13 @@ reading or a scale's (`measured` in what nuvoxel.com says of the spool), by more
 (`LEFT_USED_MARGIN`) in a slot that was measured, the spool was used since, and the distance is shown and
 sent. About the same or more, and the reading stays. Otherwise a card shows about how much is left from the distance ("About 40% left", "~40%" on
 the small cards): a spool's filament stands farther from the sensor as it is used up
-(`main/shelf/slot_light.h`). It always shows a number, even a wrong one. It is best for a slot that was measured
-(`gauge`) and a spool whose core is known; anything else is taken for the usual slot, core and 1 kg. Makers wind
-1 kg to different depths: until nuvoxel.com says how far across a new one of that product is (`fullMm`, read from a new
-one as `distance.across`), one that sits deep between its rims reads low. A spool in a plastic bag can read
-anything, and 250 g or 3 kg spools are off. Without a usable distance an amount typed in on nuvoxel.com shows, and
-without that nothing. A spool in its cardboard box counts as 100 %; "in its box" is said only when
-the tag's color can't look like cardboard.
+(`main/shelf/slot_light.h`). It is one straight line for every spool and slot. It is best for a slot whose
+zero was measured (`gauge`) and a spool whose core is known; anything else is taken for the average slot, core and
+1 kg. Makers wind 1 kg to different depths: until nuvoxel.com says how far across a new one of that product is
+(`fullMm`, from a tape measure or `distance.across`), one that sits deep between its rims reads low. A spool in a
+plastic bag can read anything, and 250 g or 3 kg spools are off. Until the distance is read, a few seconds after a
+spool is put in, an amount on record shows, and without that nothing. A spool in its cardboard box reads as 100 %;
+"in its box" is said only when the tag's color can't look like cardboard.
 
 **Color.** Much of the light a color sensor sees comes back from the slot itself, and each slot differs. Once a
 slot has been empty for two minutes the Panel measures that (three short flashes, 10 seconds apart; again a day
@@ -1029,7 +1029,7 @@ off both the spool's reading and that of the white paper before a color is made 
 still counts. Less than 45 counts above it is no color. Until it is known, readings are used as they are.
 
 Over HTTP, each slot has `light` as it was read, `emptyLight` when known, and `left`: `{"percent": 64,
-"from": "recorded" | "distance" | "box"}`.
+"from": "recorded" | "distance"}`.
 
 **Tags of one's own.** A spool with no factory tag can have any NFC sticker the shelf reads. It is linked
 to the spool on nuvoxel.com by its ID. A slot with such a tag says "New tag": touch it and pick the spool.

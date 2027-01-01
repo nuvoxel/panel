@@ -107,8 +107,9 @@ A tag can be heard while the spool goes in and not once it rests. So:
   to the slot that filled as it turned up, so the right slot still gets it, but a spool with no
   tag in the next bay can be given it if the tagged spool is held near the shelf first.
 - The match between reader and loop was worked out, never measured, and sits where a few
-  picofarads change the field a lot. One reader is always the worst, with load readings of 0 or
-  above 336 at times. Measuring one board with a network analyzer comes before anything else
+  picofarads change the field a lot. That goes for every board alike: their parts are the same. The
+  load reading says what stands at a reader, not how good its board is: the same board read 43 and
+  159 with other spools in it. Measuring one board with a network analyzer comes before anything else
   here. NXP's antenna guide also says this kind of filter needs the chip's own power control
   switched off; the firmware only logs whether it is on.
 
@@ -177,14 +178,38 @@ center of the inside one from the center of the returned one. Eight readings of 
 | Yellow | 62-65 mm | 0.81 | 0.02 | 58 mm |
 
 Black and brown, which the chip gives up on, come out close to each other and near what the
-photos show. The two boxes should read the same and don't, so **each sensor needs its own
-correction**: put the same spool in every slot and record the difference (`gauge`).
+photos show. The two boxes should read the same and don't, so **each sensor needs its own zero**
+(`gauge`).
 
 ### The amount left
 
 From bay firmware 39 the bay works this out itself and sends the middle one of 15 readings, every
-few seconds while a spool stands still. The Panel turns it into a percentage with the slot's own
-correction, the spool's core and, when the catalog has it, how far across that product is when new.
+few seconds while a spool stands still. The Panel turns it into a percentage the same way for every
+spool and slot:
+
+```
+mm from rim to filament = (reading - the slot's zero) / 18.6
+percent                 = area of the filament's ring / that of a new one
+```
+
+The ring runs from the core to the filament, and a new one's from the core to where the catalog says
+a new spool of that product ends, or else as deep as its weight needs.
+
+The only number a slot needs is its zero. Put in any spool, measure from its rim to its filament
+with a tape, and take 18.6 for each millimeter off the reading:
+
+```sh
+curl -X POST http://<panel>/api/v1/shelf -d '{"do": "gauge", "slot": 1, "as": "-100"}'
+```
+
+A straight line is what the geometry says: the rack holds every spool's middle at the same place, and
+the sensor is level with it to about 3 mm. On 22 readings of 7 spools measured with a tape or by their
+own gauge, in 8 slots, it is off by 3.2 to 3.5 mm (rms), 8 at most. The three-point curve used before
+was off by 5.1 to 5.4, 12.5 at most. The line was fitted to those readings; full dark spools left out
+of the fit came within 2.6 to 3.3 mm.
+
+What it does not get right: a spool that is both dark and low reads 8 to 11 mm too near, so too full.
+We have one such spool, and no rule for it: a correction made for one spool would be a guess for the rest.
 
 What we found getting it to work on real boards:
 
@@ -194,9 +219,6 @@ What we found getting it to work on real boards:
   it. It counted as the spool moving and the set of 15 was thrown away, so nothing was ever sent.
   From firmware 45 that reading is taken in full and then not believed. Leaving it out without
   collecting its results only makes the one after it poor instead.
-- The curve from reading to millimeters ends at both sides. A usual 1 kg spool on an 80 mm core
-  shows 20 to 100%: it never reads lower, and anything wound closer than 18.6 mm to the rim reads
-  as full.
 - Up to firmware 45 the tallest result decided which seven were averaged. Most pulses have a flat
   top: the two tallest results are within 1% of each other, so which one is taller changes from
   reading to reading. Each change moved the window by a whole result and the answer by 0.1 to 0.23
@@ -211,15 +233,12 @@ What we found getting it to work on real boards:
   from the filament's surface: that spool's pulse had a tail a third as tall as its top, three
   results behind it, and with the tail counted it read 0.47.
 - It reads each spool a little differently from before: a boxed spool from 0.06 nearer to 0.03
-  farther, a low one 0.04 to 0.12 nearer, dark ones up to 0.12 farther. Through the corrections
-  and the curve measured with firmware 45, eight recordings of spools at 40% now show 36 to 40%
-  (before: 38 to 54%) and four of full ones 84 to 99% (before: 90 to 100%). Measuring each slot
-  again with firmware 46 (`gauge`) and moving the curve's first two points from 0.363 and 0.605
-  to about 0.40 and 0.70 gives 37 to 45% and 95 to 100%. Do both together, not one of them. Not
-  done yet.
+  farther, a low one 0.04 to 0.12 nearer, dark ones up to 0.12 farther. Zeros measured with older
+  firmware don't fit it, so the Panel starts without them.
 - An empty slot returns a pulse of its own, about 3,000 counts in the tallest result. That is a
   tenth of what a white spool returns and a third of a black one's, so dark spools read nearer
-  than they are. Taking the slot's own empty reading off first would correct it. Not done yet.
+  than they are when they are low. Taking the slot's own empty reading off first corrected it in one
+  slot of three, so it is not done.
 - Whether a spool is there is decided by light: the near results minus the far ones. Empty slots
   read 2,700 on average and 4,160 at most (56 readings); the darkest spool we have reads 8,700 to
   9,500. The limits are 6,000 to stay full and 7,500 to become full.
@@ -228,8 +247,7 @@ The record on nuvoxel.com follows the shelf when the shelf is the best there is.
 from the distance, for one of the owner's spools, is sent with the slots (`left`) once it has been
 shown for a minute without changing, and again when it becomes another. It moves a step at a time
 (5 below 30, 10 above) and holds against a few points of noise, so that is once per step and never
-per reading. What is shown from the record, for a spool in its box or in a bag, or from the rough
-steps of a board with no fine reading, is not sent. nuvoxel.com decides: it writes nothing for a
+per reading. What is shown from the record is not sent. nuvoxel.com decides: it writes nothing for a
 spool in a bag, and nothing closer than 5 points to what it has. What it writes is a guess there, so
 the shelf goes on showing its own reading.
 
@@ -240,12 +258,10 @@ nuvoxel.com, which checks for itself), the spool was used since: the shelf shows
 sends it, and nuvoxel.com writes it as the shelf's. From then on it is a guess like any other, and
 the shelf's reading wins until an AMS or a scale reads the spool again. The 15 is how far off the
 sensor can be in a slot that was measured; make it smaller when the sensor is better. A slot that was
-not measured (`gauge`) goes by typical values, which can be 10 to 31 points off, so it
+not measured (`gauge`) goes by the average zero; slots differ by up to 9 mm, so it
 never says a spool was used. Nor does a spool in a bag.
 
-At the ends it is what the shelf shows. Anything near the rim is 100 and is written as 100. The
-lowest a usual spool shows is about 20, which means "no more than this": it lowers a record (an
-AMS's or a scale's too, when that says more than 35), and never raises one that says less. It is never 0, so no spool is marked as used up by the shelf.
+It is never written as 0, so a shelf uses no spool up.
 
 ```sh
 curl -X POST http://<panel>/api/v1/shelf -d '{"do": "tof", "slot": 1, "as": "look"}'    # registers and data, in GET as "tof"
@@ -302,7 +318,6 @@ The first two digits are the resolution and gain codes. The answer is in `GET /a
 
 ## Still to do
 
-1. Measure every slot again with the soft-edged window and the empty slot's own pulse taken off.
-2. Measure the antenna match on one board, and settle the chip's power control.
-3. Use the longer color reading, with its own empty-slot measurement.
-4. Build and measure a 150 mm loop.
+1. Measure the antenna match on one board, and settle the chip's power control.
+2. Use the longer color reading, with its own empty-slot measurement.
+3. Build and measure a 150 mm loop.
