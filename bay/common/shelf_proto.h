@@ -10,7 +10,7 @@ extern "C" {
 
 #define SP_BITRATE        250000
 #define SP_VERSION        1          // a card with another protocol version is flashed, not talked to
-#define SP_BAY_FW         37          // the bay firmware's version: raise it with every change to the bay code
+#define SP_BAY_FW         39          // the bay firmware's version: raise it with every change to the bay code
 #define SP_BAY_FW_LATCH   27          // from here on a board looks at its DIO wire the moment a command comes, not when it gets to it
 #define SP_BAY_FW_WRITE   37          // from here on it takes SP_MSG_WRITE
 
@@ -119,12 +119,15 @@ enum {
                                // read again after it, and comes as SP_MSG_TAG
     SP_MSG_DUMP      = 0x0E,   // up, after an SP_WRITE_DUMP: as SP_MSG_TAG, all of it. Of a MIFARE Classic, with the factory's key and
                                // no other: 16 x 3 blocks, then the 4 bytes of each sector's settings, then the sectors that opened (2)
+    SP_MSG_LEFT      = 0x0F,   // up, every few seconds while a spool stands still: {slot, 0, how far it is as i16, thousandths of a
+                               // step of the distance sensor's own results (ss_center)}. From firmware 39 on
     SP_MSG_TAG_SEEN  = 0x07,   // up: sp_tag_t header, as soon as a tag is there. SP_MSG_TAG follows
                                // once it was read, which takes long, and a locked one never is
 };
 #define SP_TOF_REGS       96
 #define SP_TOF_DATA       256
 #define SP_TOF_LEN        (2 + SP_TOF_REGS + SP_TOF_DATA * 2)
+#define SP_LEFT_LEN       4                // SP_MSG_LEFT: {slot, 0, i16}
 #define SP_CAL_LEN        8                // SP_MSG_CAL: {empty, full as u16 mm} per slot, 0: not taught
 #define SP_KEYS_LEN       (4 + 1 + 96)
 #define SP_TURN_MS        3000

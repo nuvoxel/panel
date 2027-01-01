@@ -29,6 +29,58 @@ bool ss_init(slot_sense_t *s, const ss_cal_t *cal)
     return ok;
 }
 
+// The sensor packs a count in 16 bits: 6 of exponent, 10 of value.
+static uint32_t count(uint16_t v)
+{
+    uint32_t e = v >> 10, m = v & 1023;
+    return !e ? m : e > 20 ? UINT32_MAX / 8 : (1024 + m) << (e - 1);
+}
+
+uint16_t ss_judge(const slot_sense_t *s, uint16_t mm, const uint16_t light[SS_LIGHT_BINS])
+{
+    uint32_t near = (count(light[0]) + count(light[1]) + count(light[2])) / 3, far = 0;
+    for (int i = 3; i < SS_LIGHT_BINS; i++) far += count(light[i]) / 4;
+    if (!far) return mm;                                    // never so: it was not read
+    uint32_t over = near > far ? near - far : 0;
+    if (over >= (s->known && s->occupied ? SS_LIGHT_LOW : SS_LIGHT_HIGH)) return mm == SS_NONE ? 140 : mm;
+    return mm == SS_NONE ? SS_NONE : SS_GONE;               // none: it may be blinded, so that takes longer
+}
+
+static bool center(const uint16_t v[SS_FINE_BINS], int32_t *out)
+{
+    enum { PEAKS = 14, FIRST = 1, LAST = 10 };
+    uint32_t p[PEAKS], base = 0, sum = 0, part = 0;
+    int top = FIRST;
+    for (int i = PEAKS; i < SS_FINE_BINS; i++) base += count(v[i]) / (SS_FINE_BINS - PEAKS);
+    for (int i = 0; i < PEAKS; i++) {
+        uint32_t c = count(v[i]);
+        p[i] = c > base ? c - base : 0;
+        if (p[i] > 1000000) return false;                   // never so, and it would not fit below
+        if (i > FIRST && i <= LAST && p[i] > p[top]) top = i;
+    }
+    if (p[top] < SS_FINE_WEAK) return false;
+    for (int i = top > 3 ? top - 3 : 0; i <= top + 3; i++) { sum += p[i]; part += p[i] * (uint32_t)i; }
+    *out = (int32_t)(part / sum * 1000 + part % sum * 100 / (sum / 10));
+    return true;
+}
+bool ss_center(const uint16_t back[SS_FINE_BINS], const uint16_t ref[SS_FINE_BINS], int16_t *out)
+{
+    int32_t a, b;
+    if (!center(back, &a) || !center(ref, &b)) return false;
+    *out = (int16_t)(a - b);
+    return true;
+}
+bool ss_still(ss_still_t *s, int16_t v, int16_t *out)
+{
+    int i = s->n++;
+    for (; i && s->v[i - 1] > v; i--) s->v[i] = s->v[i - 1];        // kept in order
+    s->v[i] = v;
+    if (s->n < SS_STILL) return false;
+    *out = s->v[SS_STILL / 2];
+    s->n = 0;
+    return true;
+}
+
 bool ss_feed(slot_sense_t *s, uint16_t mm)
 {
     // Between the two limits it stays what it was.

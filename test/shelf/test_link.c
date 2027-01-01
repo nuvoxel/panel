@@ -18,6 +18,11 @@ static tag_use_t use(const char *j) { cJSON *o = cJSON_Parse(j); tag_use_t t = t
 static void reading(void)
 {
     spool_item_t i;
+    // What is needed to say how much is left from the distance; a website from before that does not send it.
+    CHECK(one("{\"id\":\"a\"}", &i) && !i.core && !i.net && !i.presumed);
+    CHECK(one("{\"id\":\"a\",\"percent\":100,\"presumedFull\":true,\"coreMm\":79.9,\"netG\":1000}", &i) && i.core == 799 && i.net == 1000 && i.presumed && i.percent == 100);
+    CHECK(one("{\"id\":\"a\",\"presumedFull\":1,\"coreMm\":null,\"netG\":\"1000\"}", &i) && !i.core && !i.net && !i.presumed);
+    CHECK(one("{\"id\":\"a\",\"coreMm\":1e9,\"netG\":-5}", &i) && !i.core && !i.net); CHECK(one("{\"id\":\"a\",\"coreMm\":3,\"netG\":1e9}", &i) && !i.core && !i.net);
     CHECK(one("{\"id\":\"0b1c-2\",\"name\":\"PLA Basic\",\"brand\":null,\"material\":\"PLA\",\"colorName\":\"Jade White\",\"colorHex\":\"#Ff8000\",\"percent\":63.6,\"where\":\"R1 Bay 1\",\"tags\":2,\"why\":\"here\"}", &i));
     CHECK(!strcmp(i.name, "PLA Basic") && !i.brand[0] && i.has_color && i.r == 255 && i.g == 128 && !i.b && i.percent == 64 && i.tags == 2 && i.why == WHY_HERE && !strcmp(i.where, "R1 Bay 1"));
     CHECK(one("{\"id\":\"a\",\"name\":7,\"colorHex\":\"#12345\",\"percent\":900,\"tags\":-3,\"where\":null,\"why\":\"x\"}", &i) && !strcmp(i.name, "Spool") && !i.has_color && i.percent == -1 && !i.tags && !i.why);

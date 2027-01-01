@@ -74,6 +74,10 @@ bool item_read(const cJSON *o, spool_item_t *i)
     i->has_color = hex_color(str(o, "colorHex"), &i->r, &i->g, &i->b);
     const cJSON *p = cJSON_GetObjectItem(o, "percent"), *t = cJSON_GetObjectItem(o, "tags");
     if (cJSON_IsNumber(p) && p->valuedouble >= 0 && p->valuedouble <= 100) i->percent = (int8_t)(p->valuedouble + 0.5);
+    const cJSON *c = cJSON_GetObjectItem(o, "coreMm"), *g = cJSON_GetObjectItem(o, "netG");       // not from an older website
+    if (cJSON_IsNumber(c) && c->valuedouble >= 20 && c->valuedouble <= 200) i->core = (uint16_t)(c->valuedouble * 10 + 0.5);
+    if (cJSON_IsNumber(g) && g->valuedouble >= 1 && g->valuedouble <= 20000) i->net = (uint16_t)(g->valuedouble + 0.5);
+    i->presumed = cJSON_IsTrue(cJSON_GetObjectItem(o, "presumedFull"));
     if (cJSON_IsNumber(t) && t->valuedouble > 0) i->tags = t->valuedouble < 255 ? (uint8_t)t->valuedouble : 255;
     const char *w = str(o, "why");
     i->why = !w ? WHY_NONE : !strcmp(w, "here") ? WHY_HERE : !strcmp(w, "tag") ? WHY_TAG : !strcmp(w, "color") ? WHY_COLOR : WHY_NONE;

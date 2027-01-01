@@ -73,6 +73,44 @@ static inline void left_feed(left_sense_t *l, uint16_t mm)
 // The distances are those of a 1 kg spool. grams 0: its tag does not say, and most are.
 static inline bool left_fits(uint16_t grams) { return !grams || (grams >= 900 && grams <= 1100); }
 
+// ── how much, in percent ──
+// From SP_MSG_LEFT, for a slot that was measured (left_cal_t) and a spool whose core is known. Each sensor has a
+// zero of its own, and reads a low spool farther than the next one does; between its two readings all of them go the
+// same way. It is no straight line: the sensor looks from above a spool's middle, and a low one turns away from it.
+typedef struct { int16_t zero, low; } left_cal_t;        // what it read of cardboard where a spool stands, and of LEFT_LOW_GAP. Both 0: not measured
+#define LEFT_RIM       100.0f                    // mm, from a spool's middle to its rim
+#define LEFT_LOW_GAP   48.4f                     // mm from the rim to the filament on the spool that low is read from: 1 kg, 21 to 23 % left
+#define LEFT_G_MM2     0.2057f                   // grams in a ring of 1 mm2 as wide as a spool: 400 g from 39.95 to 59.4 mm
+#define LEFT_NO        (-1)
+static inline bool left_cal_ok(const left_cal_t *c) { return c->low - c->zero >= 500 && c->low - c->zero <= 1500; }
+// mm from the rim to the filament, below 0 not known. Three spools measured with a tape or by their own gauge.
+static inline float left_gap(int reading, const left_cal_t *c)
+{
+    static const float at[3][2] = {{0.363f, 18.6f}, {0.605f, 40.6f}, {1.0f, LEFT_LOW_GAP}};
+    if (!left_cal_ok(c)) return -1;
+    float u = (float)(reading - c->zero) / (float)(c->low - c->zero);
+    if (u < 0.2f || u > 1.06f) return -1;                // nearer than a full one, or farther than any that was measured
+    if (u <= at[0][0]) return at[0][1];
+    for (int i = 1; i < 3; i++) if (u <= at[i][0]) return at[i - 1][1] + (at[i][1] - at[i - 1][1]) * (u - at[i - 1][0]) / (at[i][0] - at[i - 1][0]);
+    return LEFT_LOW_GAP;
+}
+// core: its diameter in tenths of a mm, grams: of filament when new, each 0 for not known.
+static inline int left_percent(int reading, const left_cal_t *c, uint16_t core, uint16_t grams)
+{
+    float gap = left_gap(reading, c), k = core / 20.0f, g = grams ? grams : 1000, r = LEFT_RIM - gap;
+    if (gap < 0 || core < 400 || core > 1300 || g < 700 || g > 1100) return LEFT_NO;
+    float p = r <= k ? 0 : (r * r - k * k) * LEFT_G_MM2 * 100 / g;
+    return p > 100 ? 100 : (int)(p + 0.5f);
+}
+// As it is shown: to 5 below 30, to 10 above, never 0. was: what is shown now, kept until it is clearly another.
+static inline int left_about(int p, int was)
+{
+    int step = p < 30 ? 5 : 10, now = (p + step / 2) / step * step;
+    if (p < 0) return LEFT_NO;
+    if (was > 0 && p >= was - step / 2 - 2 && p <= was + step / 2 + 2) return was;
+    return now < 5 ? 5 : now;
+}
+
 // ── a spool still in its cardboard box ──
 // It stands as near as a full spool, and a full beige or gold one looks the same. So it is sure only when the
 // tag's color is one that cannot look like cardboard: gray, black, white, green, blue, purple or red.

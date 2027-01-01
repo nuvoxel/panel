@@ -253,7 +253,8 @@ static void set_on(uint8_t f, const char *item)
     for (int i = 0; i < 16; i++) if (on[i].item[0] && on[i].first == f) on[i].item[0] = 0;
     for (int i = 0; i < 16 && item[0]; i++) if (!on[i].item[0]) { on[i].first = f; strcpy(on[i].item, item); return; }
 }
-static spool_item_t item_of(const char *id) { spool_item_t i = {.has_color = true, .g = (uint8_t)id[0], .percent = 50}; strcpy(i.id, id); snprintf(i.name, sizeof(i.name), "Own %s", id); strcpy(i.brand, "Polymaker"); strcpy(i.material, "PETG"); return i; }
+static int item_percent = 50, item_core; static bool item_presumed;
+static spool_item_t item_of(const char *id) { spool_item_t i = {.has_color = true, .g = (uint8_t)id[0], .percent = (int8_t)item_percent, .core = (uint16_t)item_core, .presumed = item_presumed}; strcpy(i.id, id); snprintf(i.name, sizeof(i.name), "Own %s", id); strcpy(i.brand, "Polymaker"); strcpy(i.material, "PETG"); return i; }
 static void site_says(cloud_result_t *r)
 {
     uint8_t f = r->uid[0];
@@ -262,7 +263,7 @@ static void site_says(cloud_result_t *r)
     r->use = f == changing ? TU_CHANGING : on_item(f)[0] ? TU_LINKED : TU_FREE;
     if (r->use != TU_LINKED) return;
     spool_item_t i = item_of(on_item(f));
-    r->has_left = true; r->left = (uint8_t)i.percent;
+    r->has_left = i.percent >= 0; r->left = r->has_left ? (uint8_t)i.percent : 0; r->core = i.core; r->net = i.net; r->presumed = i.presumed;
     strcpy(r->item, i.id); strcpy(r->name, i.name); strcpy(r->material, i.material); strcpy(r->info.brand, i.brand); r->has_color = true; r->g = i.g;
 }
 static int contents; static enum { SITE_OLD, SITE_ONE, SITE_MANY } writes_for;      // old: HTTP 404
@@ -594,10 +595,50 @@ static void t_light(void)
     shelf_do(SHELF_FORGET, 0, 0); run(1); CHECK(!slot(1)->empty_known); boot(); run(3); CHECK(!slot(1)->empty_known && !slot(3)->empty_known);
     take(0, 3, 1); run(5); put_in(0, 3, 1, 0x9C, 7); run(20); CHECK(last_color.have && last_color.light[0] == 437);
 
-    // What nuvoxel.com has recorded comes first, until the spool was out.
+    // What nuvoxel.com has recorded comes first, also after the spool was out.
     links = true; set_on(0x9D, "a1"); take(0, 1, 0); run(5); dist[0][1][0] = 67; put_in(0, 1, 0, 0x9D, 7); run(20); CHECK(slot(3)->has_percent && slot(3)->percent == 50 && !slot(3)->left);
-    take(0, 1, 0); run(5); CHECK(!slot(3)->has_percent); put_in(0, 1, 0, 0x9D, 7); run(20); CHECK(!slot(3)->has_percent && slot(3)->left == LEFT_LOW);
+    int n = posts; take(0, 1, 0); run(5); CHECK(!slot(3)->has_percent); put_in(0, 1, 0, 0x9D, 7); run(20); CHECK(slot(3)->has_percent && slot(3)->percent == 50 && !slot(3)->about && posts == n);
     links = false; link_writes = 0; memset(on, 0, sizeof(on)); memset(dist, 0, sizeof(dist)); memset(paint, 0, sizeof(paint)); memset(kv, 0, sizeof(kv));
+}
+
+// How much is left: kept with the spool's tag through a move and a restart, and asked again when nuvoxel.com says so.
+static void says_far(int i, int s, int v) { uint8_t m[SP_LEFT_LEN] = {(uint8_t)s, 0, (uint8_t)v, (uint8_t)((uint16_t)v >> 8)}; up_msg(&ch[0][i], SP_MSG_LEFT, m, sizeof(m)); run(1); }
+static void t_amount(void)
+{
+    shelf(4, 0); boot(); links = true; memset(on, 0, sizeof(on)); set_on(0xD1, "a1"); item_percent = 40; item_core = 799;
+    put_in(0, 0, 0, 0xD1, 7); run(20); CHECK(slot(1)->has_percent && slot(1)->percent == 40 && !slot(1)->about);
+    int n = posts;
+    take(0, 0, 0); run(5); put_in(0, 2, 1, 0xD1, 7); run(20); CHECK(slot(6)->percent == 40 && slot(6)->has_percent && posts == n);      // another slot
+    boot(); run(20); CHECK(slot(6)->has_percent && slot(6)->percent == 40 && posts == n);
+    // Kept by older firmware, which did not keep that: asked once, and not again.
+    for (int i = 0; i < 64; i++) if (kv[i].k[0] == 'p') kv[i].n = 0;
+    boot(); run(40); CHECK(slot(6)->has_percent && slot(6)->percent == 40 && posts == n + 1); boot(); run(20); CHECK(slot(6)->percent == 40 && posts == n + 1);
+    // Another amount and another product, said while it stands there.
+    item_percent = 30; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(6)->percent == 30 && posts == n + 2);
+    // And while it is out: it is shown at once when it is back, and its amount when that is known.
+    take(0, 2, 1); run(10); item_percent = 20; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(5); CHECK(posts == n + 2);
+    online = false; put_in(0, 0, 0, 0xD1, 7); run(10); CHECK(slot(1)->tagged && !strcmp(slot(1)->name, "Own a1") && !slot(1)->has_percent);
+    online = true; run(20); CHECK(slot(1)->has_percent && slot(1)->percent == 20 && posts == n + 3);
+
+    // None on record: worked out from the distance, for a slot that was measured and a core that is known.
+    item_percent = -1; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(!slot(1)->has_percent);
+    says_far(0, 0, 490); CHECK(slot(1)->finely && slot(1)->reading == 490 && !slot(1)->gauged && !slot(1)->has_percent);
+    shelf_gauge(1, -100, 900); run(1); CHECK(slot(1)->gauged && slot(1)->has_percent && slot(1)->about && slot(1)->percent == 40 && !slot(1)->left);
+    says_far(0, 0, 496); CHECK(slot(1)->reading == 491 && slot(1)->percent == 40); says_far(0, 0, 890); CHECK(slot(1)->reading == 890 && slot(1)->percent == 20);
+    boot(); run(20); CHECK(slot(1)->gauged && slot(1)->zero == -100 && slot(1)->low == 900 && !slot(1)->finely && !slot(1)->about); says_far(0, 0, 890); CHECK(slot(1)->about && slot(1)->percent == 20);
+    shelf_gauge(1, 0, 0); run(1); CHECK(!slot(1)->gauged && !slot(1)->has_percent); shelf_gauge(1, -100, 900); run(1); CHECK(slot(1)->about);
+    // What is on record wins, but for a 100 nobody weighed.
+    item_percent = 90; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 90 && !slot(1)->about);
+    item_percent = 100; item_presumed = true; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 20 && slot(1)->about); shelf_gauge(1, 0, 0); run(1); CHECK(slot(1)->percent == 100 && !slot(1)->about);
+    item_percent = -1; item_presumed = false; item_core = 0; shelf_gauge(1, -100, 900); changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->finely && !slot(1)->has_percent);        // no core
+    // It leaves, and nothing of it stays with the slot. One that says nonsense is not heard.
+    item_core = 799; take(0, 0, 0); run(5); CHECK(!slot(1)->finely && !slot(1)->has_percent); says_far(0, 0, 490); CHECK(!slot(1)->finely); uint8_t bad[SP_LEFT_LEN] = {2}; up_msg(&ch[0][0], SP_MSG_LEFT, bad, 4); up_msg(&ch[0][0], SP_MSG_LEFT, bad, 2); run(1);
+
+    // A blank sticker on a spool: nothing can be read on it, and it is looked up again all the same.
+    item_percent = 60; set_on(0xD2, "b2"); poor_reads = 1000; put_in(0, 1, 0, 0xD2, 7); run(40); CHECK(slot(3)->percent == 60);
+    set_on(0xD2, "c3"); changed("{\"v\":1,\"uids\":[\"D2020304000000\"]}"); run(40); CHECK(!strcmp(slot(3)->name, "Own c3"));
+    take(0, 1, 0); run(5); item_percent = 55; changed("{\"v\":1,\"uids\":[\"D2020304000000\"]}"); run(3); put_in(0, 1, 0, 0xD2, 7); run(60); CHECK(slot(3)->has_percent && slot(3)->percent == 55);
+    poor_reads = 0; links = false; item_percent = 50; item_core = 0; memset(on, 0, sizeof(on)); memset(kv, 0, sizeof(kv));
 }
 
 // A tag that only rolls past: its id is all there is, and enough.
@@ -656,7 +697,7 @@ static void t_front(void)
 int main(void)
 {
     t_front();
-    t_rolled();
+    t_amount(); t_rolled();
     t_far_tag();
     t_light();
     // Every size of shelf, in order along each chain.

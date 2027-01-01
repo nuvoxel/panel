@@ -116,6 +116,25 @@ static void t_sense(void)
     // An empty slot that reads 140 for a moment stays empty; a spool at 140 takes longer to count than one near.
     feed(&s, 140, SS_SAMPLES_FAR - 1); CHECK(!s.occupied); feed(&s, 210, 1); feed(&s, 140, SS_SAMPLES_FAR); CHECK(s.occupied);
 
+    // The light decides where the distance can't: as read from the sensor, for an empty slot, a black spool a third full and a beige one.
+#define PK(c) (uint16_t)((c) < 2048 ? 1 << 10 | ((c) - 1024) : (c) < 4096 ? 2 << 10 | ((c) / 2 - 1024) : (c) < 8192 ? 3 << 10 | ((c) / 4 - 1024) : (c) < 16384 ? 4 << 10 | ((c) / 8 - 1024) : (c) < 32768 ? 5 << 10 | ((c) / 16 - 1024) : 6 << 10 | ((c) / 32 - 1024))
+#define LIGHT(n, f) {PK(n), PK(n), PK(n), PK(f), PK(f), PK(f), PK(f)}
+    const uint16_t bare[] = LIGHT(12800, 8400), dark[] = LIGHT(20400, 8400), pale[] = LIGHT(46000, 8800), edge[] = LIGHT(15200, 8400), not[7] = {0}, sun[] = LIGHT(52000, 40000);
+    ss_init(&s, NULL);
+    CHECK(ss_judge(&s, 80, bare) == SS_GONE && ss_judge(&s, 140, bare) == SS_GONE && ss_judge(&s, SS_NONE, bare) == SS_NONE);
+    CHECK(ss_judge(&s, 80, dark) == 80 && ss_judge(&s, 30, pale) == 30 && ss_judge(&s, SS_NONE, dark) == 140 && ss_judge(&s, 80, sun) == 80);
+    CHECK(ss_judge(&s, 80, not) == 80 && ss_judge(&s, SS_NONE, not) == SS_NONE);          // the light was not read: as before
+    for (int i = 0; i < 40; i++) ss_feed(&s, ss_judge(&s, i % 3 ? 80 : 140, bare));
+    CHECK(s.known && !s.occupied);                                                           // an empty slot that reads 80
+    for (int i = 0; i < SS_SAMPLES_FAR; i++) ss_feed(&s, ss_judge(&s, i % 2 ? SS_NONE : 80, dark));
+    CHECK(s.occupied);                                                                       // a dark spool, half of it unread
+    for (int i = 0; i < 40; i++) ss_feed(&s, ss_judge(&s, 80, edge));
+    CHECK(s.occupied);                                                                       // between the two: stays
+    for (int i = 0; i < SS_SAMPLES; i++) ss_feed(&s, ss_judge(&s, 80, bare));
+    CHECK(!s.occupied);                                                                      // and taken out: at once
+    for (int i = 0; i < 40; i++) ss_feed(&s, ss_judge(&s, 80, edge));
+    CHECK(!s.occupied);
+
     // What other slots were taught, for one nobody taught.
     ss_cal_t o, none[2] = {{0, 0}, {900, 0}}; CHECK(!ss_learn(none, 2, &o));
     ss_cal_t open[4] = {{1610, 140}, {SS_NONE, 150}, {0, 0}, {1200, 130}};     // the wall is far: just behind the spool
@@ -225,9 +244,34 @@ static void t_map(void)
     CHECK(in(&m, 0, A) && in(&m, 1, B));
 }
 
+// How far a spool is, from what the sensor gave for three of them, against the same worked out from all its results.
+static void t_fine(void)
+{
+    static const uint16_t V[3][2][SS_FINE_BINS] = {
+        {{4289, 4273, 5571, 6489, 6689, 6676, 6415, 5868, 5345, 5035, 4855, 4775, 4657, 4453, 4168, 4409, 4138, 4197, 4394, 4257},
+         {4442, 4482, 5622, 6199, 6299, 6223, 5843, 5339, 4955, 4956, 4948, 4883, 4852, 4814, 4771, 4676, 4656, 4527, 4540, 4646}},
+        {{4160, 4240, 4680, 6230, 6609, 6676, 6590, 6215, 5574, 5025, 4536, 4340, 4180, 4120, 4300, 4300, 4100, 4024, 4200, 4024},
+         {4618, 4604, 5791, 6250, 6355, 6280, 5916, 5406, 5174, 5048, 5129, 5005, 4947, 4936, 4873, 4731, 4710, 4618, 4667, 4610}},
+        {{4176, 4096, 4128, 4844, 5174, 5283, 5155, 4769, 4241, 4225, 4129, 4129, 4225, 4257, 4257, 4065, 4177, 4241, 4113, 4241},
+         {4634, 4588, 5441, 6165, 6327, 6328, 6043, 5474, 5124, 4978, 4958, 4929, 4872, 4922, 4832, 4651, 4710, 4701, 4654, 4538}}};
+    static const int want[3] = {250, 902, 403};
+    int16_t v;
+    for (int i = 0; i < 3; i++) { CHECK(ss_center(V[i][0], V[i][1], &v)); if (abs(v - want[i]) > 15) printf("  %d: %d\n", i, v); CHECK(abs(v - want[i]) <= 15); }
+    uint16_t dark[SS_FINE_BINS] = {0}, all[SS_FINE_BINS];
+    CHECK(!ss_center(dark, V[0][1], &v) && !ss_center(V[0][0], dark, &v));
+    for (int i = 0; i < 20000; i++) { for (int k = 0; k < SS_FINE_BINS; k++) all[k] = (uint16_t)rand(); ss_center(all, V[0][1], &v); }      // whatever it is, no fault
+    for (int k = 0; k < SS_FINE_BINS; k++) all[k] = k < 14 ? 0xFFFF : 0;
+    CHECK(!ss_center(all, V[0][1], &v));
+    ss_still_t s = {0};
+    for (int round = 0; round < 3; round++) for (int i = 0; i < SS_STILL; i++) {
+        bool done = ss_still(&s, (int16_t)(i % 5 == 4 ? (i & 1 ? 9000 : -9000) : 300 + (i * 7) % 10), &v);
+        CHECK(done == (i == SS_STILL - 1)); if (done) CHECK(v >= 300 && v < 310);
+    }
+}
+
 int main(void)
 {
-    t_messages(); t_anticollision(); t_sense(); t_map();
+    t_messages(); t_anticollision(); t_sense(); t_map(); t_fine();
     printf("common: %d checks, %d failed\n", g_run, g_fail);
     return g_fail != 0;
 }

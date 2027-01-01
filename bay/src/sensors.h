@@ -1,11 +1,15 @@
 // The two sensors of each slot: distance (Sharp GP2AP03VT00F) and color (Lite-On LTR-381RGB-01).
 #pragma once
 #include <stdint.h>
+#include "slot_sense.h"
 void sensors_begin();
 bool tof_ok(int slot);
 bool color_ok(int slot);
 // Call often. True when a new distance is in *mm (SS_NONE: nothing in range).
 bool tof_poll(int slot, uint16_t *mm);
+bool tof_light(int slot, uint16_t v[SS_LIGHT_BINS]);      // of the reading tof_poll just gave
+void tof_fine(int slot);                                  // work out from the reading it just gave how far it is, a little at a time
+bool tof_fine_poll(int slot, int16_t *out);               // true once that is done: as ss_center
 void tof_hurry(int slot, bool on);         // read it without a pause
 void tof_raw(int slot, uint8_t *status, uint8_t *coarse, uint8_t *fine);     // the last reading as the chip gave it
 // For finding out what it can do. look: all of the next reading, in tof_looked (SP_MSG_TOF) when it is there.

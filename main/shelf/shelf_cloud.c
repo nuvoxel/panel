@@ -165,6 +165,9 @@ static void scan(const job_t *j, cloud_result_t *r)
     if (on && r->use == TU_LINKED && item_read(cJSON_GetObjectItem(o, "item"), on)) {
         const char *m = cJSON_GetStringValue(cJSON_GetObjectItem(parsed, "material"));
         strlcpy(r->item, on->id, sizeof(r->item));
+        r->core = on->core;
+        r->net = on->net;
+        r->presumed = on->presumed;
         if (on->percent >= 0) { r->has_left = true; r->left = (uint8_t)on->percent; }
         item_info(on, m ? m : "", &r->info);
         if (!r->name[0]) strlcpy(r->name, on->name, sizeof(r->name));

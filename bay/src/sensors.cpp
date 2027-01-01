@@ -140,6 +140,38 @@ static bool result(int s, uint8_t what, uint8_t *v)
     return true;
 }
 
+bool tof_light(int s, uint16_t v[SS_LIGHT_BINS])
+{
+    static const uint8_t at[SS_LIGHT_BINS] = SS_LIGHT_AT;
+    for (int i = 0; i < SS_LIGHT_BINS; i++) {
+        uint8_t d[3];
+        if (!wr(s, TOF, 0x38, at[i]) || !rd(s, TOF, 0x38, d, 3)) return false;
+        v[i] = (uint16_t)(d[1] | d[2] << 8);
+    }
+    return true;
+}
+
+// The results the distance is worked out from: 40 of them at 0.3 ms each, so a few at a time. They stand until the next
+// reading starts, which does not wait for them.
+static uint16_t s_fine[2][2][SS_FINE_BINS];
+static uint8_t s_fine_at[2];               // the next one, from 1. 0: none wanted
+void tof_fine(int s) { s_fine_at[s] = 1; }
+bool tof_fine_poll(int s, int16_t *out)
+{
+    static const uint8_t at[SS_FINE_BINS] = SS_FINE_AT;
+    for (int k = 0; k < 4 && s_fine_at[s]; k++) {
+        int i = s_fine_at[s] - 1;
+        uint8_t d[3], ref = i >= SS_FINE_BINS;
+        if (ref) i -= SS_FINE_BINS;
+        if (!wr(s, TOF, 0x38, (uint8_t)(at[i] + (ref ? SS_FINE_REF : 0))) || !rd(s, TOF, 0x38, d, 3)) { s_fine_at[s] = 0; return false; }
+        s_fine[s][ref][i] = (uint16_t)(d[1] | d[2] << 8);
+        if (++s_fine_at[s] <= 2 * SS_FINE_BINS) continue;
+        s_fine_at[s] = 0;
+        return ss_center(s_fine[s][0], s_fine[s][1], out);
+    }
+    return false;
+}
+
 bool tof_poll(int s, uint16_t *mm)
 {
     if (!s_tof[s]) return false;
@@ -152,6 +184,7 @@ bool tof_poll(int s, uint16_t *mm)
             for (int i = 0; i < s_set_n[s]; i++) wr(s, TOF, s_set[s][i][0], s_set[s][i][1]);
         }
         s_started[s] = now;
+        s_fine_at[s] = 0;
         s_running[s] = wr(s, TOF, 0x01, 0x0D) && wr(s, TOF, 0x00, 0x80);
         if (!s_running[s] && ++s_miss[s] > 20) s_tof[s] = false;
         return false;
