@@ -46,21 +46,47 @@ uint16_t ss_judge(const slot_sense_t *s, uint16_t mm, const uint16_t light[SS_LI
     return mm == SS_NONE ? SS_NONE : SS_GONE;               // none: it may be blinded, so that takes longer
 }
 
+// part / sum in thousandths, in 32 bits.
+static uint32_t ratio(uint32_t part, uint32_t sum)
+{
+    uint32_t r = part % sum, whole = part / sum;
+    for (; sum > 4000000; sum >>= 1) r >>= 1;
+    return whole * 1000 + r * 1000 / sum;
+}
+// Where a pulse is: the center of what lies in a window around that center itself, found by going round. The window
+// fades over one result at each end, so nothing jumps when the pulse moves: the tops of most pulses are flat, and a
+// window set by the tallest result moved a whole result between two readings of the same spool. It ends 2 to 3 results
+// behind the center: what comes back later than that is not from the filament's surface.
 static bool center(const uint16_t v[SS_FINE_BINS], int32_t *out)
 {
-    enum { PEAKS = 14, FIRST = 1, LAST = 10 };
-    uint32_t p[PEAKS], base = 0, sum = 0, part = 0;
+    enum { PEAKS = 14, FIRST = 1, LAST = 10, NEAR = 3500, FAR = 3000, ROUNDS = 8 };
+    uint32_t p[PEAKS], base = 0, sum = 0, part = 0, c;
     int top = FIRST;
     for (int i = PEAKS; i < SS_FINE_BINS; i++) base += count(v[i]) / (SS_FINE_BINS - PEAKS);
     for (int i = 0; i < PEAKS; i++) {
-        uint32_t c = count(v[i]);
-        p[i] = c > base ? c - base : 0;
-        if (p[i] > 1000000) return false;                   // never so, and it would not fit below
+        uint32_t n = count(v[i]);
+        p[i] = n > base ? n - base : 0;
+        if (p[i] > 500000) return false;                    // never so, and it would not fit below
         if (i > FIRST && i <= LAST && p[i] > p[top]) top = i;
     }
     if (p[top] < SS_FINE_WEAK) return false;
-    for (int i = top > 3 ? top - 3 : 0; i <= top + 3; i++) { sum += p[i]; part += p[i] * (uint32_t)i; }
-    *out = (int32_t)(part / sum * 1000 + part % sum * 100 / (sum / 10));
+    // It starts from what stands above half the tallest: that too moves without a jump.
+    for (int i = FIRST; i <= LAST; i++) if (p[i] > p[top] / 2) { sum += p[i] - p[top] / 2; part += (p[i] - p[top] / 2) * (uint32_t)i; }
+    c = ratio(part, sum);
+    for (int n = 0; n < ROUNDS; n++) {
+        int from = c > NEAR ? (int)((c - NEAR) / 1000) : 0;
+        sum = part = 0;
+        for (int i = from; i < PEAKS; i++) {
+            int32_t d = i * 1000 - (int32_t)c, w = d < 0 ? NEAR + d : FAR - d;
+            if (w <= 0) continue;
+            uint32_t a = p[i] * (uint32_t)((w > 1000 ? 1000 : w) * 256 / 1000);
+            sum += a;
+            part += a * (uint32_t)(i - from);
+        }
+        if (!sum) return false;
+        c = (uint32_t)from * 1000 + ratio(part, sum);
+    }
+    *out = (int32_t)c;
     return true;
 }
 bool ss_center(const uint16_t back[SS_FINE_BINS], const uint16_t ref[SS_FINE_BINS], int16_t *out)
