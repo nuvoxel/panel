@@ -166,6 +166,7 @@ static void scan(const job_t *j, cloud_result_t *r)
         const char *m = cJSON_GetStringValue(cJSON_GetObjectItem(parsed, "material"));
         strlcpy(r->item, on->id, sizeof(r->item));
         r->core = on->core;
+        r->full = on->full;
         r->net = on->net;
         r->presumed = on->presumed;
         if (on->percent >= 0) { r->has_left = true; r->left = (uint8_t)on->percent; }

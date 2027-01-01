@@ -175,7 +175,7 @@ static esp_err_t h_get(httpd_req_t *req)
             }
             if (k->finely || k->gauged) {
                 cJSON *l = cJSON_AddObjectToObject(j, "distance");
-                if (k->finely) cJSON_AddNumberToObject(l, "reading", k->reading);
+                if (k->finely) { cJSON_AddNumberToObject(l, "reading", k->reading); cJSON_AddNumberToObject(l, "across", k->across / 10.0); }
                 if (k->gauged) { cJSON_AddNumberToObject(l, "zero", k->zero); cJSON_AddNumberToObject(l, "low", k->low); }
             }
             if (v->testing) {

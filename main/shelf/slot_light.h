@@ -96,12 +96,17 @@ static inline float left_gap(int reading, const left_cal_t *c)
     for (int i = 1; i < 3; i++) if (u <= at[i][0]) return at[i - 1][1] + (at[i][1] - at[i - 1][1]) * (u - at[i - 1][0]) / (at[i][0] - at[i - 1][0]);
     return LEFT_LOW_GAP;
 }
-// core: its diameter in tenths of a mm, grams: of filament when new, each 0 for not known.
-static inline int left_percent(int reading, const left_cal_t *c, uint16_t core, uint16_t grams)
+// core: its diameter in tenths of a mm, grams: of filament when new, full: across its filament when new, in tenths of
+// a mm, as read from a new one (left_across). Each 0 for not known. Makers wind 1 kg to different depths, so full says
+// more than the grams do.
+static inline int left_across(int reading, const left_cal_t *c) { return (int)((LEFT_RIM - left_gap(reading, c)) * 20 + 0.5f); }
+static inline int left_percent(int reading, const left_cal_t *c, uint16_t core, uint16_t grams, uint16_t full)
 {
     if (core < 400 || core > 1300) core = LEFT_CORE;
     if (grams < 700 || grams > 1100) grams = 1000;
-    float k = core / 20.0f, r = LEFT_RIM - left_gap(reading, c), p = r <= k ? 0 : (r * r - k * k) * LEFT_G_MM2 * 100 / grams;
+    float k = core / 20.0f, r = LEFT_RIM - left_gap(reading, c), f = full / 20.0f, all = grams / LEFT_G_MM2;
+    if (f > k + 5 && f <= LEFT_RIM) all = f * f - k * k;
+    float p = r <= k ? 0 : (r * r - k * k) * 100 / all;
     return p > 100 ? 100 : (int)(p + 0.5f);
 }
 // Until the finer reading is there, or from a board whose firmware has none.

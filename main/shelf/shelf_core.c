@@ -82,7 +82,7 @@ typedef struct {
     uint32_t linked;                              // when we linked it, 0 not since the start
     bool     has_left;                            // nuvoxel.com has an amount on record. It says so when that changes (shelf_tags_changed),
     uint8_t  left;                                // so it stays through a move and a restart. Percent
-    uint16_t core, net;                           // spool_item_t
+    uint16_t core, net, full;                     // spool_item_t
     bool     presumed;
 } tag_t;
 
@@ -129,7 +129,7 @@ typedef struct { uint8_t len, uid[8]; spool_info_t info; } kept_info_t;
 typedef struct { uint8_t len, uid[8], use; char item[40]; } kept_link_t;
 
 // How much is left on it, which no older firmware kept. left: LEFT_UNKNOWN, none on record
-typedef struct { uint8_t len, uid[8], left, presumed; uint16_t core, net; } kept_left_t;
+typedef struct { uint8_t len, uid[8], left, presumed; uint16_t core, net, full; } kept_left_t;
 #define LEFT_UNKNOWN 255
 
 // What the owner set for a card's slots.
@@ -480,6 +480,7 @@ static void card_load(card_t *c)
             t->has_left = p[s].left <= 100;
             t->left = t->has_left ? p[s].left : 0;
             t->core = p[s].core;
+            t->full = p[s].full;
             t->net = p[s].net;
             t->presumed = p[s].presumed;
         }
@@ -542,6 +543,7 @@ static void card_save(const card_t *c)
             memcpy(p[s].uid, uid, len);
             p[s].left = t->has_left ? t->left : LEFT_UNKNOWN;
             p[s].core = t->core;
+            p[s].full = t->full;
             p[s].net = t->net;
             p[s].presumed = t->presumed;
         }
@@ -701,7 +703,7 @@ static tag_clash_t clash_in(const card_t *c, int s, uint32_t now)
 
 static void tag_is(const tag_t *t, spool_item_t *i)
 {
-    *i = (spool_item_t){.has_color = t->has_color, .r = t->r, .g = t->g, .b = t->b, .percent = t->has_left ? (int8_t)t->left : -1, .core = t->core, .net = t->net, .presumed = t->presumed};
+    *i = (spool_item_t){.has_color = t->has_color, .r = t->r, .g = t->g, .b = t->b, .percent = t->has_left ? (int8_t)t->left : -1, .core = t->core, .net = t->net, .full = t->full, .presumed = t->presumed};
     text_copy(i->id, sizeof(i->id), t->item);
     text_copy(i->name, sizeof(i->name), t->name[0] ? t->name : t->material);
     text_copy(i->brand, sizeof(i->brand), t->info.brand);
@@ -719,6 +721,7 @@ static void tag_put_on(tag_t *t, const spool_item_t *i, uint32_t now)      // it
     t->has_left = i->percent >= 0;
     t->left = t->has_left ? (uint8_t)i->percent : 0;
     t->core = i->core;
+    t->full = i->full;
     t->net = i->net;
     t->presumed = i->presumed;
     t->done = true;
@@ -732,7 +735,7 @@ static void tag_forget(tag_t *t, uint32_t now)
     else if (t->done && !tag_on_shelf(t)) { t->again = true; t->has_left = false; }    // used in a printer, say: shown as soon as it is back, its amount once that is known
     else {
         t->done = t->again = t->has_color = t->has_left = false;
-        t->core = t->net = 0;
+        t->core = t->net = t->full = 0;
         memset(t->name, 0, sizeof(t->name));
         memset(t->material, 0, sizeof(t->material));
         memset(t->item, 0, sizeof(t->item));
@@ -1111,7 +1114,7 @@ static void publish(void)
             memcpy(o->dark, c->dark[s], sizeof(o->dark));
             memcpy(o->raw, c->raw[s], sizeof(o->raw));
             o->finely = c->finely[s] && o->state == SL_FULL;
-            if (o->finely) o->reading = c->reading[s];
+            if (o->finely) { o->reading = c->reading[s]; o->across = (uint16_t)left_across(c->reading[s], &c->gauge[s]); }
             o->gauged = left_cal_ok(&c->gauge[s]);
             if (o->gauged) { o->zero = c->gauge[s].zero; o->low = c->gauge[s].low; }
             const sm_tag_t *m = sm_in(&c->map, s);
@@ -1124,7 +1127,7 @@ static void publish(void)
                 o->box = (!said || t->presumed) && step == LEFT_FULL && c->measured[s] && t && t->has_color && sl_in_box(c->light[s], c->white[s], c->empty[s], t->r, t->g, t->b);
                 // And anything else gets a percent too, however rough: a number that is off says more than none.
                 int p = (said && !t->presumed) || o->box || !c->finely[s] ? LEFT_NO
-                      : left_about(left_percent(c->reading[s], &c->gauge[s], t ? t->core : 0, !t ? 0 : t->info.grams ? t->info.grams : t->net), c->about[s]);
+                      : left_about(left_percent(c->reading[s], &c->gauge[s], t ? t->core : 0, !t ? 0 : t->info.grams ? t->info.grams : t->net, t ? t->full : 0), c->about[s]);
                 c->about[s] = (int8_t)(p < 0 ? 0 : p);
                 if (p < 0 && (!said || t->presumed) && step) { o->left = step; p = left_rough(step); }
                 o->about = p >= 0;
@@ -1936,6 +1939,7 @@ static void on_cloud(cloud_result_t *r)
     t->has_left = r->has_left;
     t->left = r->left;
     t->core = r->core;
+    t->full = r->full;
     t->net = r->net;
     t->presumed = r->presumed;
     strlcpy(t->item, r->item, sizeof(t->item));

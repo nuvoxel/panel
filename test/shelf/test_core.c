@@ -253,8 +253,8 @@ static void set_on(uint8_t f, const char *item)
     for (int i = 0; i < 16; i++) if (on[i].item[0] && on[i].first == f) on[i].item[0] = 0;
     for (int i = 0; i < 16 && item[0]; i++) if (!on[i].item[0]) { on[i].first = f; strcpy(on[i].item, item); return; }
 }
-static int item_percent = 50, item_core; static bool item_presumed;
-static spool_item_t item_of(const char *id) { spool_item_t i = {.has_color = true, .g = (uint8_t)id[0], .percent = (int8_t)item_percent, .core = (uint16_t)item_core, .presumed = item_presumed}; strcpy(i.id, id); snprintf(i.name, sizeof(i.name), "Own %s", id); strcpy(i.brand, "Polymaker"); strcpy(i.material, "PETG"); return i; }
+static int item_percent = 50, item_core, item_full; static bool item_presumed;
+static spool_item_t item_of(const char *id) { spool_item_t i = {.has_color = true, .g = (uint8_t)id[0], .percent = (int8_t)item_percent, .core = (uint16_t)item_core, .full = (uint16_t)item_full, .presumed = item_presumed}; strcpy(i.id, id); snprintf(i.name, sizeof(i.name), "Own %s", id); strcpy(i.brand, "Polymaker"); strcpy(i.material, "PETG"); return i; }
 static void site_says(cloud_result_t *r)
 {
     uint8_t f = r->uid[0];
@@ -263,7 +263,7 @@ static void site_says(cloud_result_t *r)
     r->use = f == changing ? TU_CHANGING : on_item(f)[0] ? TU_LINKED : TU_FREE;
     if (r->use != TU_LINKED) return;
     spool_item_t i = item_of(on_item(f));
-    r->has_left = i.percent >= 0; r->left = r->has_left ? (uint8_t)i.percent : 0; r->core = i.core; r->net = i.net; r->presumed = i.presumed;
+    r->has_left = i.percent >= 0; r->left = r->has_left ? (uint8_t)i.percent : 0; r->core = i.core; r->net = i.net; r->full = i.full; r->presumed = i.presumed;
     strcpy(r->item, i.id); strcpy(r->name, i.name); strcpy(r->material, i.material); strcpy(r->info.brand, i.brand); r->has_color = true; r->g = i.g;
 }
 static int contents; static enum { SITE_OLD, SITE_ONE, SITE_MANY } writes_for;      // old: HTTP 404
@@ -632,6 +632,8 @@ static void t_amount(void)
     item_percent = 100; item_presumed = true; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 20 && slot(1)->about); shelf_gauge(1, 0, 0); run(1); CHECK(slot(1)->percent == 20 && slot(1)->about);
     item_percent = 60; item_presumed = true; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 20 && slot(1)->about);
     item_percent = -1; item_presumed = false; item_core = 0; shelf_gauge(1, -100, 900); changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->finely && slot(1)->about && slot(1)->percent == 20);        // no core: the usual one
+    // How far across a new one is: this is a new one, also after a restart.
+    item_full = slot(1)->across; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 100 && slot(1)->about); boot(); run(20); says_far(0, 0, 890); CHECK(slot(1)->percent == 100); item_full = 0;
     // It leaves, and nothing of it stays with the slot. One that says nonsense is not heard.
     item_core = 799; take(0, 0, 0); run(5); CHECK(!slot(1)->finely && !slot(1)->has_percent); says_far(0, 0, 490); CHECK(!slot(1)->finely); uint8_t bad[SP_LEFT_LEN] = {2}; up_msg(&ch[0][0], SP_MSG_LEFT, bad, 4); up_msg(&ch[0][0], SP_MSG_LEFT, bad, 2); run(1);
 
