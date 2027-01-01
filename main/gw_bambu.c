@@ -56,7 +56,7 @@ static void slot_answer(gw_bambu_t *b, const char *req, const char *status, cons
         b->slot_result_ready = true;
     }
     free(js);
-    ESP_LOGI(TAG, "%s: slot setting %s: %s%s%s", b->serial, req, status, reason && reason[0] ? ", " : "", reason ? reason : "");
+    ESP_LOGI(TAG, "%s: slot command %s: %s%s%s", b->serial, req, status, reason && reason[0] ? ", " : "", reason ? reason : "");
 }
 
 static void pushall(gw_bambu_t *b)
@@ -82,6 +82,9 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         if (!b->tls_marked) { b->tls_marked = true; memstat_mark("Bambu TLS up"); }
     } else if (id == MQTT_EVENT_DISCONNECTED) {
         if (b->connected) ESP_LOGW(TAG, "%s: disconnected", b->serial);
+        xSemaphoreTake(b->mx, portMAX_DELAY);
+        bambu_status_gap(&b->st);
+        xSemaphoreGive(b->mx);
         b->connected = false;
         b->dirty = true;
     } else if (id == MQTT_EVENT_ERROR && e->error_handle) {
@@ -101,6 +104,9 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
                      e->total_data_len, r == BRX_TOO_BIG ? "too long" : "no room for it",
                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                      (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+            xSemaphoreTake(b->mx, portMAX_DELAY);
+            bambu_status_gap(&b->st);
+            xSemaphoreGive(b->mx);
         }
         if (r != BRX_DONE) return;
         xSemaphoreTake(b->mx, portMAX_DELAY);
@@ -192,7 +198,7 @@ static void slot_publish(gw_bambu_t *b, const char *req, const char *status, con
     char *js = bambu_slot_result(req, status, reason, 0);
     if (js) fiq_report_publish(ch, js, 1, false);
     free(js);
-    ESP_LOGI(TAG, "%s: slot setting %s: %s, %s", b->serial, req, status, reason);
+    ESP_LOGI(TAG, "%s: slot command %s: %s, %s", b->serial, req, status, reason);
 }
 
 void gw_bambu_slot(gw_bambu_t *b, const cJSON *cmd)
@@ -206,6 +212,14 @@ void gw_bambu_slot(gw_bambu_t *b, const cJSON *cmd)
     snprintf(seq, sizeof(seq), "%u", 20000u + (b->slot_count++ % 10000u));
     char *js = bambu_slot_request(cmd, seq, err, sizeof(err));
     if (!js) { slot_publish(b, req, "failed", err); return; }
+    int unit, tray;
+    if (bambu_slot_is_reread(cmd, &unit, &tray)) {
+        // Checked here too: nuvoxel.com's picture of the printer is seconds old.
+        xSemaphoreTake(b->mx, portMAX_DELAY);
+        const char *why = bambu_reread_block(&b->st, unit, tray);
+        xSemaphoreGive(b->mx);
+        if (why) { free(js); slot_publish(b, req, "failed", why); return; }
+    }
 
     // Waiting for the answer before sending, so an answer cannot come too early.
     xSemaphoreTake(b->mx, portMAX_DELAY);
@@ -217,11 +231,11 @@ void gw_bambu_slot(gw_bambu_t *b, const cJSON *cmd)
     }
     xSemaphoreGive(b->mx);
     if (busy) {
-        slot_publish(b, req, "failed", "Another slot setting is waiting for the printer");
+        slot_publish(b, req, "failed", "Another command is waiting for the printer");
     } else {
         char t[64];
         snprintf(t, sizeof(t), "device/%s/request", b->serial);
-        ESP_LOGI(TAG, "%s: sending slot setting %s (sequence %s)", b->serial, req, seq);
+        ESP_LOGI(TAG, "%s: sending slot command %s (sequence %s)", b->serial, req, seq);
         if (esp_mqtt_client_publish(b->c, t, js, 0, 0, 0) < 0) {
             xSemaphoreTake(b->mx, portMAX_DELAY);
             b->slot_req[0] = 0;

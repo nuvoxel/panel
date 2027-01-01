@@ -316,6 +316,26 @@ the eFuse MAC in lowercase hex.
 server's `handleMachineStatus()` stores it in `machines.liveStatus` after
 `normalizeStatus(machines.protocol, payload)`.
 
+For a Bambu printer each of `amsUnits` may carry `reads`, what the AMS says about reading
+each slot's tag (`print.ams.tray_*_bits`), and the relay `readsOnInsert` and
+`readsOnStartup`, the AMS's own settings:
+
+```json
+{"tray": 0, "loaded": true, "reading": false, "done": true, "bambu": true, "sinceFilled": true, "tagUid": "0102030405060708"}
+```
+
+A flag the printer has not sent is left out. On every report recorded so far `done` and
+`bambu` are true for each loaded slot, tag or not, so neither shows that a tag was found.
+`sinceFilled` is the panel's own: whether it saw a read finish after the slot was last
+filled, left out until it has seen the slot change. `tagUid` is the printer's `tag_uid` as
+sent, also for a tag it doesn't recognize; it may be left over from an earlier spool, so it
+says what is in the slot only when `sinceFilled` is true.
+
+`fiq/s/<hw>/machine/<id>/slot` also takes `{"requestId","command":"ams_get_rfid","amsId","slotId"}`:
+read that slot's tag again. The panel announces it as `read_tag` in `capabilities.panel.commands`,
+and sends it only while the printer is idle, the slot is loaded and no filament from that
+unit is in the toolhead, since reading turns the spool.
+
 The retained `fiq/d/<hw>/capabilities` lists, as `reads`, the protocols of the other
 machines this firmware's gateway can read, from the one table in `main/gw_proto.h`:
 

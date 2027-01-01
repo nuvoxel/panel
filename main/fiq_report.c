@@ -264,6 +264,7 @@ static cJSON *capabilities(void)
     // Commands from nuvoxel.com this firmware carries out, beyond labels.
     cJSON *cmds = cJSON_AddArrayToObject(p, "commands");
     cJSON_AddItemToArray(cmds, cJSON_CreateString("slot_setting"));
+    cJSON_AddItemToArray(cmds, cJSON_CreateString("read_tag"));          // ams_get_rfid, on the same channel
     cJSON_AddItemToArray(cmds, cJSON_CreateString("firmware_update"));   // update/install
     cJSON_AddItemToArray(cmds, cJSON_CreateString("print_direct"));      // gateway_print_at
     // The machine protocols this firmware's gateway reads (gw_proto.h), so nuvoxel.com can

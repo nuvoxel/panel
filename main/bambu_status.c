@@ -137,6 +137,10 @@ static void swap_units(bambu_status_t *s, int a, int b)
         bs_tray_t t = s->trays[a * 4 + k];
         s->trays[a * 4 + k] = s->trays[b * 4 + k];
         s->trays[b * 4 + k] = t;
+        char uid[sizeof(s->raw_uid[0])];
+        memcpy(uid, s->raw_uid[a * 4 + k], sizeof(uid));
+        memcpy(s->raw_uid[a * 4 + k], s->raw_uid[b * 4 + k], sizeof(uid));
+        memcpy(s->raw_uid[b * 4 + k], uid, sizeof(uid));
     }
 }
 
@@ -144,6 +148,7 @@ static void clear_unit(bambu_status_t *s, int i)
 {
     memset(&s->units[i], 0, sizeof(s->units[i]));
     memset(&s->trays[i * 4], 0, 4 * sizeof(s->trays[0]));
+    memset(s->raw_uid[i * 4], 0, 4 * sizeof(s->raw_uid[0]));
 }
 
 static bool listed(const unit_list_t *list, int from, int id)
@@ -207,6 +212,14 @@ static void merge_units(bambu_status_t *s, const unit_list_t *list, bool complet
             int tid = id_of(t, k++);
             if (tid < 0 || tid > 3) continue;
             merge_tray(&s->trays[u * 4 + tid], t);
+            // Kept apart: a slot with no type set has no tray above, but may have a tag.
+            char *uid = s->raw_uid[u * 4 + tid];
+            if (cJSON_IsString(cJSON_GetObjectItem(t, "tag_uid"))) {
+                str(t, "tag_uid", uid, sizeof(s->raw_uid[0]));
+                if (strspn(uid, "0") == strlen(uid)) uid[0] = 0;
+            } else if (!s->trays[u * 4 + tid].present) {
+                uid[0] = 0;
+            }
             if (tid + 1 > un->trays) un->trays = tid + 1;
         }
         cJSON_Delete(unit);
@@ -214,6 +227,62 @@ static void merge_units(bambu_status_t *s, const unit_list_t *list, bool complet
     s->ams_count = s->tray_count = 0;
     for (int u = 0; u < BS_UNITS; u++) if (s->units[u].present) s->ams_count = u + 1;
     for (int i = 0; i < BS_TRAYS; i++) if (s->trays[i].present) s->tray_count = i + 1;
+}
+
+int bambu_tray_bit(int unit_id, int tray)
+{
+    if (tray < 0 || tray > 3) return -1;
+    if (unit_id >= 0 && unit_id <= 3) return unit_id * 4 + tray;
+    if (unit_id >= 128 && unit_id < 136 && tray == 0) return 16 + unit_id - 128;
+    if (unit_id >= 16 && unit_id < 32) return 24 + tray;
+    return -1;
+}
+
+static void merge_reads(bambu_status_t *s, bool exist, unsigned long long v_exist, bool reading, unsigned long long v_reading,
+                        bool done, unsigned long long v_done)
+{
+    unsigned long long was_exist = s->tray_exist, was_reading = s->tray_reading, was_done = s->tray_done;
+    bool knew_exist = s->exist_known, knew_reading = s->reading_known, knew_done = s->done_known;
+    if (exist) { s->tray_exist = v_exist; s->exist_known = true; }
+    if (reading) { s->tray_reading = v_reading; s->reading_known = true; }
+    if (done) { s->tray_done = v_done; s->done_known = true; }
+    if (!s->exist_known) return;
+    // Empty, just filled or being read: what was read before says nothing now.
+    unsigned long long stale = ~s->tray_exist | s->tray_reading;
+    if (knew_exist) stale |= s->tray_exist & ~was_exist;
+    // Finished: reading went off, or "done" came on.
+    unsigned long long ended = 0;
+    if (knew_reading) ended |= was_reading & ~s->tray_reading;
+    if (knew_done) ended |= s->tray_done & ~was_done;
+    ended &= s->tray_exist & s->tray_done & ~s->tray_reading;
+    s->read_since = (s->read_since & ~stale) | ended;
+    s->read_since_known |= stale | ended;
+}
+
+void bambu_status_gap(bambu_status_t *s)
+{
+    s->read_since = s->read_since_known = 0;
+    s->exist_known = s->reading_known = s->done_known = s->bbl_known = false;
+    s->tray_exist = s->tray_reading = s->tray_done = s->tray_bbl = 0;
+}
+
+const char *bambu_reread_block(const bambu_status_t *s, int unit_id, int tray)
+{
+    if (!s->valid || !s->gcode_state[0]) return "The printer has not reported yet";
+    if (strcmp(s->gcode_state, "IDLE") && strcmp(s->gcode_state, "FINISH") && strcmp(s->gcode_state, "FAILED"))
+        return "The printer is busy";
+    const bs_unit_t *un = NULL;
+    for (int i = 0; i < BS_UNITS; i++) if (s->units[i].present && s->units[i].id == unit_id) un = &s->units[i];
+    int bit = bambu_tray_bit(unit_id, tray);
+    if (!un || bit < 0 || tray >= un->trays) return "The printer has no such slot";
+    if (un->dry_left_min > 0) return "The AMS is drying";
+    if (s->exist_known && !(s->tray_exist >> bit & 1)) return "The slot is empty";
+    if (s->reading_known && (s->tray_reading >> bit & 1)) return "It is being read now";
+    // Bits 8-11 of the unit's info word: the extruder it feeds (14: not set up yet).
+    unsigned ext = (unsigned)(strtoull(un->info, NULL, 16) >> 8) & 0xF;
+    unsigned feeds = s->extruders > 1 && un->info[0] && ext < BS_NOZZLES ? 1u << ext : ~0u;
+    if (s->tool_known & s->tool_filled & feeds) return "Filament is loaded in the toolhead: unload it first";
+    return NULL;
 }
 
 static void merge_ext(bambu_status_t *s, const cJSON *t)
@@ -476,7 +545,7 @@ static const char *const k_scalars[] = {
     "gcode_state", "mc_percent", "mc_remaining_time", "layer_num", "total_layer_num", "subtask_name",
     "nozzle_temper", "nozzle_target_temper", "bed_temper", "bed_target_temper", "chamber_temper",
     "cooling_fan_speed", "big_fan1_speed", "big_fan2_speed", "nozzle_type", "nozzle_diameter",
-    "wifi_signal", "print_error",
+    "wifi_signal", "print_error", "hw_switch_state",
 };
 
 static bool add_scalar(const char *k, size_t klen, const char *v, const char *ve, void *ctx)
@@ -491,6 +560,23 @@ static bool add_scalar(const char *k, size_t klen, const char *v, const char *ve
         break;
     }
     return true;
+}
+
+// print.ams.<name>: a hex word with a bit per slot.
+static bool tray_bits(const span_t *ams, const char *name, unsigned long long *out)
+{
+    cJSON *v = member(ams, name, NULL);
+    bool ok = cJSON_IsString(v) && v->valuestring[0];
+    if (ok) *out = strtoull(v->valuestring, NULL, 16);
+    cJSON_Delete(v);
+    return ok;
+}
+
+static void ams_flag(const span_t *ams, const char *name, unsigned char *out)
+{
+    cJSON *v = member(ams, name, NULL);
+    if (cJSON_IsBool(v)) *out = cJSON_IsTrue(v) ? 2 : 1;
+    cJSON_Delete(v);
 }
 
 bool bambu_status_merge(bambu_status_t *s, const char *json, size_t len)
@@ -523,6 +609,11 @@ bool bambu_status_merge(bambu_status_t *s, const char *json, size_t len)
     NUM(p, "nozzle_diameter", s->nozzle_diameter, float);
     NUM(p, "wifi_signal", s->wifi_dbm, int);
     NUM(p, "print_error", s->print_error, long);
+    double sw;   // filament at the toolhead's sensor, on printers without device.extruder
+    if (num(p, "hw_switch_state", &sw)) {
+        s->tool_known |= 1;
+        s->tool_filled = (s->tool_filled & ~1u) | (sw != 0 ? 1u : 0);
+    }
     cJSON_Delete(p);
 
     // H2D and later: device.extruder.info[] (the first is the active or right
@@ -533,6 +624,15 @@ bool bambu_status_merge(bambu_status_t *s, const char *json, size_t len)
         const cJSON *ex = cJSON_GetObjectItem(cJSON_GetObjectItem(dev, "extruder"), "info");
         if (cJSON_IsArray(ex) && cJSON_GetArraySize(ex) > 0) packed(cJSON_GetArrayItem(ex, 0), &s->nozzle, &s->nozzle_target);
         if (cJSON_IsArray(ex) && cJSON_GetArraySize(ex) > s->extruders) s->extruders = cJSON_GetArraySize(ex);
+        const cJSON *x;
+        int xi = 0;
+        cJSON_ArrayForEach(x, (cJSON_IsArray(ex) ? ex : NULL)) {   // bit 1 of its info: filament in it
+            int id = id_of(x, xi++);
+            const cJSON *word = cJSON_GetObjectItem(x, "info");
+            if (id < 0 || id >= BS_NOZZLES || !cJSON_IsNumber(word)) continue;
+            s->tool_known |= 1u << id;
+            s->tool_filled = (s->tool_filled & ~(1u << id)) | (((unsigned)word->valuedouble >> 1 & 1) << id);
+        }
         merge_nozzles(s, cJSON_GetObjectItem(dev, "nozzle"));
         const cJSON *bed = cJSON_GetObjectItem(cJSON_GetObjectItem(dev, "bed"), "info");
         if (cJSON_IsObject(bed)) packed(bed, &s->bed, &s->bed_target);
@@ -543,7 +643,17 @@ bool bambu_status_merge(bambu_status_t *s, const char *json, size_t len)
     cJSON_Delete(dev);
 
     span_t ams_obj, ams;
-    if (find_span(&print, "ams", &ams_obj) && *ams_obj.v == '{' && find_span(&ams_obj, "ams", &ams) && *ams.v == '[') {
+    bool has_ams = find_span(&print, "ams", &ams_obj) && *ams_obj.v == '{';
+    if (has_ams) {
+        unsigned long long ex = 0, rd = 0, dn = 0, bbl;
+        bool has_ex = tray_bits(&ams_obj, "tray_exist_bits", &ex), has_rd = tray_bits(&ams_obj, "tray_reading_bits", &rd);
+        bool has_dn = tray_bits(&ams_obj, "tray_read_done_bits", &dn);
+        merge_reads(s, has_ex, ex, has_rd, rd, has_dn, dn);
+        if (tray_bits(&ams_obj, "tray_is_bbl_bits", &bbl)) { s->tray_bbl = bbl; s->bbl_known = true; }
+        ams_flag(&ams_obj, "insert_flag", &s->on_insert);
+        ams_flag(&ams_obj, "power_on_flag", &s->on_startup);
+    }
+    if (has_ams && find_span(&ams_obj, "ams", &ams) && *ams.v == '[') {
         unit_list_t list;
         if (unit_list(&ams, &list)) {
             cJSON *bits = member(&ams_obj, "ams_exist_bits", NULL);
@@ -674,6 +784,36 @@ static bool jb_tray(jb_t *b, const bs_tray_t *t, int slot, bool first)
     return false;
 }
 
+static void jb_flag(jb_t *b, const char *k, bool known, unsigned long long bits, int bit)
+{
+    if (known) jb_raw(b, ",\"%s\":%s", k, bits >> bit & 1 ? "true" : "false");
+}
+
+// A unit's "reads": what the AMS says about reading each slot's tag. A flag the
+// printer has not sent is left out.
+static void jb_reads(jb_t *b, const bambu_status_t *s, int u)
+{
+    const bs_unit_t *un = &s->units[u];
+    bool any = s->exist_known || s->reading_known || s->done_known || s->bbl_known;
+    for (int k = 0; k < un->trays && k < 4; k++) any = any || s->raw_uid[u * 4 + k][0];
+    if (!any) return;
+    jb_raw(b, ",\"reads\":[");
+    for (int k = 0; k < un->trays && k < 4; k++) {
+        int bit = bambu_tray_bit(un->id, k);
+        jb_raw(b, "%s{\"tray\":%d", k ? "," : "", k);
+        if (bit >= 0) {
+            jb_flag(b, "loaded", s->exist_known, s->tray_exist, bit);
+            jb_flag(b, "reading", s->reading_known, s->tray_reading, bit);
+            jb_flag(b, "done", s->done_known, s->tray_done, bit);
+            jb_flag(b, "bambu", s->bbl_known, s->tray_bbl, bit);
+            jb_flag(b, "sinceFilled", s->read_since_known >> bit & 1, s->read_since, bit);
+        }
+        if (s->raw_uid[u * 4 + k][0]) jb_key_str(b, "tagUid", s->raw_uid[u * 4 + k]);
+        jb_raw(b, "}");
+    }
+    jb_raw(b, "]");
+}
+
 char *bambu_status_json(const bambu_status_t *s)
 {
     jb_t b = { .p = BS_MALLOC(2048), .cap = 2048 };
@@ -733,9 +873,13 @@ char *bambu_status_json(const bambu_status_t *s)
             if (un->dry_filament[0]) jb_key_str(&b, "filament", un->dry_filament);
             jb_raw(&b, "}");
         }
+        jb_reads(&b, s, u);
         jb_raw(&b, "}");
     }
     jb_raw(&b, "]");
+    // The AMS's own settings: whether it reads a spool put in, and all of them at startup.
+    if (s->on_insert) jb_raw(&b, ",\"readsOnInsert\":%s", s->on_insert == 2 ? "true" : "false");
+    if (s->on_startup) jb_raw(&b, ",\"readsOnStartup\":%s", s->on_startup == 2 ? "true" : "false");
 
     jb_raw(&b, ",\"trays\":[");
     first = true;
