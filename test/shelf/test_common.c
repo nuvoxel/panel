@@ -244,9 +244,34 @@ static void t_map(void)
     CHECK(in(&m, 0, A) && in(&m, 1, B));
 }
 
+// How far a spool is, from what the sensor gave for three of them, against the same worked out from all its results.
+static void t_fine(void)
+{
+    static const uint16_t V[3][2][SS_FINE_BINS] = {
+        {{4289, 4273, 5571, 6489, 6689, 6676, 6415, 5868, 5345, 5035, 4855, 4775, 4657, 4453, 4168, 4409, 4138, 4197, 4394, 4257},
+         {4442, 4482, 5622, 6199, 6299, 6223, 5843, 5339, 4955, 4956, 4948, 4883, 4852, 4814, 4771, 4676, 4656, 4527, 4540, 4646}},
+        {{4160, 4240, 4680, 6230, 6609, 6676, 6590, 6215, 5574, 5025, 4536, 4340, 4180, 4120, 4300, 4300, 4100, 4024, 4200, 4024},
+         {4618, 4604, 5791, 6250, 6355, 6280, 5916, 5406, 5174, 5048, 5129, 5005, 4947, 4936, 4873, 4731, 4710, 4618, 4667, 4610}},
+        {{4176, 4096, 4128, 4844, 5174, 5283, 5155, 4769, 4241, 4225, 4129, 4129, 4225, 4257, 4257, 4065, 4177, 4241, 4113, 4241},
+         {4634, 4588, 5441, 6165, 6327, 6328, 6043, 5474, 5124, 4978, 4958, 4929, 4872, 4922, 4832, 4651, 4710, 4701, 4654, 4538}}};
+    static const int want[3] = {250, 902, 403};
+    int16_t v;
+    for (int i = 0; i < 3; i++) { CHECK(ss_center(V[i][0], V[i][1], &v)); if (abs(v - want[i]) > 15) printf("  %d: %d\n", i, v); CHECK(abs(v - want[i]) <= 15); }
+    uint16_t dark[SS_FINE_BINS] = {0}, all[SS_FINE_BINS];
+    CHECK(!ss_center(dark, V[0][1], &v) && !ss_center(V[0][0], dark, &v));
+    for (int i = 0; i < 20000; i++) { for (int k = 0; k < SS_FINE_BINS; k++) all[k] = (uint16_t)rand(); ss_center(all, V[0][1], &v); }      // whatever it is, no fault
+    for (int k = 0; k < SS_FINE_BINS; k++) all[k] = k < 14 ? 0xFFFF : 0;
+    CHECK(!ss_center(all, V[0][1], &v));
+    ss_still_t s = {0};
+    for (int round = 0; round < 3; round++) for (int i = 0; i < SS_STILL; i++) {
+        bool done = ss_still(&s, (int16_t)(i % 5 == 4 ? (i & 1 ? 9000 : -9000) : 300 + (i * 7) % 10), &v);
+        CHECK(done == (i == SS_STILL - 1)); if (done) CHECK(v >= 300 && v < 310);
+    }
+}
+
 int main(void)
 {
-    t_messages(); t_anticollision(); t_sense(); t_map();
+    t_messages(); t_anticollision(); t_sense(); t_map(); t_fine();
     printf("common: %d checks, %d failed\n", g_run, g_fail);
     return g_fail != 0;
 }

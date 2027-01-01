@@ -55,9 +55,12 @@ typedef struct {
     bool     empty_known;
     uint32_t empty[4];           // what it reads with nothing in it (slot_light.h)
     bool     has_percent;        // how much is left, as recorded on nuvoxel.com; left is then LEFT_NONE
+    bool     about;              // has_percent, but worked out from its distance
     uint8_t  percent;
     uint8_t  left;               // left_t: roughly, from its distance
     bool     box;                // and surely in its cardboard box
+    bool     finely, gauged;     // reading is known; zero and low are
+    int16_t  reading, zero, low; // what SP_MSG_LEFT says, and what it is compared with (left_cal_t)
     uint32_t dark[4];            // SHELF_TEST: unlit
     uint8_t  raw[3];             // SHELF_TEST: its distance sensor's status, coarse and fine
 } shelf_slot_t;
@@ -104,7 +107,7 @@ void     shelf_view(shelf_view_t *out);
 
 typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHELF_RESCAN, SHELF_ENUMERATE, SHELF_FLASH, SHELF_USE, SHELF_NAME, SHELF_REMOVE, SHELF_ACROSS, SHELF_BLINK,
                SHELF_OFFER, SHELF_SIDE, SHELF_UNLINK, SHELF_YES, SHELF_NO, SHELF_LINK, SHELF_PICK, SHELF_BRAND, SHELF_HUE, SHELF_PAGE,
-               SHELF_TEST, SHELF_FORGET, SHELF_READERS, SHELF_SIGNAL, SHELF_TUNE, SHELF_TAPE, SHELF_EMPTY_LIGHT, SHELF_TOF, SHELF_LIGHT, SHELF_PUT, SHELF_FOR, SHELF_TAG_TEST } shelf_cmd_t;
+               SHELF_TEST, SHELF_FORGET, SHELF_READERS, SHELF_SIGNAL, SHELF_TUNE, SHELF_TAPE, SHELF_EMPTY_LIGHT, SHELF_TOF, SHELF_LIGHT, SHELF_PUT, SHELF_FOR, SHELF_TAG_TEST, SHELF_GAUGE } shelf_cmd_t;
 // slot from 1. arg: LOCATE seconds (0: off); CALIBRATE SP_CAL_*; FLASH chain (0 A, 1 B), slot being the
 // position on it from 1. WHITE: read the white paper that is in the slot now. Queued; the outcome is in view.note.
 // REMOVE: forget that there was a shelf, when its power is off.
@@ -156,6 +159,7 @@ bool shelf_do(shelf_cmd_t cmd, int slot, int arg);
 bool     shelf_tof(int slot, int what, int reg, int value);   // SP_TOF_*: look into its distance sensor
 int      shelf_tof_seen(uint8_t *out);                         // the last SP_MSG_TOF, SP_TOF_LEN bytes; how many came, 0 none. out[1]: the bay, from 0
 bool     shelf_empty_light(int slot, const uint32_t rgb[3]);   // what it read while empty, when that is known already
+bool     shelf_gauge(int slot, int zero, int low);             // left_cal_t of this slot, kept. 0, 0: none, so never a percent from its distance
 bool shelf_name(int slot, const char *name);            // cut to what label holds; "" for none
 
 // ── shelf_print.c ──────────────────────────────────────────────────────────────────
@@ -199,6 +203,8 @@ typedef struct {
     uint8_t r, g, b;
     bool    has_left;            // how much is left of that spool, in percent
     uint8_t left;
+    uint16_t core, net;          // spool_item_t
+    bool    presumed;
 } cloud_result_t;
 void cloud_start(void);
 bool cloud_ready(void);                                 // connected and paired

@@ -48,6 +48,7 @@ const char *shelf_board_name(uint8_t type) { const board_fw_t *b = board_fw(type
 #define STRAY_MS     5000            // a tag in no slot answers this long: it is not only carried past
 #define SATURATED    262000          // the sensor counts to 18 bits
 // What an empty slot returns of its own light (slot_light.h): EMPTY_TAKES readings that agree.
+#define LEFT_MOVED   120             // thousandths of a step, 8 mm: it was moved, not read a little differently
 #define EMPTY_MS     120000          // empty this long first
 #define EMPTY_TAKES  3
 #define EMPTY_GAP_MS 10000           // between them
@@ -79,8 +80,10 @@ typedef struct {
     bool     by_id;                               // asked about with its id alone: it was gone before it was read
     bool     stale;                               // what was asked no longer counts: its link changed since
     uint32_t linked;                              // when we linked it, 0 not since the start
-    bool     has_left;                            // nuvoxel.com said how much is left, and it has not been out of its slot since
-    uint8_t  left;                                // percent
+    bool     has_left;                            // nuvoxel.com has an amount on record. It says so when that changes (shelf_tags_changed),
+    uint8_t  left;                                // so it stays through a move and a restart. Percent
+    uint16_t core, net;                           // spool_item_t
+    bool     presumed;
 } tag_t;
 
 typedef struct {
@@ -106,6 +109,10 @@ typedef struct {
     uint8_t  plain_rgb[2][4];                     // [3]: it has a color
     uint32_t color_asked[2], white_asked[2], since[2], plain_retry[2];
     left_sense_t left[2];
+    bool     finely[2];
+    int16_t  reading[2];                          // SP_MSG_LEFT, smoothed
+    int8_t   about[2];                            // the percent shown for it, 0 none yet
+    left_cal_t gauge[2];                          // of the slot, and kept
     uint32_t empty[2][4];                         // what it returns with nothing in it. [s][1] 0: not known
     uint32_t take[2][EMPTY_TAKES][4], take_at[2]; // being measured
     uint32_t empty_asked[2], empty_next[2];       // empty_next: not before, 0 any time
@@ -120,6 +127,10 @@ typedef struct { uint8_t len, uid[8]; spool_info_t info; } kept_info_t;
 
 // The same, for the owner's spool a tag is on.
 typedef struct { uint8_t len, uid[8], use; char item[40]; } kept_link_t;
+
+// How much is left on it, which no older firmware kept. left: LEFT_UNKNOWN, none on record
+typedef struct { uint8_t len, uid[8], left, presumed; uint16_t core, net; } kept_left_t;
+#define LEFT_UNKNOWN 255
 
 // What the owner set for a card's slots.
 typedef struct { char label[2][16]; uint8_t off[2]; } kept_set_t;
@@ -206,6 +217,13 @@ bool shelf_empty_light(int slot, const uint32_t rgb[3])
 {
     ask_t a = {.cmd = SHELF_EMPTY_LIGHT, .slot = (int16_t)slot};
     memcpy(a.text, rgb, 12);
+    return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
+}
+bool shelf_gauge(int slot, int zero, int low)
+{
+    ask_t a = {.cmd = SHELF_GAUGE, .slot = (int16_t)slot};
+    left_cal_t c = {(int16_t)zero, (int16_t)low};
+    memcpy(a.text, &c, sizeof(c));
     return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
 }
 static uint8_t s_tof_seen[SP_TOF_LEN];
@@ -387,6 +405,8 @@ static void white_key(const card_t *c, char k[12]) { snprintf(k, 12, "w%08lx", (
 static void empty_key(const card_t *c, char k[12]) { snprintf(k, 12, "e%08lx", (unsigned long)c->id); }
 
 static void link_key(const card_t *c, char k[12]) { snprintf(k, 12, "l%08lx", (unsigned long)c->id); }
+static void left_key(const card_t *c, char k[12]) { snprintf(k, 12, "p%08lx", (unsigned long)c->id); }
+static void gauge_key(const card_t *c, char k[12]) { snprintf(k, 12, "g%08lx", (unsigned long)c->id); }
 static void set_key(const card_t *c, char k[12]) { snprintf(k, 12, "s%08lx", (unsigned long)c->id); }
 
 static void card_load(card_t *c)
@@ -412,6 +432,9 @@ static void card_load(card_t *c)
     size_t en = sizeof(c->empty);
     empty_key(c, wk);
     if (nvs_get_blob(s_nvs, wk, c->empty, &en) != ESP_OK || en != sizeof(c->empty)) memset(c->empty, 0, sizeof(c->empty));
+    size_t gn = sizeof(c->gauge);
+    gauge_key(c, wk);
+    if (nvs_get_blob(s_nvs, wk, c->gauge, &gn) != ESP_OK || gn != sizeof(c->gauge)) memset(c->gauge, 0, sizeof(c->gauge));
     for (int s = 0; s < 2; s++) c->empty_next[s] = c->empty[s][1] ? (now_ms() + EMPTY_START_MS) | 1 : 0;
     if (nvs_get_blob(s_nvs, key, k, &n) != ESP_OK || n != sizeof(k)) return;
     kept_info_t f[2];
@@ -422,6 +445,10 @@ static void card_load(card_t *c)
     size_t ln = sizeof(l);
     link_key(c, key);
     bool have_link = nvs_get_blob(s_nvs, key, l, &ln) == ESP_OK && ln == sizeof(l);      // not from older firmware
+    kept_left_t p[2];
+    size_t pn = sizeof(p);
+    left_key(c, key);
+    bool have_left = nvs_get_blob(s_nvs, key, p, &pn) == ESP_OK && pn == sizeof(p);
     for (int s = 0; s < 2; s++) {
         if (k[s].plain) {
             c->plain[s] = true;
@@ -433,6 +460,9 @@ static void card_load(card_t *c)
         if (!k[s].looked_up) continue;                      // only which slot it was in
         if (k[s].len == 4 && !have_info) continue;          // kept by older firmware: ask once more
         if (!k[s].name[0] && !k[s].material[0]) continue;     // it was read badly: ask again
+        bool on = have_link && l[s].len == k[s].len && !memcmp(l[s].uid, k[s].uid, l[s].len) && l[s].use <= TU_CHANGING;
+        bool amount = have_left && p[s].len == k[s].len && !memcmp(p[s].uid, k[s].uid, p[s].len);
+        if (on && l[s].use == TU_LINKED && !amount) continue;     // kept by older firmware: ask how much is left
         tag_t *t = tag_add(k[s].uid, k[s].len);
         if (!t || t->done) continue;
         t->done = true;
@@ -446,7 +476,14 @@ static void card_load(card_t *c)
         t->name[sizeof(t->name) - 1] = t->material[sizeof(t->material) - 1] = 0;
         t->has_color = k[s].has_color; t->r = k[s].r; t->g = k[s].g; t->b = k[s].b;
         if (t->has_color) clear_color(t->info.color, &t->r, &t->g, &t->b);
-        if (have_link && l[s].len == k[s].len && !memcmp(l[s].uid, k[s].uid, l[s].len) && l[s].use <= TU_CHANGING) {
+        if (amount) {
+            t->has_left = p[s].left <= 100;
+            t->left = t->has_left ? p[s].left : 0;
+            t->core = p[s].core;
+            t->net = p[s].net;
+            t->presumed = p[s].presumed;
+        }
+        if (on) {
             t->use = l[s].use;
             l[s].item[sizeof(l[s].item) - 1] = 0;
             text_copy(t->item, sizeof(t->item), l[s].item);
@@ -471,6 +508,8 @@ static void card_save(const card_t *c)
     kept_slot_t k[2], was[2];
     kept_info_t f[2], fwas[2];
     kept_link_t l[2];
+    kept_left_t p[2];
+    memset(p, 0, sizeof(p));
     memset(l, 0, sizeof(l));
     memset(k, 0, sizeof(k));
     memset(f, 0, sizeof(f));
@@ -499,6 +538,12 @@ static void card_save(const card_t *c)
             memcpy(l[s].uid, uid, len);
             l[s].use = t->use;
             strlcpy(l[s].item, t->item, sizeof(l[s].item));
+            p[s].len = len;
+            memcpy(p[s].uid, uid, len);
+            p[s].left = t->has_left ? t->left : LEFT_UNKNOWN;
+            p[s].core = t->core;
+            p[s].net = t->net;
+            p[s].presumed = t->presumed;
         }
         strlcpy(k[s].name, t->name, sizeof(k[s].name));
         strlcpy(k[s].material, t->material, sizeof(k[s].material));
@@ -507,6 +552,8 @@ static void card_save(const card_t *c)
     char key[12];
     link_key(c, key);
     keep(key, l, sizeof(l));
+    left_key(c, key);
+    keep(key, p, sizeof(p));
     size_t fn = sizeof(fwas);
     info_key(c, key);
     if (!(nvs_get_blob(s_nvs, key, fwas, &fn) == ESP_OK && fn == sizeof(fwas) && !memcmp(fwas, f, sizeof(f))) &&
@@ -654,7 +701,7 @@ static tag_clash_t clash_in(const card_t *c, int s, uint32_t now)
 
 static void tag_is(const tag_t *t, spool_item_t *i)
 {
-    *i = (spool_item_t){.has_color = t->has_color, .r = t->r, .g = t->g, .b = t->b, .percent = -1};
+    *i = (spool_item_t){.has_color = t->has_color, .r = t->r, .g = t->g, .b = t->b, .percent = t->has_left ? (int8_t)t->left : -1, .core = t->core, .net = t->net, .presumed = t->presumed};
     text_copy(i->id, sizeof(i->id), t->item);
     text_copy(i->name, sizeof(i->name), t->name[0] ? t->name : t->material);
     text_copy(i->brand, sizeof(i->brand), t->info.brand);
@@ -671,6 +718,9 @@ static void tag_put_on(tag_t *t, const spool_item_t *i, uint32_t now)      // it
     t->use = TU_LINKED;
     t->has_left = i->percent >= 0;
     t->left = t->has_left ? (uint8_t)i->percent : 0;
+    t->core = i->core;
+    t->net = i->net;
+    t->presumed = i->presumed;
     t->done = true;
     t->again = false;
     t->stale = t->asked;                                    // an answer on its way is from before
@@ -679,8 +729,10 @@ static void tag_put_on(tag_t *t, const spool_item_t *i, uint32_t now)      // it
 static void tag_forget(tag_t *t, uint32_t now)
 {
     if (t->done && t->linked && now - t->linked < ECHO_MS) t->again = true;    // go on showing it meanwhile
+    else if (t->done && !tag_on_shelf(t)) { t->again = true; t->has_left = false; }    // used in a printer, say: shown as soon as it is back, its amount once that is known
     else {
         t->done = t->again = t->has_color = t->has_left = false;
+        t->core = t->net = 0;
         memset(t->name, 0, sizeof(t->name));
         memset(t->material, 0, sizeof(t->material));
         memset(t->item, 0, sizeof(t->item));
@@ -1028,7 +1080,7 @@ static void publish(void)
     v->testing = s_test_until && (int32_t)(s_test_until - now) > 0;
     v->tape_lit = v->testing && s_test_tape;
     for (int i = 0; i < s_n; i++) {
-        const card_t *c = &s_card[i];
+        card_t *c = &s_card[i];
         v->bay[i] = (shelf_bay_t){.online = c->online, .node = c->node, .fw = c->fw, .type = c->type, .flags = c->st.flags, .id = c->id,
                                   .tags = c->st.tags, .unplaced = sm_unplaced(&c->map) != NULL,
                                   .counted = c->counted, .signaled = c->signaled, .signals = c->signals};
@@ -1058,16 +1110,24 @@ static void publish(void)
             memcpy(o->empty, c->empty[s], sizeof(o->empty));
             memcpy(o->dark, c->dark[s], sizeof(o->dark));
             memcpy(o->raw, c->raw[s], sizeof(o->raw));
+            o->finely = c->finely[s] && o->state == SL_FULL;
+            if (o->finely) o->reading = c->reading[s];
+            o->gauged = left_cal_ok(&c->gauge[s]);
+            if (o->gauged) { o->zero = c->gauge[s].zero; o->low = c->gauge[s].low; }
             const sm_tag_t *m = sm_in(&c->map, s);
             const tag_t *t = m ? tag_find(m->uid, m->len) : NULL;
             if (o->state == SL_FULL) {
                 const left_t step = (left_t)c->left[s].step;
-                o->has_percent = t && t->use == TU_LINKED && t->has_left;
-                if (o->has_percent) o->percent = t->left;
-                else {
-                    o->box = step == LEFT_FULL && c->measured[s] && t && t->has_color && sl_in_box(c->light[s], c->white[s], c->empty[s], t->r, t->g, t->b);
-                    o->left = o->box || left_fits(t ? t->info.grams : 0) ? step : LEFT_NONE;
-                }
+                // What is on record comes first, but not before a reading when nobody ever weighed it.
+                const bool said = t && t->use == TU_LINKED && t->has_left;
+                o->box = (!said || t->presumed) && step == LEFT_FULL && c->measured[s] && t && t->has_color && sl_in_box(c->light[s], c->white[s], c->empty[s], t->r, t->g, t->b);
+                int p = (said && !t->presumed) || o->box || !t || !c->finely[s] ? LEFT_NO
+                      : left_about(left_percent(c->reading[s], &c->gauge[s], t->core, t->info.grams ? t->info.grams : t->net), c->about[s]);
+                c->about[s] = (int8_t)(p < 0 ? 0 : p);
+                o->about = p >= 0;
+                o->has_percent = o->about || said;
+                if (o->has_percent) { o->percent = o->about ? (uint8_t)p : t->left; if (said) o->box = false; }
+                else o->left = o->box || left_fits(t ? t->info.grams : 0) ? step : LEFT_NONE;
             }
             if (!t && c->plain[s] && o->state == SL_FULL) {
                 const uint8_t *p = c->plain_rgb[s];
@@ -1213,6 +1273,13 @@ static void on_msg(card_t *c, const sp_rx_t *r)
             c->measured[s] = true;
         }
         break;
+    case SP_MSG_LEFT:
+        if (r->len == SP_LEFT_LEN && d[0] < 2 && c->map.occ[d[0]]) {
+            int s = d[0], v = (int16_t)(d[2] | d[3] << 8), was = c->reading[s];
+            c->reading[s] = (int16_t)(!c->finely[s] || abs(v - was) > LEFT_MOVED ? v : was + (v - was) / 4);
+            c->finely[s] = true;
+        }
+        break;
     case SP_MSG_RAW:
         if (r->len == SP_RAW_LEN && d[0] == 0) memcpy(c->raw, d + 1, 6);
         else if (r->len == SP_COLOR_LEN && d[0] == 1 && d[1] < 2) memcpy(c->dark[d[1]], d + 2, 16);
@@ -1258,6 +1325,8 @@ static void new_in_slot(card_t *c, int s)                   // it was filled or 
     if (!full) c->plain[s] = false;
     c->measured[s] = c->plain_asked[s] = false;
     memset(&c->left[s], 0, sizeof(c->left[s]));
+    c->finely[s] = false;
+    c->about[s] = 0;
     c->empty_asked[s] = c->takes[s] = 0;
     c->color_asked[s] = c->plain_retry[s] = 0;
     c->since[s] = c->heard;
@@ -1413,12 +1482,9 @@ static void on_frame(const bus_frame_t *f)
         c->have_st = true;
         bool changed = false;
         for (int s = 0; s < 2; s++) {
-            const sm_tag_t *m = sm_in(&c->map, s);
-            tag_t *t = m ? tag_find(m->uid, m->len) : NULL;
             if ((c->st.sensors & SP_N_TOF(s) || c->off[s]) && !held_by_tag(c, s)) if (sm_slot(&c->map, s, !c->off[s] && c->st.flags & SP_S_OCC(s), c->heard)) {
                 changed = true;
                 new_in_slot(c, s);
-                if (t && !c->map.occ[s]) t->has_left = false;          // it can be used before it is back
             }
             if (c->map.occ[s]) left_feed(&c->left[s], c->st.sensors & SP_N_TOF(s) ? c->st.mm[s] : SP_MM_NONE);
         }
@@ -1772,6 +1838,15 @@ static void do_ask(const ask_t *a)
         cmd(node, SP_CMD_TOF, d, 4);
         return;
     }
+    if (a->cmd == SHELF_GAUGE) {                            // both are in text
+        card_t *c = &s_card[i];
+        memcpy(&c->gauge[s], a->text, sizeof(c->gauge[s]));
+        c->about[s] = 0;
+        char k[12];
+        gauge_key(c, k);
+        keep(k, c->gauge, sizeof(c->gauge));
+        return;
+    }
     if (a->cmd == SHELF_EMPTY_LIGHT) {                      // its red, green and blue are in text
         uint32_t v[4] = {0};
         card_t *c = &s_card[i];
@@ -1858,6 +1933,9 @@ static void on_cloud(cloud_result_t *r)
     t->use = r->use;
     t->has_left = r->has_left;
     t->left = r->left;
+    t->core = r->core;
+    t->net = r->net;
+    t->presumed = r->presumed;
     strlcpy(t->item, r->item, sizeof(t->item));
     if (r->use && !s_links) {                               // it did not use to say, or older firmware did not keep it
         s_links = true;
@@ -1906,7 +1984,7 @@ static bool named(const tag_t *t)
 // In a slot, silent there, and never read: it only rolled past the antenna.
 static bool only_id(const tag_t *t, uint32_t now)
 {
-    if (t->read || t->done || now - t->seen < BY_ID_MS) return false;
+    if (t->read || (t->done && !t->again) || now - t->seen < BY_ID_MS) return false;
     for (int k = 0; k < s_n * 2; k++) {
         const sm_tag_t *m = sm_in(&s_card[k / 2].map, k % 2);
         if (m && !m->present && m->len == t->t.uid_len && !memcmp(m->uid, t->t.uid, m->len)) return true;
@@ -1986,7 +2064,7 @@ static void every_second(void)
             t->seen = now - UNREAD_MS + POOR_MS;
             continue;
         }
-        if (t->again && !named(t)) { t->again = false; continue; }      // what is known says more
+        if (t->again && !named(t) && t->use != TU_LINKED) { t->again = false; continue; }      // what is known says more
         if (!t->read) t->by_id = true;
         t->asked = cloud_ask_scan(&t->t, t->data, t->n, &col, 0, 0);
     }

@@ -46,6 +46,41 @@ uint16_t ss_judge(const slot_sense_t *s, uint16_t mm, const uint16_t light[SS_LI
     return mm == SS_NONE ? SS_NONE : SS_GONE;               // none: it may be blinded, so that takes longer
 }
 
+static bool center(const uint16_t v[SS_FINE_BINS], int32_t *out)
+{
+    enum { PEAKS = 14, FIRST = 1, LAST = 10 };
+    uint32_t p[PEAKS], base = 0, sum = 0, part = 0;
+    int top = FIRST;
+    for (int i = PEAKS; i < SS_FINE_BINS; i++) base += count(v[i]) / (SS_FINE_BINS - PEAKS);
+    for (int i = 0; i < PEAKS; i++) {
+        uint32_t c = count(v[i]);
+        p[i] = c > base ? c - base : 0;
+        if (p[i] > 1000000) return false;                   // never so, and it would not fit below
+        if (i > FIRST && i <= LAST && p[i] > p[top]) top = i;
+    }
+    if (p[top] < SS_FINE_WEAK) return false;
+    for (int i = top > 3 ? top - 3 : 0; i <= top + 3; i++) { sum += p[i]; part += p[i] * (uint32_t)i; }
+    *out = (int32_t)(part / sum * 1000 + part % sum * 100 / (sum / 10));
+    return true;
+}
+bool ss_center(const uint16_t back[SS_FINE_BINS], const uint16_t ref[SS_FINE_BINS], int16_t *out)
+{
+    int32_t a, b;
+    if (!center(back, &a) || !center(ref, &b)) return false;
+    *out = (int16_t)(a - b);
+    return true;
+}
+bool ss_still(ss_still_t *s, int16_t v, int16_t *out)
+{
+    int i = s->n++;
+    for (; i && s->v[i - 1] > v; i--) s->v[i] = s->v[i - 1];        // kept in order
+    s->v[i] = v;
+    if (s->n < SS_STILL) return false;
+    *out = s->v[SS_STILL / 2];
+    s->n = 0;
+    return true;
+}
+
 bool ss_feed(slot_sense_t *s, uint16_t mm)
 {
     // Between the two limits it stays what it was.

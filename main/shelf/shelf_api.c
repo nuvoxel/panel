@@ -2,7 +2,8 @@
 //
 //   GET  /api/v1/shelf     what is in it, and how each board is. A slot's light is as its sensor read it;
 //                          emptyLight is what it reads with nothing in it. left: {percent, from: "recorded"}
-//                          or {level: "full"|"plenty"|"half"|"low", from: "distance"|"box"}
+//                          or {percent, from: "distance"}, which is rounded, or {level: "full"|"plenty"|"half"|"low",
+//                          from: "distance"|"box"}. distance: {reading, zero, low}, in thousandths of a step of 70 mm
 //   POST /api/v1/shelf     {"do": "locate"|"teach"|"white"|"color"|"rescan"|"find"|"program"|"name"|"use"|"link"|"unlink", ...}
 //                          locate: slot, seconds; or slots ([1, 5]), which blink while all others stop, [] for none.
 //                          put-away: item (a spool's id on nuvoxel.com), name, uids (its tags' IDs, none when it has
@@ -12,6 +13,8 @@
 //                          white: slot, with white paper in it. color: slot. program: chain ("A"|"B"), bay (from 1).
 //                          name: slot, as (the name, "" for none). use: slot, as ("yes"|"no").
 //                          emptylight: slot, as ("r,g,b"): what it read while empty, when that was written down.
+//                          gauge: slot, as ("zero,low"): what its distance reads of cardboard where a spool stands, and
+//                          of a 1 kg spool with about 22 % left; "none": it can't be relied on, so never a percent.
 //                          identify: board (its id) or slot, seconds: blinks that board's white lights.
 //                          link: slot, item (a spool's id on nuvoxel.com), move (true: also from another spool).
 //                          Then, as on the screen, what it can be written for is in "link" of the GET, and how it
@@ -169,7 +172,12 @@ static esp_err_t h_get(httpd_req_t *req)
             if (k->has_percent || k->left) {
                 cJSON *l = cJSON_AddObjectToObject(j, "left");
                 if (k->has_percent) cJSON_AddNumberToObject(l, "percent", k->percent); else cJSON_AddStringToObject(l, "level", left_word(k->left));
-                cJSON_AddStringToObject(l, "from", k->has_percent ? "recorded" : k->box ? "box" : "distance");
+                cJSON_AddStringToObject(l, "from", k->has_percent && !k->about ? "recorded" : k->box ? "box" : "distance");
+            }
+            if (k->finely || k->gauged) {
+                cJSON *l = cJSON_AddObjectToObject(j, "distance");
+                if (k->finely) cJSON_AddNumberToObject(l, "reading", k->reading);
+                if (k->gauged) { cJSON_AddNumberToObject(l, "zero", k->zero); cJSON_AddNumberToObject(l, "low", k->low); }
             }
             if (v->testing) {
                 cJSON *l = cJSON_AddArrayToObject(j, "raw");
@@ -451,6 +459,12 @@ static const char *run(const char *what, int slot, int seconds, const char *as, 
         if (!set && strcmp(as, "look") && strcmp(as, "reset")) return "Look, reset, or a register and its value?";
         ok = shelf_tof(slot, set ? SP_TOF_SET : !strcmp(as, "look") ? SP_TOF_LOOK : SP_TOF_RESET, (int)r, (int)x);
     }
+    else if (!strcmp(what, "gauge")) {
+        int z = 0, l = 0, n = 0;
+        if (strcmp(as, "none") && (sscanf(as, "%d,%d%n", &z, &l, &n) != 2 || as[n])) return "What it reads at zero and of a low spool, or none?";
+        if (n && (z < -1000 || z > 1000 || l - z < 500 || l - z > 1500)) return "That is not what a slot reads.";
+        ok = shelf_gauge(slot, z, l);
+    }
     else if (!strcmp(what, "emptylight")) {
         int v[3], n = 0;
         if (sscanf(as, "%d,%d,%d%n", &v[0], &v[1], &v[2], &n) != 3 || as[n]) return "Its red, green and blue?";
@@ -545,7 +559,7 @@ static int cmd_shelf(int argc, char **argv)
             printf("%s%s", k->taught ? "" : ", not taught", k->white_taught ? "" : ", white not taught");
             if (k->measured) printf(", light %lu %lu %lu", (unsigned long)k->light[0], (unsigned long)k->light[1], (unsigned long)k->light[2]);
             if (k->empty_known) printf(", %lu %lu %lu when empty", (unsigned long)k->empty[0], (unsigned long)k->empty[1], (unsigned long)k->empty[2]);
-            if (k->has_percent) printf(", %d%% left", k->percent);
+            if (k->has_percent) printf(", %s%d%% left", k->about ? "about " : "", k->percent);
             else if (k->left) printf(", left: %s%s", left_word(k->left), k->box ? " (in its box)" : "");
             if (k->tagged) printf(", tag %s %s %s", k->uid, k->material, k->name);
             printf("\n");

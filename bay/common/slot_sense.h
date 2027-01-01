@@ -38,6 +38,19 @@ bool ss_feed(slot_sense_t *s, uint16_t mm);
 // Its spool looks gone: read again as fast as the sensor can, so that an empty slot shows at once.
 // Not the other way round, where a hand reaching past would count as a spool.
 static inline bool ss_leaving(const slot_sense_t *s) { return s->known && s->occupied && s->run; }
+
+// How far the spool is, finer than the sensor says itself: where the light that came back is centered in its results,
+// less where the light that went straight to its own reference is. About 70 mm a step.
+#define SS_FINE_BINS   20
+#define SS_FINE_AT     {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 20, 24, 28, 32, 36}   // the last six: with nothing there
+#define SS_FINE_REF    128           // the same of the reference, from here on
+#define SS_FINE_WEAK   2000          // a peak lower than this says nothing
+#define SS_STILL       15            // one reading can be 10 mm off: the middle one of so many is told
+// In thousandths of a step. False: too little light.
+bool ss_center(const uint16_t back[SS_FINE_BINS], const uint16_t ref[SS_FINE_BINS], int16_t *out);
+typedef struct { int16_t v[SS_STILL]; uint8_t n; } ss_still_t;
+// True when that made enough: *out is the middle one, and it starts over.
+bool ss_still(ss_still_t *s, int16_t v, int16_t *out);
 #ifdef __cplusplus
 }
 #endif

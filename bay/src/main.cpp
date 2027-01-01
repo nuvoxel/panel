@@ -220,12 +220,22 @@ void service()
     }
     for (int i = 0; i < 2; i++) {
         uint16_t mm;
-        if (!tof_poll(i, &mm)) continue;
+        static ss_still_t still[2];
+        static uint8_t every[2];
+        if (!tof_poll(i, &mm)) {
+            int16_t v, mid;
+            if (!tof_fine_poll(i, &v) || !ss_still(&still[i], v, &mid) || !s_node) continue;
+            uint8_t d[SP_LEFT_LEN] = {(uint8_t)i, 0, (uint8_t)mid, (uint8_t)((uint16_t)mid >> 8)};
+            send_msg(SP_MSG_LEFT, d, sizeof(d));
+            continue;
+        }
         uint16_t light[SS_LIGHT_BINS];
         if (tof_light(i, light)) mm = ss_judge(&s_slot[i], mm, light);
         s_mm[i] = mm == SS_GONE ? SS_NONE : mm;
         if (ss_feed(&s_slot[i], mm)) s_state_due = true;
         tof_hurry(i, ss_leaving(&s_slot[i]));
+        if (!s_slot[i].known || !s_slot[i].occupied || s_slot[i].run) still[i].n = 0;      // not standing still
+        else if (s_mm[i] != SS_NONE && !(++every[i] & 7)) tof_fine(i);                       // twice a second
     }
     if (const uint8_t *t = s_node ? tof_looked() : nullptr) send_msg(SP_MSG_TOF, t, SP_TOF_LEN);
     white_poll();
