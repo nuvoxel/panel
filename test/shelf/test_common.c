@@ -244,7 +244,14 @@ static void t_map(void)
     CHECK(in(&m, 0, A) && in(&m, 1, B));
 }
 
-// How far a spool is, from what the sensor gave for three of them, against the same worked out from all its results.
+// A pulse as the sensor shows most of them: up over two results, flat for one and a half, down over three. at: from
+// where it starts to rise, in thousandths of a result.
+static int flat_top(int at, int height)
+{
+    if (at <= -2000 || at >= 4500) return 0;
+    return at < 0 ? height / 2000 * (at + 2000) : at <= 1500 ? height : height / 3000 * (4500 - at);
+}
+// How far a spool is, from what the sensor gave for three of them.
 static void t_fine(void)
 {
     static const uint16_t V[3][2][SS_FINE_BINS] = {
@@ -254,9 +261,29 @@ static void t_fine(void)
          {4618, 4604, 5791, 6250, 6355, 6280, 5916, 5406, 5174, 5048, 5129, 5005, 4947, 4936, 4873, 4731, 4710, 4618, 4667, 4610}},
         {{4176, 4096, 4128, 4844, 5174, 5283, 5155, 4769, 4241, 4225, 4129, 4129, 4225, 4257, 4257, 4065, 4177, 4241, 4113, 4241},
          {4634, 4588, 5441, 6165, 6327, 6328, 6043, 5474, 5124, 4978, 4958, 4929, 4872, 4922, 4832, 4651, 4710, 4701, 4654, 4538}}};
-    static const int want[3] = {250, 902, 403};
+    static const int want[3] = {268, 867, 616};
     int16_t v;
     for (int i = 0; i < 3; i++) { CHECK(ss_center(V[i][0], V[i][1], &v)); if (abs(v - want[i]) > 15) printf("  %d: %d\n", i, v); CHECK(abs(v - want[i]) <= 15); }
+    // A pulse with a flat top, as most are, moved a thousandth of a result at a time over two and a half of them: the
+    // answer follows it and never jumps, also where the tallest result becomes the next one. With light behind it too.
+    for (int tail = 0; tail < 2; tail++) {
+        int was = 0, first = 0, tops = 0, top_was = 0, worst = 0;
+        for (int x = 3500; x <= 6000; x++) {
+            uint16_t back[SS_FINE_BINS], ref[SS_FINE_BINS];
+            static const uint8_t at[SS_FINE_BINS] = SS_FINE_AT;
+            int top = 0, tallest = 0;
+            for (int k = 0; k < SS_FINE_BINS; k++) {
+                int a = flat_top(at[k] * 1000 - x, 40000) + (tail ? flat_top((at[k] * 1000 - x - 3500) / 2, 6000) : 0), b = flat_top(at[k] * 1000 - 4300, 26000);
+                back[k] = PK(8000 + a); ref[k] = PK(4100 + b);
+                if (a > tallest) { tallest = a; top = k; }
+            }
+            CHECK(ss_center(back, ref, &v));
+            if (x == 3500) first = v; else { if (abs(v - was) > worst) worst = abs(v - was); tops += top != top_was; }
+            was = v; top_was = top;
+        }
+        if (worst > 12 || abs(was - first - 2500) > 150) printf("  tail %d: worst step %d, moved %d\n", tail, worst, was - first);
+        CHECK(worst <= 12 && tops >= 2 && abs(was - first - 2500) <= 150);
+    }
     uint16_t dark[SS_FINE_BINS] = {0}, all[SS_FINE_BINS];
     CHECK(!ss_center(dark, V[0][1], &v) && !ss_center(V[0][0], dark, &v));
     for (int i = 0; i < 20000; i++) { for (int k = 0; k < SS_FINE_BINS; k++) all[k] = (uint16_t)rand(); ss_center(all, V[0][1], &v); }      // whatever it is, no fault
