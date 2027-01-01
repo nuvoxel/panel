@@ -44,6 +44,7 @@ const char *shelf_board_name(uint8_t type) { const board_fw_t *b = board_fw(type
 #define COLOR_MS     15000           // a card reading a tag gets to its color sensor late
 #define UNTAGGED_MS  30000           // full this long with no tag read: it has none
 #define ECHO_MS      30000           // nuvoxel.com says so soon after we linked a tag that its link changed: it is our own
+#define BY_ID_MS     3000            // silent this long in its slot without having been read: its id has to do
 #define STRAY_MS     5000            // a tag in no slot answers this long: it is not only carried past
 #define SATURATED    262000          // the sensor counts to 18 bits
 // What an empty slot returns of its own light (slot_light.h): EMPTY_TAKES readings that agree.
@@ -75,6 +76,7 @@ typedef struct {
     uint8_t  use;                                 // tag_use_t
     char     item[40];                            // the owner's spool it is on
     bool     again;                               // known, and to be looked up once more
+    bool     by_id;                               // asked about with its id alone: it was gone before it was read
     bool     stale;                               // what was asked no longer counts: its link changed since
     uint32_t linked;                              // when we linked it, 0 not since the start
     bool     has_left;                            // nuvoxel.com said how much is left, and it has not been out of its slot since
@@ -199,6 +201,21 @@ bool shelf_empty_light(int slot, const uint32_t rgb[3])
     ask_t a = {.cmd = SHELF_EMPTY_LIGHT, .slot = (int16_t)slot};
     memcpy(a.text, rgb, 12);
     return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
+}
+static uint8_t s_tof_seen[SP_TOF_LEN];
+static int s_tof_n;
+bool shelf_tof(int slot, int what, int reg, int value)
+{
+    ask_t a = {.cmd = SHELF_TOF, .slot = (int16_t)slot, .text = {(char)what, (char)reg, (char)value}};
+    return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
+}
+int shelf_tof_seen(uint8_t *out)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    int n = s_tof_n;
+    memcpy(out, s_tof_seen, SP_TOF_LEN);
+    xSemaphoreGive(s_mx);
+    return n;
 }
 bool shelf_blink_board(uint32_t board, int seconds)
 {
@@ -902,6 +919,7 @@ static void on_msg(card_t *c, const sp_rx_t *r)
         t->seen = now;
         t->t = h;
         t->read = true;
+        if (t->by_id && !t->asked) { t->by_id = false; t->again = t->done; }     // now it can say for itself
         if ((!t->done || t->again) && !t->asked) {
             free(t->data);
             t->n = r->len - SP_TAG_HDR;
@@ -953,6 +971,14 @@ static void on_msg(card_t *c, const sp_rx_t *r)
     case SP_MSG_RAW:
         if (r->len == SP_RAW_LEN && d[0] == 0) memcpy(c->raw, d + 1, 6);
         else if (r->len == SP_COLOR_LEN && d[0] == 1 && d[1] < 2) memcpy(c->dark[d[1]], d + 2, 16);
+        break;
+    case SP_MSG_TOF:
+        if (r->len != SP_TOF_LEN) break;
+        xSemaphoreTake(s_mx, portMAX_DELAY);
+        memcpy(s_tof_seen, d, SP_TOF_LEN);
+        s_tof_seen[1] = (uint8_t)(c - s_card);
+        s_tof_n++;
+        xSemaphoreGive(s_mx);
         break;
     case SP_MSG_NFC:
         if (r->len == SP_NFC_LEN) { memcpy(c->nfc, d, SP_NFC_LEN); c->counted = true; }
@@ -1460,6 +1486,11 @@ static void do_ask(const ask_t *a)
         if (nvs_set_blob(s_nvs, k, &set, sizeof(set)) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) note("Slot %s could not save it", sn(a->slot));
         return;
     }
+    if (a->cmd == SHELF_TOF) {
+        uint8_t d[4] = {(uint8_t)s, (uint8_t)a->text[0], (uint8_t)a->text[1], (uint8_t)a->text[2]};
+        cmd(node, SP_CMD_TOF, d, 4);
+        return;
+    }
     if (a->cmd == SHELF_EMPTY_LIGHT) {                      // its red, green and blue are in text
         uint32_t v[4] = {0};
         card_t *c = &s_card[i];
@@ -1542,6 +1573,7 @@ static void on_cloud(cloud_result_t *r)
     t->info = r->info;
     t->has_color = r->has_color; t->r = r->r; t->g = r->g; t->b = r->b;
     t->again = false;
+    if (t->by_id && t->read) { t->by_id = false; t->again = true; read_again(t, now_ms()); }      // read meanwhile
     t->use = r->use;
     t->has_left = r->has_left;
     t->left = r->left;
@@ -1588,6 +1620,17 @@ static bool named(const tag_t *t)
     // Without a message its maker has a layout of its own, all of them in the first 180 bytes.
     if (!end) end = all && all < 180 ? all : 160;
     return t->n >= (end < SP_TAG_DATA_MAX ? end : SP_TAG_DATA_MAX);
+}
+
+// In a slot, silent there, and never read: it only rolled past the antenna.
+static bool only_id(const tag_t *t, uint32_t now)
+{
+    if (t->read || t->done || now - t->seen < BY_ID_MS) return false;
+    for (int k = 0; k < s_n * 2; k++) {
+        const sm_tag_t *m = sm_in(&s_card[k / 2].map, k % 2);
+        if (m && !m->present && m->len == t->t.uid_len && !memcmp(m->uid, t->t.uid, m->len)) return true;
+    }
+    return false;
 }
 
 static void every_second(void)
@@ -1643,7 +1686,7 @@ static void every_second(void)
     }
     for (int i = 0; ready && i < TAGS; i++) {
         tag_t *t = &s_tags[i];
-        if (!t->used || !t->read || (t->done && !t->again) || t->asked || (t->retry && (int32_t)(t->retry - now) > 0) || !tag_on_shelf(t)) continue;
+        if (!t->used || (!t->read && !only_id(t, now)) || (t->done && !t->again) || t->asked || (t->retry && (int32_t)(t->retry - now) > 0) || !tag_on_shelf(t)) continue;
         // With the color of the slot it is in. A tag whose slot is not known goes without,
         // after a wait: moving a spool may still settle it.
         cloud_color_t col = {0};
@@ -1656,13 +1699,14 @@ static void every_second(void)
         }
         if (wait || (!placed && now - t->seen < COLOR_MS)) continue;
         // Without what names it nuvoxel.com cannot say what it is: read it again.
-        if (!named(t) && t->poor < POOR_MAX) {
+        if (t->read && !named(t) && t->poor < POOR_MAX) {
             t->poor++;
             t->read = false;
             t->seen = now - UNREAD_MS + POOR_MS;
             continue;
         }
         if (t->again && !named(t)) { t->again = false; continue; }      // what is known says more
+        if (!t->read) t->by_id = true;
         t->asked = cloud_ask_scan(&t->t, t->data, t->n, &col, 0, 0);
     }
     // Boards that cannot say hello: blank, or on a chain where nothing was found.

@@ -10,7 +10,7 @@ extern "C" {
 
 #define SP_BITRATE        250000
 #define SP_VERSION        1          // a card with another protocol version is flashed, not talked to
-#define SP_BAY_FW         32          // the bay firmware's version: raise it with every change to the bay code
+#define SP_BAY_FW         36          // the bay firmware's version: raise it with every change to the bay code
 #define SP_BAY_FW_LATCH   27          // from here on a board looks at its DIO wire the moment a command comes, not when it gets to it
 
 // ── Identifiers ──────────────────────────────────────────────────────────────
@@ -66,9 +66,14 @@ enum {
     SP_CMD_TURN       = 0x10,  // all, {node}: only this one's reader has its field on, for one round, and says when it is done.
                                // Without one of these for SP_TURN_MS they all read when they like
     SP_CMD_SIGNAL     = 0x11,  // all: say how many of SP_SIGNAL_N tries are answered now (SP_MSG_NFC)
-    SP_CMD_TUNE       = 0x12,  // all or one, {SP_TUNE_* in order}: how its reader is set from now on, SP_TUNE_AS_IS for the chip's own. Not kept
+    SP_CMD_TUNE       = 0x12,  // all or one, {SP_TUNE_* in order}: how its reader is set from now on, SP_TUNE_AS_IS for the chip's own,
+                               // all four of them for what it does by itself: two settings in turn. Not kept
+    SP_CMD_TOF        = 0x13,  // one, {slot, SP_TOF_*, register, value}: look into its distance sensor. Nothing of it is kept
     SP_CMD_READ       = 0x0C,  // one, {the first 7 bytes of an id, or it and zeros}: read that tag again
 };
+enum { SP_TOF_LOOK = 0, SP_TOF_SET = 1, SP_TOF_RESET = 2, SP_TOF_LIGHT = 3 };     // LOOK: answered with SP_MSG_TOF
+// LIGHT: its color sensor instead, {how: resolution << 4 | gain as the chip has them, 0 by the white light or 1 by
+// the distance sensor's laser}. Answered in SP_MSG_LOG, lit and then unlit.
 enum { SP_CAL_EMPTY = 0, SP_CAL_FULL = 1, SP_CAL_CLEAR = 2 };
 enum { SP_OK = 0, SP_E_ARG = 1, SP_E_SENSOR = 2, SP_E_NO_NEXT = 3, SP_E_SWD = 4, SP_E_NOT_BLANK = 5, SP_E_VERIFY = 6, SP_E_FLASH = 7 };
 
@@ -107,9 +112,13 @@ enum {
     SP_MSG_NFC       = 0x0A,   // up: {SP_NFC_COUNTS as u16} every SP_NFC_MS: what the reader met since the last one; or, after
                                // SP_CMD_SIGNAL: {SP_TUNE_* as the chip has them, load as u16, listens with noise, calls answered,
                                // then per tag held its id[4], picks}
+    SP_MSG_TOF       = 0x0B,   // up: {slot, 0, its first SP_TOF_REGS registers, then SP_TOF_DATA results as u16} of one reading
     SP_MSG_TAG_SEEN  = 0x07,   // up: sp_tag_t header, as soon as a tag is there. SP_MSG_TAG follows
                                // once it was read, which takes long, and a locked one never is
 };
+#define SP_TOF_REGS       96
+#define SP_TOF_DATA       256
+#define SP_TOF_LEN        (2 + SP_TOF_REGS + SP_TOF_DATA * 2)
 #define SP_CAL_LEN        8                // SP_MSG_CAL: {empty, full as u16 mm} per slot, 0: not taught
 #define SP_KEYS_LEN       (4 + 1 + 96)
 #define SP_TURN_MS        3000

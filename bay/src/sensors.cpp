@@ -8,6 +8,7 @@
 // The color sensor follows Lite-On's datasheet.
 #include "sensors.h"
 #include "bay.h"
+#include "shelf_proto.h"
 #include "slot_sense.h"
 #include <Wire.h>
 
@@ -61,6 +62,41 @@ static bool tof_setup(int s)
     return true;
 }
 
+// Each register's other value in https://github.com/sharpsensoruser/sharp-sensor-demos (GP2AP02VT00F), a chip
+// with the same id: its short range, which has the laser weaker, and two it has commented out.
+static uint8_t s_look, s_set_n[2], s_set[2][10][2], s_out[SP_TOF_LEN];
+static bool s_looked, s_apply[2];
+void tof_look(int s) { s_look |= 1 << s; }
+bool tof_set(int s, uint8_t reg, uint8_t v)
+{
+    static const uint8_t may[][2] = {
+        {0x04, 0x07}, {0x06, 0x67}, {0x14, 0x28}, {0x43, 0xC0}, {0x47, 0x20},
+        {0x11, 0x98}, {0x1A, 0x75}, {0x1B, 0x57}, {0x1C, 0x75}, {0x1D, 0x57},
+    };
+    bool ok = false;
+    for (auto &m : may) ok = ok || (m[0] == reg && m[1] == v);
+    if (!ok) return false;
+    for (int i = 0; i < s_set_n[s]; i++) if (s_set[s][i][0] == reg) return true;
+    s_set[s][s_set_n[s]][0] = reg;
+    s_set[s][s_set_n[s]++][1] = v;
+    return s_apply[s] = true;
+}
+void tof_reset(int s) { s_set_n[s] = 0; s_apply[s] = true; }
+const uint8_t *tof_looked() { bool l = s_looked; s_looked = false; return l ? s_out : nullptr; }
+static void look(int s)
+{
+    memset(s_out, 0, sizeof(s_out));
+    s_out[0] = (uint8_t)s;
+    for (int r = 0; r < SP_TOF_REGS; r += 16) rd(s, TOF, (uint8_t)r, s_out + 2 + r, 16);
+    for (int i = 0; i < SP_TOF_DATA; i++) {
+        uint8_t d[3] = {0};
+        if (!wr(s, TOF, 0x38, (uint8_t)i) || !rd(s, TOF, 0x38, d, 3)) break;
+        memcpy(s_out + 2 + SP_TOF_REGS + i * 2, d + 1, 2);
+    }
+    s_look &= ~(1 << s);
+    s_looked = true;
+}
+
 static bool color_setup(int s)
 {
     uint8_t id = 0, st;
@@ -110,6 +146,11 @@ bool tof_poll(int s, uint16_t *mm)
     uint32_t now = millis();
     if (!s_running[s]) {
         if (s_hold || s_lit || now - s_started[s] < (s_hurry[s] ? 32u : 60u)) return false;
+        if (s_apply[s]) {
+            s_apply[s] = false;
+            tof_setup(s);
+            for (int i = 0; i < s_set_n[s]; i++) wr(s, TOF, s_set[s][i][0], s_set[s][i][1]);
+        }
         s_started[s] = now;
         s_running[s] = wr(s, TOF, 0x01, 0x0D) && wr(s, TOF, 0x00, 0x80);
         if (!s_running[s] && ++s_miss[s] > 20) s_tof[s] = false;
@@ -128,6 +169,7 @@ bool tof_poll(int s, uint16_t *mm)
     s_miss[s] = 0;
     uint8_t *r = s_raw[s];
     if (!rd(s, TOF, 0x2E, &r[0], 1) || !result(s, 100, &r[1]) || !result(s, 110, &r[2])) return false;
+    if (s_look & 1 << s && !s_looked) look(s);
     // 0x10 ("WAF" in the driver) is set on every reading of the r1.0 boards, good ones too.
     if (r[0] & ~0x10) *mm = SS_NONE;                           // too little light back, or too much around
     // The fine one counts whatever the coarse one says: spools at 50 to 70 mm read a coarse 5. It stops at 115.
@@ -136,15 +178,15 @@ bool tof_poll(int s, uint16_t *mm)
     return true;
 }
 
-static bool sample(int s, uint32_t v[4])
+static bool sample(int s, uint32_t v[4], uint32_t ms = 100)
 {
     uint8_t st, d[12];
     if (!wr(s, COLOR, 0x00, 0x06)) return false;               // writing this starts afresh
     uint32_t t = millis();
-    wait_ms(110);
+    wait_ms(ms + 10);
     for (;;) {
         if (rd(s, COLOR, 0x07, &st, 1) && (st & 0x08)) break;
-        if (millis() - t > 400) return false;
+        if (millis() - t > ms + 300) return false;
         wait_ms(5);
     }
     if (!rd(s, COLOR, 0x0A, d, 12)) return false;
@@ -193,6 +235,27 @@ void white_poll()
     if (lit && !s_lit && (s_running[0] || s_running[1])) return;   // let a distance reading finish
     for (int s = 0; s < 2; s++) digitalWrite(PIN_WHITE[s], lit && s_blink_ms[s] ? LOW : HIGH);
     s_lit = lit;
+}
+
+bool color_try(int s, uint8_t how, bool laser, uint32_t lit[4], uint32_t dark[4])
+{
+    if (!s_color[s] || how >> 4 > 4 || (how & 15) > 4) return false;
+    uint32_t ms = 400 >> (how >> 4);
+    bool was = s_hurry[s];
+    s_hold = true;
+    white_off();
+    wait_ms(60);
+    bool ok = wr(s, COLOR, 0x04, (uint8_t)((how & 0x70) | 2)) && wr(s, COLOR, 0x05, how & 7) && sample(s, dark, ms);
+    if (laser) { s_hold = false; s_hurry[s] = true; } else digitalWrite(PIN_WHITE[s], LOW);
+    wait_ms(10);
+    ok = ok && sample(s, lit, ms);
+    digitalWrite(PIN_WHITE[s], HIGH);
+    wr(s, COLOR, 0x00, 0x00);
+    wr(s, COLOR, 0x04, 0x22);
+    wr(s, COLOR, 0x05, 0x01);
+    s_hold = false;
+    s_hurry[s] = was;
+    return ok;
 }
 
 bool color_read(int s, uint32_t out[4], uint32_t dark[4])

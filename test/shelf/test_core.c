@@ -204,7 +204,7 @@ void cloud_start(void) {}
 bool cloud_ready(void) { return online; }
 bool cloud_ask_keys(uint8_t node, const uint8_t uid[4], uint8_t set) { (void)set; cloud_result_t r = {.kind = CR_KEYS, .ok = true, .node = node, .len = 4}; memcpy(r.uid, uid, 4); memset(r.keys, 0xAB, 96); cq[ci++ % 64] = r; return true; }
 static void site_says(cloud_result_t *r);
-static cloud_color_t last_color; static int plain_posts;
+static cloud_color_t last_color; static int plain_posts, by_id;
 bool cloud_ask_scan(const sp_tag_t *t, const uint8_t *d, int n, const cloud_color_t *col, uint32_t card, uint8_t slot)
 {
     (void)d; posts++; last_color = *col;
@@ -215,7 +215,8 @@ bool cloud_ask_scan(const sp_tag_t *t, const uint8_t *d, int n, const cloud_colo
         return true;
     }
     // On the bad cable the keys themselves can be lost, and the board then reads without them.
-    if (t->type == SP_TAG_MIFARE_CLASSIC && !drop) CHECK(t->units == 16 && n == 768);
+    if (t->type == SP_TAG_MIFARE_CLASSIC && !drop && n) CHECK(t->units == 16 && n == 768);
+    by_id += !n;
     cloud_result_t r = {.kind = CR_SCAN, .ok = !fail_posts || !fail_posts--, .len = t->uid_len, .has_color = true, .r = t->uid[0]};
     memcpy(r.uid, t->uid, 8); snprintf(r.name, sizeof(r.name), "Spool %02X", t->uid[0]); strcpy(r.material, "PLA"); r.info.nozzle_min = 190; r.info.bed = 35; strcpy(r.info.code, "A00-R0"); strcpy(r.info.brand, "Bambu Lab");
     site_says(&r);
@@ -488,8 +489,34 @@ static void t_light(void)
     links = false; link_writes = 0; memset(on, 0, sizeof(on)); memset(dist, 0, sizeof(dist)); memset(paint, 0, sizeof(paint)); memset(kv, 0, sizeof(kv));
 }
 
+// A tag that only rolls past: its id is all there is, and enough.
+static void t_rolled(void)
+{
+    shelf(2, 0); boot(); run(70); int p = posts, b = by_id;
+    never_read = true;
+    for (int len = 4; len <= 7; len += 3) {
+        int s = len == 7;
+        put_in(0, 1, s, 0x51 + s, len); ch[0][1].occ[s] = false; run(1);                     // heard, and not there yet
+        for (int k = 0; k < 4; k++) if (ch[0][1].t[k].len) { ch[0][1].t[k].sent = true; ch[0][1].t[k].in = false; }
+        run(1); ch[0][1].occ[s] = true; run(2); CHECK(slot(3 + s)->state == SL_FULL && slot(3 + s)->tagged);
+        run(8); CHECK(posts == p + 1 + s && by_id == b + 1 + s); CHECK(!strcmp(slot(3 + s)->name, s ? "Spool 52" : "Spool 51"));
+    }
+    run(200); CHECK(posts == p + 2);
+    // After a restart it is still that spool.
+    boot(); run(20); CHECK(!strcmp(slot(3)->name, "Spool 51") && !strcmp(slot(4)->name, "Spool 52"));
+    // Once it can be read, it says for itself.
+    shelf(1, 0); boot(); run(70); p = posts; b = by_id;
+    put_in(0, 0, 0, 0x53, 7); ch[0][0].occ[0] = false; run(1); ch[0][0].t[0].sent = true; ch[0][0].t[0].in = false; run(1); ch[0][0].occ[0] = true; run(10); CHECK(by_id == b + 1 && posts == p + 1);
+    never_read = false; put_in(0, 0, 0, 0x53, 7); run(20); CHECK(posts == p + 2 && by_id == b + 1); CHECK(!strcmp(slot(1)->name, "Spool 53")); run(100); CHECK(posts == p + 2);
+    // Known already: no question at all.
+    take(0, 0, 0); run(10); CHECK(slot(1)->state == SL_EMPTY); never_read = true;
+    put_in(0, 0, 0, 0x53, 7); ch[0][0].occ[0] = false; run(1); ch[0][0].t[0].sent = true; ch[0][0].t[0].in = false; run(1); ch[0][0].occ[0] = true; run(2); CHECK(!strcmp(slot(1)->name, "Spool 53") && posts == p + 2);
+    never_read = false;
+}
+
 int main(void)
 {
+    t_rolled();
     t_far_tag();
     t_light();
     // Every size of shelf, in order along each chain.
