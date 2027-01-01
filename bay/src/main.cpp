@@ -200,7 +200,7 @@ static void command(const uint8_t *d, uint8_t n, bool mine, bool picked)
 void service()
 {
     static uint32_t second, hello;
-    static uint8_t down[SP_KEYS_LEN];
+    static uint8_t down[SP_DOWN_MAX];
     static sp_rx_t rx = {down, sizeof(down), 0, 0, 0, 0, 0, false};
     if (s_busy) return;
     s_busy = true;
@@ -212,8 +212,9 @@ void service()
         bool mine = s_node && to == s_node;
         if (!mine && to != 0) continue;
         if (SP_KIND(f.id) == SP_K_CMD) command(f.d, f.len, mine, f.picked);
-        else if (SP_KIND(f.id) == SP_K_MSG_DOWN && mine && sp_rx_frame(&rx, f.d, f.len) && rx.type == SP_MSG_KEYS && rx.len == SP_KEYS_LEN) {
-            tags_keys(down);
+        else if (SP_KIND(f.id) == SP_K_MSG_DOWN && mine && sp_rx_frame(&rx, f.d, f.len)) {
+            if (rx.type == SP_MSG_KEYS && rx.len == SP_KEYS_LEN) tags_keys(down);
+            else if (rx.type == SP_MSG_WRITE) tags_write(down, rx.len);
             memset(down, 0, sizeof(down));
         }
     }

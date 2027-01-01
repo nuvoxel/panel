@@ -104,7 +104,7 @@ void     shelf_view(shelf_view_t *out);
 
 typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHELF_RESCAN, SHELF_ENUMERATE, SHELF_FLASH, SHELF_USE, SHELF_NAME, SHELF_REMOVE, SHELF_ACROSS, SHELF_BLINK,
                SHELF_OFFER, SHELF_SIDE, SHELF_UNLINK, SHELF_YES, SHELF_NO, SHELF_LINK, SHELF_PICK, SHELF_BRAND, SHELF_HUE, SHELF_PAGE,
-               SHELF_TEST, SHELF_FORGET, SHELF_READERS, SHELF_SIGNAL, SHELF_TUNE, SHELF_TAPE, SHELF_EMPTY_LIGHT, SHELF_TOF, SHELF_LIGHT, SHELF_PUT } shelf_cmd_t;
+               SHELF_TEST, SHELF_FORGET, SHELF_READERS, SHELF_SIGNAL, SHELF_TUNE, SHELF_TAPE, SHELF_EMPTY_LIGHT, SHELF_TOF, SHELF_LIGHT, SHELF_PUT, SHELF_FOR, SHELF_TAG_TEST } shelf_cmd_t;
 // slot from 1. arg: LOCATE seconds (0: off); CALIBRATE SP_CAL_*; FLASH chain (0 A, 1 B), slot being the
 // position on it from 1. WHITE: read the white paper that is in the slot now. Queued; the outcome is in view.note.
 // REMOVE: forget that there was a shelf, when its power is off.
@@ -120,9 +120,23 @@ typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHEL
 // FORGET what slots nobody taught go by, every slot's white, and what it reads when empty.
 // Its tag (tag_link.h): OFFER which spool is it on; SIDE add the spool's other side; UNLINK take it off. YES and
 // NO answer what shelf_link_view shows. LINK and PICK: shelf_link, shelf_link_pick.
+// FOR: shelf_link_for. TAG_TEST: shelf_tag_test.
 // PAGE: arg, the first of the choices wanted, from 0. BRAND and HUE: shelf_link_brand, shelf_link_color.
 bool shelf_link(int slot, const char *item, bool move); // put the slot's tag on this spool
 bool shelf_link_pick(const char *item);                 // one of the choices shown
+bool shelf_link_for(const char *key);                   // what the tag is for, one of those shown
+// A test tool (tag_test.h), over HTTP only: a pattern on all of the blank tag in this slot, or the whole tag back.
+bool shelf_tag_test(int slot, const char *uid, bool write);
+typedef struct {
+    enum { TT_NONE = 0, TT_RUNNING, TT_DONE, TT_FAILED } step;
+    bool     write;
+    int      slot;
+    char     uid[17], why[80];      // why: TT_FAILED
+    sp_tag_t t;                     // not write: what was read
+    int      n;
+    uint8_t  data[SP_TAG_DATA_MAX];
+} tag_test_t;
+void shelf_tag_tested(tag_test_t *out);                 // the last one. Large: not on a stack
 bool shelf_link_brand(const char *key);                 // only the choices of this brand, "" all
 bool shelf_link_color(const char *key);
 void     shelf_link_view(lk_view_t *out);               // which step it is at. Large: not on a stack

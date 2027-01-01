@@ -2,6 +2,7 @@
 // and out-of-date boards, restarts, lost frames, tags and slots.
 #include "check.h"
 #include "../../main/shelf/shelf_core.c"
+#include "tag_test.h"
 #include "cJSON.h"
 int g_fail, g_run;
 int64_t g_us;
@@ -28,7 +29,7 @@ int nvs_set_blob(nvs_handle_t h, const char *k, const void *d, size_t n)
 typedef struct { uint8_t uid[8], len; bool in, sent, waiting, seen; int slot; uint32_t asked; } ftag_t;
 static uint32_t paint[2][SP_CHAIN_MAX][2][4]; static bool no_color; static int flashes, jitter; static uint16_t dist[2][SP_CHAIN_MAX][2];   // dist 0: 50
 typedef struct {
-    bool blank, other, passing, unseen; uint8_t fw, node, type; uint32_t id, boot, sec; ftag_t t[4]; bool occ[2]; uint16_t cal[4], learned[2]; uint8_t blink[2]; int keysets; struct { uint8_t d[8]; bool low, mine; uint32_t at; } todo[32]; int ti, to; sp_rx_t rx; uint8_t buf[SP_KEYS_LEN];
+    bool blank, other, passing, unseen; uint8_t fw, node, type; uint32_t id, boot, sec; ftag_t t[4]; bool occ[2]; uint16_t cal[4], learned[2]; uint8_t blink[2]; int keysets; struct { uint8_t d[8]; bool low, mine; uint32_t at; } todo[32]; int ti, to; sp_rx_t rx; uint8_t buf[SP_DOWN_MAX];
 } board_t;
 static board_t ch[2][SP_CHAIN_MAX];
 static int len_[2], drop, frames, programmed, cloned;
@@ -52,6 +53,23 @@ static void up_msg(board_t *b, uint8_t type, const uint8_t *p, int n)
     sp_tx_begin(&t, type, p, (uint16_t)n);
     while ((k = sp_tx_next(&t, d)) > 0) up(SP_ID(SP_K_MSG_UP, b->node), false, d, k);
 }
+// Writing on a tag: what came, and what the board says of it. wsilent: it says nothing, wslow: only that it has it.
+static struct { int n, len; sp_write_t h; uint8_t d[SP_WRITE_MAX]; } wr; static uint8_t wresult; static bool wsilent, wslow; static uint8_t dump[SP_TAG_HDR + SP_TAG_DATA_MAX]; static int dump_n;
+static void write_msg(board_t *b, int n)
+{
+    sp_write_t h;
+    if (wsilent || b->fw < SP_BAY_FW_WRITE) { wr.n++; return; }
+    CHECK(sp_write_unpack(b->buf, (size_t)n, &h));
+    wr.n++; wr.h = h; wr.len = n - SP_WRITE_HDR; memcpy(wr.d, b->buf + SP_WRITE_HDR, (size_t)wr.len);
+    uint8_t m[SP_WROTE_LEN] = {h.uid_len};
+    memcpy(m + 1, h.uid, 8);
+    m[9] = SP_W_TAKEN; up_msg(b, SP_MSG_WROTE, m, sizeof(m));
+    if (wslow) return;
+    bool here = false;
+    for (int k = 0; k < 4; k++) here |= b->t[k].in && b->t[k].len == h.uid_len && !memcmp(b->t[k].uid, h.uid, h.uid_len);
+    if (here && h.flags & SP_WRITE_DUMP) up_msg(b, SP_MSG_DUMP, dump, dump_n);
+    m[9] = here ? wresult : SP_W_GONE; up_msg(b, SP_MSG_WROTE, m, sizeof(m));
+}
 static bool dio_low(int c, int i) { return i == 0 ? sel[c] : ch[c][i - 1].passing && !ch[c][i - 1].blank; }
 static bool alive(const board_t *b) { return power && !b->blank && !b->other && now_ms() > b->boot; }
 static void b_ack(board_t *b, uint8_t c, uint8_t r, uint8_t a)
@@ -62,6 +80,7 @@ static void tag_msg(board_t *b, ftag_t *t, int units)
     sp_tag_t h = {.type = t->len == 4 ? SP_TAG_MIFARE_CLASSIC : SP_TAG_NTAG, .uid_len = t->len, .units = (uint8_t)units, .ok = 0xFFFF};
     if (t->len == 4 && units == 16 && poor_reads) { poor_reads--; h.ok = 0xFFFC; }
     int n = t->len == 4 ? 768 : 540;
+    if (t->len == 8) { h.type = SP_TAG_ISO15693; n = 320; h.units = 80; static const uint8_t cc[8] = {0xE1, 0x40, 0x28, 1, 3}; memcpy(m + SP_TAG_HDR, cc, 8); }
     if (t->len == 7) {
         m[SP_TAG_HDR + 12] = 0xE1; m[SP_TAG_HDR + 14] = 0x3E;                // an NTAG215
         if (poor_reads) { poor_reads--; h.units = 1; n = 4; }
@@ -100,7 +119,7 @@ static void run_boards(void)
             n++;
             if (!t->seen) {
                 uint8_t m[SP_TAG_HDR];
-                sp_tag_t h = {.type = t->len == 4 ? SP_TAG_MIFARE_CLASSIC : SP_TAG_NTAG, .uid_len = t->len};
+                sp_tag_t h = {.type = t->len == 4 ? SP_TAG_MIFARE_CLASSIC : t->len == 8 ? SP_TAG_ISO15693 : SP_TAG_NTAG, .uid_len = t->len};
                 memcpy(h.uid, t->uid, 8);
                 sp_tag_pack(&h, m); up_msg(b, SP_MSG_TAG_SEEN, m, sizeof(m)); t->seen = true;
             }
@@ -166,7 +185,9 @@ bool bus_send(uint32_t id, const uint8_t *d, int n)
         if (!alive(b) || (!mine && SP_NODE(id))) continue;
         if (SP_KIND(id) == SP_K_MSG_DOWN) {
             b->rx.buf = b->buf; b->rx.cap = sizeof(b->buf);
-            if (mine && sp_rx_frame(&b->rx, d, n) && b->rx.type == SP_MSG_KEYS)
+            if (!mine || !sp_rx_frame(&b->rx, d, n)) continue;
+            if (b->rx.type == SP_MSG_WRITE) write_msg(b, b->rx.len);
+            if (b->rx.type == SP_MSG_KEYS)
                 for (int k = 0; k < 4; k++) if (b->t[k].waiting && !b->t[k].sent && !memcmp(b->t[k].uid, b->buf, 4)) { CHECK(b->buf[5] == 0xAB); b->keysets++; tag_msg(b, &b->t[k], 16); }
             continue;
         }
@@ -244,13 +265,25 @@ static void site_says(cloud_result_t *r)
     r->has_left = true; r->left = (uint8_t)i.percent;
     strcpy(r->item, i.id); strcpy(r->name, i.name); strcpy(r->material, i.material); strcpy(r->info.brand, i.brand); r->has_color = true; r->g = i.g;
 }
+static int contents; static enum { SITE_OLD, SITE_ONE, SITE_MANY } writes_for;      // old: HTTP 404
+static void site_contents(const lk_act_t *a, lk_answer_t *o)
+{
+    contents++;
+    const char *j = writes_for == SITE_ONE ? a->use[0] ? "{\"do\":\"write\",\"chip\":\"iso15693\",\"write\":{\"first\":0,\"last\":1,\"hex\":\"E140280103000000\"},\"say\":\"Written.\"}" : "{\"do\":\"choose\",\"chip\":\"iso15693\",\"choices\":[{\"for\":\"prusa\",\"name\":\"Prusa printers\"}]}"
+                  : a->use[0] ? "{\"do\":\"write\",\"chip\":\"ntag\",\"write\":{\"first\":4,\"last\":4,\"hex\":\"7B00650000000000\"},\"say\":\"Written.\"}" : "{\"do\":\"choose\",\"chip\":\"ntag\",\"choices\":[{\"for\":\"openspool\",\"name\":\"Snapmaker U1\"},{\"for\":\"anycubic\",\"name\":\"Anycubic ACE\"}]}";
+    if (writes_for == SITE_OLD) { o->said = LA_NOT_YET; return; }
+    cJSON *k = cJSON_Parse(j);
+    CHECK(contents_read(k, &o->contents));
+    cJSON_Delete(k);
+}
 bool tags_ask(const lk_act_t *a)
 {
     CHECK(!held);
     lk_answer_t *o = held = calloc(1, sizeof(*o));
     unsigned f = 0; sscanf(a->uid, "%2x", &f);
-    o->to = last = *a;
+    o->to = *a; if (a->what != LKA_CONTENTS) last = *a;
     if (a->what == LKA_CHOICES) { choices++; item_page_t *p = &o->page; p->paged = true; p->total = 60; p->from = a->from; for (p->n = 0; p->n < gave; p->n++) p->item[p->n] = item_of((const char *[]){"a1", "b2", "c3"}[p->n]); return true; }
+    if (a->what == LKA_CONTENTS) { site_contents(a, o); return true; }
     linked++;
     const char *was = on_item((uint8_t)f);
     if (a->item[0] && was[0] && strcmp(was, a->item) && !a->move) { o->said = LA_ON_OTHER; o->has_item = true; o->item = item_of(was); return true; }
@@ -308,6 +341,84 @@ static void changed(const char *json)                   // as the message from n
     cJSON_Delete(o);
 }
 
+// What a tag is written for: only what its chip takes, by the board that has it, and the link stands whatever comes of it.
+static void link_to(int s, const char *item) { shelf_do(SHELF_OFFER, s, 0); run(1); shelf_link_pick(item); run(1); }
+static void writing_tags(void)
+{
+    shelf(2, 0); links = true; nameless = 0x90; memset(on, 0, sizeof(on)); writes_for = SITE_ONE; boot(); run(5); int c0 = contents;
+    // ISO 15693, one thing it can be for. The bytes arrive whole, for that tag only.
+    put_in(0, 0, 0, 0xA1, 8); run(20); link_to(1, "a1"); CHECK(lk()->state == LK_WRITE && lk()->what.n == 1 && !wr.n);
+    int p = posts; shelf_do(SHELF_YES, 0, 0); run(2); CHECK(lk()->state == LK_DONE && !strcmp(lk()->why, "Written.") && wr.n == 1 && wr.len == 8 && wr.d[1] == 0x40 && !wr.h.flags && !wr.h.first && wr.h.last == 1 && wr.h.uid_len == 8 && wr.h.uid[0] == 0xA1);
+    run(25); CHECK(posts == p + 1 && !strcmp(slot(1)->name, "Own a1") && lk()->state == LK_IDLE);      // nuvoxel.com is told what it says now, and it is still found by its ID
+    // NTAG: what this site has to say is for the other chip, so nothing is offered. Then a site that knows.
+    take(0, 0, 0); run(5); put_in(0, 0, 0, 0xA2, 7); run(20); wr.n = 0; link_to(1, "a1"); CHECK(lk()->state == LK_DONE && !wr.n); shelf_do(SHELF_NO, 0, 0); run(1);
+    writes_for = SITE_MANY; shelf_link(1, "b2", true); run(1); CHECK(lk()->state == LK_WRITE && lk()->what.n == 2); shelf_link_for("prusa"); run(1); CHECK(lk()->state == LK_WRITE && !wr.n); shelf_link_for("anycubic"); run(2); CHECK(lk()->state == LK_DONE && wr.n == 1 && wr.h.first == 4 && wr.d[0] == 0x7B);
+    // MIFARE Classic: not even asked.
+    shelf_do(SHELF_NO, 0, 0); take(0, 0, 0); run(5); c0 = contents; wr.n = 0; put_in(0, 0, 0, 0xA4, 4); run(20); link_to(1, "c3"); CHECK(lk()->state == LK_DONE && contents == c0 && !wr.n && !strcmp(on_item(0xA4), "c3"));
+    // A board too old for it: neither. A site too old: asked once, nothing said.
+    shelf_do(SHELF_NO, 0, 0); ch[0][1].fw = SP_BAY_FW_WRITE - 1; s_card[1].fw = SP_BAY_FW_WRITE - 1; put_in(0, 1, 0, 0xA5, 7); run(20); link_to(3, "c3"); CHECK(lk()->state == LK_DONE && !lk()->why[0] && contents == c0 && !wr.n); ch[0][1].fw = SP_BAY_FW; s_card[1].fw = SP_BAY_FW;
+    shelf_do(SHELF_NO, 0, 0); writes_for = SITE_OLD; run(1); shelf_link(3, "b2", true); run(1); CHECK(lk()->state == LK_DONE && !lk()->why[0] && contents == c0 + 1);
+    // Something on it, as the board finds: left, and said. The link stands.
+    shelf_do(SHELF_NO, 0, 0); writes_for = SITE_MANY; wresult = SP_W_NOT_BLANK; run(1); shelf_link(3, "a1", true); run(1); shelf_link_for("openspool"); run(2); CHECK(lk()->state == LK_DONE && strstr(lk()->why, "left as it is") && !lk()->retry && !strcmp(on_item(0xA5), "a1") && slot(3)->use == TU_LINKED);
+    // Lifted out meanwhile: gone. Again, with it back.
+    shelf_do(SHELF_NO, 0, 0); wresult = SP_W_OK; run(1); shelf_link(3, "b2", true); run(1); wr.n = 0; ch[0][1].t[0].in = false; ch[0][1].occ[0] = false; shelf_link_for("openspool"); run(2); CHECK(lk()->state == LK_DONE && lk()->retry && !strcmp(on_item(0xA5), "b2"));
+    put_in(0, 1, 0, 0xA5, 7); run(3); shelf_do(SHELF_YES, 0, 0); run(2); CHECK(lk()->state == LK_DONE && !lk()->retry && !strcmp(lk()->why, "Written."));
+    // The board says nothing: sent again a few times, then said so. It has it but never ends: that too ends.
+    shelf_do(SHELF_NO, 0, 0); run(1); wsilent = true; wr.n = 0; shelf_link(3, "a1", true); run(1); shelf_link_for("openspool"); run(3); CHECK(lk()->state == LK_WRITING && wr.n == 2); run(6); CHECK(lk()->state == LK_DONE && lk()->retry && wr.n == WRITE_TRIES); wsilent = false;
+    wslow = true; wr.n = 0; shelf_do(SHELF_YES, 0, 0); run(20); CHECK(lk()->state == LK_WRITING && wr.n == 1); run(28); CHECK(lk()->state == LK_DONE && lk()->retry && !s_wr.on); wslow = false; shelf_do(SHELF_NO, 0, 0); run(1);
+
+    // A second tag that came with the spool is offered without turning it: only if it can be nobody else's.
+    shelf(2, 0); memset(on, 0, sizeof(on)); writes_for = SITE_OLD; boot(); run(40);
+    put_in(0, 0, 0, 0xB1, 7); ch[0][0].t[1] = (ftag_t){.uid = {0xB2, 2, 3, 4}, .len = 7, .in = true, .slot = 0}; run(20); linked = 0; char first[17]; strcpy(first, slot(1)->uid); link_to(1, "a1"); run(1);
+    CHECK(lk()->state == LK_DONE && lk()->more[0] && strcmp(lk()->more, first) && linked == 1); shelf_do(SHELF_YES, 0, 0); run(2); CHECK(!strcmp(on_item(0xB1), "a1") && !strcmp(on_item(0xB2), "a1")); shelf_do(SHELF_NO, 0, 0);
+    for (int why = 0; why < 3; why++) {                     // another board hears it; a neighbor went in just then; the slot beside is full
+        shelf(2, 0); memset(on, 0, sizeof(on)); boot(); run(40);
+        put_in(0, 0, 0, 0xB1, 7); ch[0][0].t[1] = (ftag_t){.uid = {0xB2, 2, 3, 4}, .len = 7, .in = true, .slot = 0};
+        if (!why) ch[0][1].t[0] = ch[0][0].t[1]; else ch[0][why == 1].occ[1] = true;
+        run(20); linked = 0; link_to(1, "a1"); run(10); CHECK(lk()->state == LK_DONE && !lk()->more[0] && linked <= 1); shelf_do(SHELF_NO, 0, 0); run(1);
+    }
+}
+
+// The test tool: a pattern on a blank tag, and what became of it.
+static tag_test_t TT;
+static cJSON *check_tag(int s, const char *uid) { shelf_tag_test(s, uid, false); run(2); shelf_tag_tested(&TT); CHECK(TT.step == TT_DONE && !TT.write); cJSON *o = cJSON_CreateObject(); tag_test_compare(&TT.t, TT.data, TT.n, o); return o; }
+static int num(const cJSON *o, const char *k) { const cJSON *n = cJSON_GetObjectItem(o, k); return cJSON_IsNumber(n) ? n->valueint : cJSON_IsArray(n) ? cJSON_GetArraySize(n) : -1; }
+static uint8_t *dumped_tag(uint8_t type, const uint8_t *uid, int len, int units, int bytes, uint16_t ok)
+{
+    sp_tag_t h = {.type = type, .uid_len = (uint8_t)len, .units = (uint8_t)units, .ok = ok};
+    memcpy(h.uid, uid, (size_t)len); memset(dump, 0, sizeof(dump)); sp_tag_pack(&h, dump); dump_n = SP_TAG_HDR + bytes;
+    return dump + SP_TAG_HDR;
+}
+static void testing_tags(void)
+{
+    shelf(2, 0); memset(on, 0, sizeof(on)); boot(); run(5); put_in(0, 0, 0, 0xC1, 7); run(20); wr.n = 0;
+    // Only that tag, in that slot.
+    shelf_tag_test(1, "C1020304000001", true); run(1); shelf_tag_tested(&TT); CHECK(TT.step == TT_FAILED && !wr.n); shelf_tag_test(3, "C1020304000000", true); run(1); shelf_tag_tested(&TT); CHECK(TT.step == TT_FAILED && !wr.n);
+    shelf_tag_test(1, "C1020304000000", true); run(2); shelf_tag_tested(&TT); CHECK(TT.step == TT_DONE && TT.write && wr.n == 1 && wr.h.flags == SP_WRITE_PATTERN && !wr.len && lk()->state == LK_IDLE);      // never with leave to replace
+    wresult = SP_W_NOT_BLANK; shelf_tag_test(1, "C1020304000000", true); run(2); shelf_tag_tested(&TT); CHECK(TT.step == TT_FAILED && strstr(TT.why, "blank")); wresult = SP_W_OK;
+    s_card[0].fw = SP_BAY_FW_WRITE - 1; ch[0][0].fw = SP_BAY_FW_WRITE - 1; wr.n = 0; shelf_tag_test(1, "C1020304000000", true); run(1); shelf_tag_tested(&TT); CHECK(TT.step == TT_FAILED && !wr.n); s_card[0].fw = ch[0][0].fw = SP_BAY_FW;
+    // NTAG215, as written; then a page cleared, one changed, and a lock bit set.
+    static const uint8_t u7[7] = {0xC1, 2, 3, 4}; uint8_t *d = dumped_tag(SP_TAG_NTAG, u7, 7, 135, 540, 0);
+    d[12] = 0xE1; d[14] = 0x3E; d[131 * 4 + 3] = 0xFF; for (int u = 4; u < 130; u++) sp_pattern((uint8_t)u, d + u * 4);
+    cJSON *o = check_tag(1, "C1020304000000"); CHECK(num(o, "blocks") == 124 + 0 || num(o, "blocks") == 126); CHECK(num(o, "same") == num(o, "blocks") && !num(o, "differs") && cJSON_IsTrue(cJSON_GetObjectItem(o, "readWhole")) && !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(o, "chip")), "NTAG215")); cJSON_Delete(o);
+    memset(d + 16, 0, 4); d[21] ^= 1; d[10] = 1;
+    boot(); run(30);                                        // nothing was kept for it
+    o = check_tag(1, "C1020304000000"); CHECK(num(o, "cleared") == 1 && num(o, "changed") == 1 && num(o, "differs") == 3); CHECK(num(cJSON_GetArrayItem(cJSON_GetObjectItem(o, "differs"), 0), "block") == 4 && num(cJSON_GetArrayItem(cJSON_GetObjectItem(o, "differs"), 2), "settings") == 2); cJSON_Delete(o);
+    // ISO 15693.
+    take(0, 0, 0); run(5); put_in(0, 0, 0, 0xC2, 8); run(20); static const uint8_t u8_[8] = {0xC2, 2, 3, 4};
+    d = dumped_tag(SP_TAG_ISO15693, u8_, 8, 80, 320, 0); d[0] = 0xE1; d[1] = 0x40; d[2] = 0x28; for (int u = 1; u < 79; u++) sp_pattern((uint8_t)u, d + u * 4);
+    o = check_tag(1, "C202030400000000"); CHECK(num(o, "blocks") == 78 && num(o, "same") == 78 && !num(o, "differs")); cJSON_Delete(o);
+    // MIFARE Classic: a block cleared, a sector that no longer opens, and one whose settings changed.
+    take(0, 0, 0); run(5); put_in(0, 0, 0, 0xC3, 4); run(20); static const uint8_t u4[4] = {0xC3, 2, 3, 4};
+    d = dumped_tag(SP_TAG_MIFARE_CLASSIC, u4, 4, 16, SP_DUMP_CLASSIC, 0xFFFF);
+    for (int s = 0; s < 16; s++) { for (int k = s ? 0 : 1; k < 3; k++) for (int i = 0; i < 4; i++) sp_pattern((uint8_t)((s * 4 + k) * 4 + i), d + (s * 3 + k) * 16 + i * 4); static const uint8_t a[4] = {0xFF, 7, 0x80, 0x69}; memcpy(d + 768 + s * 4, a, 4); }
+    d[832] = d[833] = 0xFF;
+    o = check_tag(1, "C3020304"); CHECK(num(o, "blocks") == 47 && num(o, "same") == 47 && !num(o, "differs") && !num(o, "closedSectors")); cJSON_Delete(o);
+    memset(d + 16, 0, 16); d[833] = 0x7F; dump[SP_TAG_HDR + 768 + 4] = 0x0F;
+    o = check_tag(1, "C3020304"); CHECK(num(o, "blocks") == 44 && num(o, "cleared") == 1 && num(o, "differs") == 2 && num(o, "closedSectors") == 1 && cJSON_GetArrayItem(cJSON_GetObjectItem(o, "closedSectors"), 0)->valueint == 15); cJSON_Delete(o);
+    links = false; nameless = 0;
+}
+
 static void own_tags(void)
 {
     // nuvoxel.com does not say yet what tags are on: nothing is offered, nothing asked, nothing kept.
@@ -324,9 +435,9 @@ static void own_tags(void)
     CHECK(choices == 4 && !strcmp(last.brand, "b-1") && !strcmp(last.color, "brown") && last.from == 24 && last.board == ch[0][0].id && !strcmp(last.uid, "91020304000000")); CHECK(lk()->state == LK_CHOICES && lk()->page.from == 24 && !lk()->busy);
     int p = posts; shelf_link_pick("zz"); run(1); CHECK(lk()->state == LK_CHOICES); shelf_link_pick("b2"); run(1);
     CHECK(slot(1)->use == TU_LINKED && !strcmp(slot(1)->name, "Own b2") && !strcmp(slot(1)->material, "PETG") && !strcmp(slot(1)->info.brand, "Polymaker") && slot(1)->has_color && slot(1)->g == 'b');
-    CHECK(lk()->state == LK_SIDE && posts == p);
+    CHECK(lk()->state == LK_DONE && !lk()->why[0] && !lk()->more[0] && posts == p); shelf_do(SHELF_YES, 0, 0); run(1); CHECK(lk()->state == LK_SIDE);      // one is enough; another when asked for
     // Turned around: the slot is empty for a while, then another new tag is on the same spool.
-    take(0, 0, 0); run(12); CHECK(slot(1)->state == SL_EMPTY && lk()->state == LK_SIDE); put_in(0, 0, 0, 0x92, 7); run(14); CHECK(!strcmp(on_item(0x92), "b2") && linked == 2); run(8);
+    take(0, 0, 0); run(12); CHECK(slot(1)->state == SL_EMPTY && lk()->state == LK_SIDE); put_in(0, 0, 0, 0x92, 7); run(14); CHECK(!strcmp(on_item(0x92), "b2") && linked == 2); run(20);
     CHECK(lk()->state == LK_IDLE && !strcmp(slot(1)->name, "Own b2") && !strcmp(slot(1)->uid, "92020304000000")); CHECK(!slot(1)->clash);
     // Kept over a restart, without asking again.
     p = posts; boot(); run(30); CHECK(posts == p && !strcmp(slot(1)->name, "Own b2") && slot(1)->use == TU_LINKED && !strcmp(slot(1)->item, "b2") && slot(1)->g == 'b' && !strcmp(slot(1)->info.brand, "Polymaker"));
@@ -339,12 +450,12 @@ static void own_tags(void)
 
     // The spool goes into the slot beside it to be turned. One put there while it stays is not its.
     take(0, 0, 1); run(5); put_in(0, 0, 0, 0x92, 7); run(20); linked = 0; shelf_do(SHELF_SIDE, 1, 0); run(2); CHECK(lk()->state == LK_SIDE);
-    put_in(0, 0, 1, 0x94, 7); run(20); CHECK(!linked && !on_item(0x94)[0] && lk()->state == LK_SIDE); run(70); CHECK(lk()->state == LK_IDLE && !linked);
+    put_in(0, 0, 1, 0x94, 7); run(20); CHECK(!linked && !on_item(0x94)[0] && lk()->state == LK_SIDE); run(130); CHECK(lk()->state == LK_IDLE && !linked);
     take(0, 0, 1); run(5); shelf_do(SHELF_SIDE, 1, 0); run(2); take(0, 0, 0); run(4); put_in(0, 0, 1, 0x95, 7); run(12); CHECK(!strcmp(on_item(0x95), "b2") && !strcmp(slot(2)->name, "Own b2"));
-    run(10); CHECK(lk()->state == LK_IDLE);
+    run(20); CHECK(lk()->state == LK_IDLE);
 
     // Two tags on one spool that is not turned: the second answers too, and is its.
-    take(0, 0, 1); run(5); put_in(0, 0, 0, 0x96, 7); run(20); shelf_do(SHELF_OFFER, 1, 0); run(1); shelf_link_pick("a1"); run(1); CHECK(lk()->state == LK_SIDE);
+    take(0, 0, 1); run(5); put_in(0, 0, 0, 0x96, 7); run(20); shelf_do(SHELF_OFFER, 1, 0); run(1); shelf_link_pick("a1"); run(1); CHECK(lk()->state == LK_DONE); shelf_do(SHELF_YES, 0, 0); run(1); CHECK(lk()->state == LK_SIDE);
     ch[0][0].t[1] = (ftag_t){.uid = {0x97, 2, 3, 4}, .len = 7, .in = true, .slot = 0}; run(25); CHECK(!strcmp(on_item(0x97), "a1") && !strcmp(on_item(0x96), "a1")); run(5); CHECK(!s_view->bay[0].unplaced);
 
     // The other side is on another spool: asked, and no is no.
@@ -682,7 +793,7 @@ int main(void)
     no_color = true; take(0, 0, 0); run(5); put_in(0, 0, 0, 0x53, 7); run(10); CHECK(!slot(1)->looked_up); run(20); CHECK(slot(1)->looked_up && !last_color.have); no_color = false;
     uint32_t dark[4] = {5, 5, 5, 5}; PAINT(0, dark); shelf_do(SHELF_WHITE, 1, 0); run(5); CHECK(!slot(1)->white_taught && strstr(s_view->note, "too dark"));
 
-    own_tags();
+    own_tags(); writing_tags(); testing_tags();
 
     // A bad cable: one frame in 150 is lost, both ways. It still ends up right, every time.
     for (int k = 0; k < 20; k++) {

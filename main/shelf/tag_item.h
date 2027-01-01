@@ -49,6 +49,21 @@ typedef struct {
     item_filter_t by_brand[BRANDS_MAX], by_color[COLORS_MAX];
 } item_page_t;
 
+// What nuvoxel.com says a tag of one's own can be written for, or what to write (POST /api/v1/shelf/tags/contents).
+#define CONTENTS_MAX  320                    // SP_WRITE_MAX
+#define CHOICES_MAX   4
+typedef struct {
+    enum { TC_NOTHING = 0, TC_CHOOSE, TC_WRITE, TC_ASK } what;
+    char    chip[12];                        // "iso15693" or "ntag": only for a tag of that kind
+    int     n;
+    struct { char key[16], name[24], note[56]; } choice[CHOICES_MAX];
+    char    holds[64];                       // what is on it now and would be replaced, "" nothing
+    char    say[200];                        // for the screen
+    uint8_t first, last;
+    int     len;
+    uint8_t data[CONTENTS_MAX];
+} tag_contents_t;
+
 typedef struct { uint8_t len, b[8]; } tag_uid_t;
 #define TAG_UIDS_MAX 48                      // in one message
 
@@ -62,5 +77,6 @@ bool      item_read(const struct cJSON *o, spool_item_t *out);    // false: not 
 int       items_read(const struct cJSON *o, spool_item_t *out, int max);   // {"items": [...]}; -1: not a list
 bool      page_read(const struct cJSON *o, item_page_t *out);   // but not the filters it was asked for; false: no list
 int       uids_read(const struct cJSON *o, tag_uid_t *out, int max);       // {"v": 1, "uids": [...]}, without what is no ID
+bool      contents_read(const struct cJSON *o, tag_contents_t *out);    // false: not an answer
 // What a tag says of its filament (info, material) once it is known to be on this spool: only what is about it stays.
 void      item_info(const spool_item_t *i, const char *material, spool_info_t *info);

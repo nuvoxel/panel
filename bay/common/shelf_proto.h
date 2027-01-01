@@ -10,8 +10,9 @@ extern "C" {
 
 #define SP_BITRATE        250000
 #define SP_VERSION        1          // a card with another protocol version is flashed, not talked to
-#define SP_BAY_FW         36          // the bay firmware's version: raise it with every change to the bay code
+#define SP_BAY_FW         37          // the bay firmware's version: raise it with every change to the bay code
 #define SP_BAY_FW_LATCH   27          // from here on a board looks at its DIO wire the moment a command comes, not when it gets to it
+#define SP_BAY_FW_WRITE   37          // from here on it takes SP_MSG_WRITE
 
 // ── Identifiers ──────────────────────────────────────────────────────────────
 // 11-bit: kind (6 bits) then node (5 bits). Node 0 is every card; 1-12 are the bays
@@ -113,6 +114,11 @@ enum {
                                // SP_CMD_SIGNAL: {SP_TUNE_* as the chip has them, load as u16, listens with noise, calls answered,
                                // then per tag held its id[4], picks}
     SP_MSG_TOF       = 0x0B,   // up: {slot, 0, its first SP_TOF_REGS registers, then SP_TOF_DATA results as u16} of one reading
+    SP_MSG_WRITE     = 0x0C,   // down: sp_write_t header, then the data: write that on the one tag with this id
+    SP_MSG_WROTE     = 0x0D,   // up: {uid_len, uid[8], SP_W_*}: SP_W_TAKEN as soon as it came, then how it went. The tag is
+                               // read again after it, and comes as SP_MSG_TAG
+    SP_MSG_DUMP      = 0x0E,   // up, after an SP_WRITE_DUMP: as SP_MSG_TAG, all of it. Of a MIFARE Classic, with the factory's key and
+                               // no other: 16 x 3 blocks, then the 4 bytes of each sector's settings, then the sectors that opened (2)
     SP_MSG_TAG_SEEN  = 0x07,   // up: sp_tag_t header, as soon as a tag is there. SP_MSG_TAG follows
                                // once it was read, which takes long, and a locked one never is
 };
@@ -151,6 +157,24 @@ typedef struct {
 #define SP_MSG_MAX        (SP_TAG_HDR + SP_TAG_DATA_MAX)
 void sp_tag_pack(const sp_tag_t *t, uint8_t d[SP_TAG_HDR]);
 bool sp_tag_unpack(const uint8_t *d, size_t n, sp_tag_t *t);
+
+// Writing on a tag (tag_write.h). Nothing is written but the data given: no lock, no password.
+enum { SP_W_OK = 0, SP_W_TAKEN = 1, SP_W_ARG = 2, SP_W_GONE = 3,      // GONE: it did not answer, and nothing was written
+       SP_W_NOT_BLANK = 4, SP_W_LOCKED = 5, SP_W_SMALL = 6, SP_W_OTHER = 7,        // OTHER: not a kind it knows how to write
+       SP_W_REFUSED = 8, SP_W_PART = 9 };   // REFUSED: the tag took nothing; PART: begun and not finished, and it reads as empty
+#define SP_WRITE_MAX      320
+#define SP_WRITE_REPLACE  0x01            // whatever is on it. Without this only a blank one is written
+#define SP_WRITE_PATTERN  0x02            // a test: no data, but sp_pattern on all of a blank tag, its first unit and its settings kept
+#define SP_WRITE_DUMP     0x04            // a test: nothing is written; the whole tag is sent
+#define SP_DUMP_CLASSIC   (768 + 64 + 2)
+void sp_pattern(int unit, uint8_t b[4]);  // what the test puts in each 4 bytes; of a MIFARE Classic, 4 units a block
+#define SP_WRITE_MS       20000           // it waits this long for the tag to answer
+typedef struct { uint8_t uid_len, uid[8], flags, first, last; } sp_write_t;    // the first unit (4 bytes) of the data, and the one written last
+#define SP_WRITE_HDR      12
+#define SP_WROTE_LEN      10
+#define SP_DOWN_MAX       (SP_WRITE_HDR + SP_WRITE_MAX)
+void sp_write_pack(const sp_write_t *w, uint8_t d[SP_WRITE_HDR]);
+bool sp_write_unpack(const uint8_t *d, size_t n, sp_write_t *w);
 
 uint16_t sp_crc16(const uint8_t *p, size_t n);
 

@@ -9,6 +9,7 @@
 #include "anticoll.h"
 #include "bay.h"
 #include "shelf_proto.h"
+#include "tag_write.h"
 #include <PN5180ISO14443.h>
 #include <PN5180ISO15693.h>
 #include <SPI.h>
@@ -277,13 +278,15 @@ static bool auth(const Tag &t, uint8_t block, const uint8_t *key)
     return ok;
 }
 
+static uint8_t s_as = SP_MSG_TAG;          // what a tag that was read is sent as
+
 static void send_tag(const Tag &t, uint8_t units, uint16_t ok, uint16_t bytes)
 {
     sp_tag_t h = {};
     h.type = t.type; h.uid_len = t.len; h.sak = t.sak; h.units = units; h.ok = ok;
     memcpy(h.uid, t.uid, 8);
     sp_tag_pack(&h, s_msg);
-    send_msg(SP_MSG_TAG, s_msg, SP_TAG_HDR + bytes);
+    send_msg(s_as, s_msg, SP_TAG_HDR + bytes);
     char u[17];
     text_uid(t, u);
     logf(units ? "tag %s read, %d parts" : "tag %s: only its id could be read", u, units);
@@ -403,6 +406,114 @@ static bool read_v(const Tag &t)
     }
     if (n) send_tag(t, (uint8_t)n, 0, (uint16_t)(n * 4));
     return n > 0;
+}
+
+// ── writing (tag_write.h) ────────────────────────────────────────────────────
+// One at a time, when the tag it is for answers.
+static uint8_t s_job[SP_DOWN_MAX];
+static uint16_t s_job_n;
+static uint32_t s_job_at;
+static bool s_writing;
+
+static void wrote(int result)
+{
+    uint8_t m[SP_WROTE_LEN];
+    memcpy(m, s_job, 9);
+    m[9] = (uint8_t)result;
+    send_msg(SP_MSG_WROTE, m, sizeof(m));
+}
+void tags_write(const uint8_t *m, uint16_t n)
+{
+    sp_write_t w;
+    if (!sp_write_unpack(m, n, &w) || (s_writing && memcmp(s_job, m, 9))) return;
+    if (!s_writing) { memcpy(s_job, m, n); s_job_n = n; s_job_at = millis(); }      // else it was asked again: it is at it
+    wrote(SP_W_TAKEN);
+}
+
+static bool nt_read(void *ctx, int page, uint8_t b[4])
+{
+    uint8_t all[16];
+    if (!read_pages(*(Tag *)ctx, page, all, 8)) return false;
+    memcpy(b, all, 4);
+    return true;
+}
+static bool nt_write(void *ctx, int page, const uint8_t b[4])
+{
+    const uint8_t c[6] = {0xA2, (uint8_t)page, b[0], b[1], b[2], b[3]};
+    uint32_t st;
+    bool said = talk(A, c, 6, 0, 10, &st);  // its answer is 4 bits with no checksum: reading it back says more
+    if (!said) pick(*(Tag *)ctx);
+    return said;
+}
+static bool v_read(void *ctx, int block, uint8_t b[4])
+{
+    for (int k = 0; k < 10 && !PN5180::failStage; k++) { service(); if (V.readSingleBlock(((Tag *)ctx)->uid, (uint8_t)block, b, 4) == ISO15693_EC_OK) return true; }
+    return false;
+}
+static bool v_write(void *ctx, int block, const uint8_t b[4])
+{
+    uint8_t c[15] = {0x22, 0x21};
+    uint32_t st;
+    memcpy(c + 2, ((Tag *)ctx)->uid, 8);
+    c[10] = (uint8_t)block;
+    memcpy(c + 11, b, 4);
+    return talk(V, c, sizeof(c), 0, 30, &st);
+}
+static bool mc_there(void *ctx) { return pick_either(*(Tag *)ctx) || pick_either(*(Tag *)ctx); }
+static bool mc_open(void *ctx, int sector)
+{
+    Tag &t = *(Tag *)ctx;
+    for (int k = 0; k < 6 && !PN5180::failStage; k++) if (pick_either(t) && auth(t, (uint8_t)(sector * 4), DEFAULT_KEY)) return true;
+    return false;
+}
+static bool mc_read(void *, int block, uint8_t b[16]) { return read_block((uint8_t)block, b); }
+static bool mc_write(void *, int block, const uint8_t b[16]) { return A.mifareBlockWrite16((uint8_t)block, b) == 0x0A; }
+
+static void write_tag(Tag &t, const sp_write_t &w)
+{
+    const bool v = t.type == SP_TAG_ISO15693;
+    int r = SP_W_OTHER;
+    s_writing = true;
+    if (t.type == SP_TAG_MIFARE_CLASSIC) {
+        const tw_classic_t io = {mc_there, mc_open, mc_read, mc_write, &t};
+        uint16_t whole;
+        if ((t.sak & 0x7F) != 0x08) r = SP_W_OTHER;         // only the 1K
+        else if (w.flags & SP_WRITE_PATTERN) r = tw_classic_pattern(&io);
+        else if (w.flags & SP_WRITE_DUMP) {
+            r = tw_classic_dump(&io, s_msg + SP_TAG_HDR, &whole);
+            s_as = SP_MSG_DUMP;
+            if (r == SP_W_OK) send_tag(t, 16, whole, SP_DUMP_CLASSIC);
+        }
+    } else {
+        const tw_io_t io = {v ? v_read : nt_read, v ? v_write : nt_write, &t};
+        uint8_t uid[8], size = 0, blocks = 0;
+        memcpy(uid, t.uid, 8);
+        for (int k = 0; v && k < 5 && !size && !PN5180::failStage; k++) if (V.getSystemInfo(uid, &size, &blocks) != ISO15693_EC_OK) size = 0;
+        if (!v) pick_either(t);
+        if (v && size != 4) r = size ? SP_W_OTHER : SP_W_GONE;
+        else if (w.flags & SP_WRITE_DUMP) { s_as = SP_MSG_DUMP; r = (v ? read_v(t) : read_ntag(t)) ? SP_W_OK : SP_W_GONE; }
+        else if (w.flags & SP_WRITE_PATTERN) r = tw_pattern(&io, t.type, blocks);
+        else {
+            const tw_job_t j = {t.type, blocks, (w.flags & SP_WRITE_REPLACE) != 0, w.first, w.last, s_job + SP_WRITE_HDR, s_job_n - SP_WRITE_HDR};
+            r = tw_write(&io, &j);
+        }
+    }
+    s_as = SP_MSG_TAG;
+    s_writing = false;
+    s_job_n = 0;
+    wrote(r);
+    if (w.flags & SP_WRITE_DUMP) return;
+    s_kept.ok = 0;                         // what is on it now is to be read
+    t.step = first_step(t);
+    t.tries = t.set = 0;
+}
+static void write_due(bool v)
+{
+    sp_write_t w;
+    if (!s_job_n || !sp_write_unpack(s_job, s_job_n, &w)) return;
+    for (auto &t : s_tag)
+        if (t.used && !t.misses && (t.type == SP_TAG_ISO15693) == v && t.len == w.uid_len && !memcmp(t.uid, w.uid, t.len)) { write_tag(t, w); return; }
+    if (millis() - s_job_at > SP_WRITE_MS) { s_job_n = 0; wrote(SP_W_GONE); }
 }
 
 static void after_read(Tag &t, bool ok)
@@ -613,6 +724,7 @@ void tags_poll()
         send_seen(t);
         if (t.step == DONE) { t.step = first_step(t); t.tries = t.set = 0; }    // else it is being read already
     }
+    write_due(false);
     for (auto &t : s_tag) {
         if (!t.used || t.misses || t.step == DONE) continue;
         if (t.type == SP_TAG_MIFARE_CLASSIC) step_classic(t);
@@ -634,6 +746,7 @@ void tags_poll()
         if (!there) missed(t);
     }
     for (int i = 0; i < n; i++) if (ids[i][7] == 0xE0) found(SP_TAG_ISO15693, ids[i], 8, 0);
+    write_due(true);
     for (auto &t : s_tag)
         if (t.used && t.type == SP_TAG_ISO15693 && !t.misses && t.step != DONE) after_read(t, read_v(t));
     A.setRF_off();                         // until the next round

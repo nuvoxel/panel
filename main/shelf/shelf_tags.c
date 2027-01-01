@@ -36,27 +36,32 @@ static void ask(lk_answer_t *a, uint8_t *buf)
         snprintf(path, sizeof(path), "/api/v1/shelf/tag-choices?uid=%s&board=%08lx&side=%d&from=%u&brand=%s&color=%s", a->to.uid, (unsigned long)a->to.board, a->to.side, a->to.from, a->to.brand, a->to.color);
         st = fiq_report_http_get(path, buf, ANSWER_MAX, &n);
     } else {
+        const bool what = a->to.what == LKA_CONTENTS;
         cJSON *b = cJSON_CreateObject();
         cJSON_AddStringToObject(b, "uid", a->to.uid);
+        if (a->to.use[0]) cJSON_AddStringToObject(b, "for", a->to.use);
+        if (a->to.replace) cJSON_AddTrueToObject(b, "replace");
         if (a->to.item[0]) {
             cJSON_AddStringToObject(b, "itemId", a->to.item);
-            cJSON_AddBoolToObject(b, "move", a->to.move);
+            if (!what) cJSON_AddBoolToObject(b, "move", a->to.move);
         } else cJSON_AddNullToObject(b, "itemId");
         char *body = cJSON_PrintUnformatted(b);
         cJSON_Delete(b);
-        st = body ? fiq_report_http_post("/api/v1/shelf/tags", body, buf, ANSWER_MAX, &n) : 0;
+        st = body ? fiq_report_http_post(what ? "/api/v1/shelf/tags/contents" : "/api/v1/shelf/tags", body, buf, ANSWER_MAX, &n) : 0;
         cJSON_free(body);
     }
     cJSON *o = n && n < ANSWER_MAX ? cJSON_ParseWithLength((char *)buf, n) : NULL;
     a->said = said_of(st, o);
     if (a->to.what == LKA_CHOICES) {
         if (a->said == LA_OK && !page_read(o, &a->page)) a->said = LA_NO_ANSWER;
+    } else if (a->to.what == LKA_CONTENTS) {
+        if (a->said == LA_OK && !contents_read(o, &a->contents)) a->said = LA_NO_ANSWER;
     } else {
         a->has_item = item_read(cJSON_GetObjectItem(o, "item"), &a->item);
         if (a->said == LA_ON_OTHER && !a->has_item) a->said = LA_NO_ANSWER;
     }
     cJSON_Delete(o);
-    ESP_LOGI(TAG, "%s %s: HTTP %d, %d of %d spools", a->to.what == LKA_CHOICES ? "choices for" : a->to.item[0] ? "link" : "take off", a->to.uid, st, a->page.n, a->page.total);
+    ESP_LOGI(TAG, "%s %s: HTTP %d, %d of %d spools", a->to.what == LKA_CHOICES ? "choices for" : a->to.what == LKA_CONTENTS ? "contents for" : a->to.item[0] ? "link" : "take off", a->to.uid, st, a->page.n, a->page.total);
 }
 
 static void task(void *arg)

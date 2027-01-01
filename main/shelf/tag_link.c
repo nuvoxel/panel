@@ -1,5 +1,6 @@
 // See tag_link.h.
 #include "tag_link.h"
+#include "shelf_proto.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -7,7 +8,7 @@ const char LK_CHANGING_ID[] = "This tag changes its ID, so it can't be used";
 
 const char *lk_state_word(lk_state_t s)
 {
-    static const char *const w[] = {"idle", "looking", "choose", "saving", "on_other", "sure", "other_side", "done", "failed"};
+    static const char *const w[] = {"idle", "looking", "choose", "saving", "on_other", "sure", "other_side", "done", "failed", "write_for", "replace", "writing"};
     return (unsigned)s < sizeof(w) / sizeof(w[0]) ? w[s] : "";
 }
 
@@ -36,8 +37,29 @@ static void ask(lk_t *l, int what, const char *item, bool move)
     text_copy(l->act.uid, sizeof(l->act.uid), l->v.uid);
     text_copy(l->act.item, sizeof(l->act.item), item);
 }
-static void link_it(lk_t *l, bool move, uint32_t now) { ask(l, LKA_LINK, l->v.item.id, move); to(l, LK_LINKING, now); }
+static void link_it(lk_t *l, bool move, uint32_t now) { l->asked_more = false; ask(l, LKA_LINK, l->v.item.id, move); to(l, LK_LINKING, now); }
 static void end(lk_t *l, uint32_t now) { l->act.what = LKA_NONE; l->seq++; to(l, LK_IDLE, now); }
+// What came of it; the link stands either way.
+static void done(lk_t *l, const char *why, bool retry, uint32_t now)
+{
+    l->act.what = LKA_NONE;
+    l->seq++;
+    text_copy(l->v.why, sizeof(l->v.why), why);
+    l->v.retry = retry;
+    l->v.more[0] = 0;
+    to(l, LK_DONE, now);
+}
+static void contents(lk_t *l, const char *use, bool replace, uint32_t now)
+{
+    ask(l, LKA_CONTENTS, l->v.item.id, false);
+    if (use != l->use) text_copy(l->use, sizeof(l->use), use);
+    text_copy(l->act.use, sizeof(l->act.use), use);
+    l->act.replace = l->replace = replace;
+    l->v.why[0] = 0;
+    l->v.retry = false;
+    if (use[0]) to(l, LK_WRITING, now);
+    else l->since = now;                                     // still "Saving"
+}
 static void turn(lk_t *l, uint32_t now) { l->v.second = true; l->until = now + LK_SIDE_MS; to(l, LK_SIDE, now); }
 static void failed(lk_t *l, const char *why, uint32_t now) { l->act.what = LKA_NONE; text_copy(l->v.why, sizeof(l->v.why), why); to(l, LK_FAILED, now); }
 
@@ -91,8 +113,46 @@ static void not_looked(lk_t *l, uint32_t now)                // the list stays a
     l->since = now;
     l->version++;
 }
+void lk_use(lk_t *l, const char *key, uint32_t now)
+{
+    if (l->v.state != LK_WRITE) return;
+    for (int i = 0; i < l->v.what.n; i++) if (!strcmp(l->v.what.choice[i].key, key)) {
+        if (!l->v.what.holds[0]) { contents(l, key, false, now); return; }
+        text_copy(l->use, sizeof(l->use), key);
+        l->v.why[0] = 0;
+        to(l, LK_REPLACE, now);
+        return;
+    }
+}
+static const char STANDS[] = "The tag still finds this spool here.";
+void lk_wrote(lk_t *l, const char *uid, int result, uint32_t now)
+{
+    if (l->v.state != LK_WRITING || strcmp(uid, l->v.uid) || result == SP_W_TAKEN) return;
+    if (result == SP_W_OK) { done(l, l->v.what.say, false, now); return; }
+    const char *why = result == SP_W_GONE ? "The tag did not answer, so nothing was written on it" :
+                      result == SP_W_NOT_BLANK ? "There is something on the tag, so it was left as it is" :
+                      result == SP_W_LOCKED ? "The tag is locked, so nothing was written on it" :
+                      result == SP_W_SMALL ? "The tag is too small, so nothing was written on it" :
+                      result == SP_W_REFUSED ? "The tag does not let itself be written" :
+                      result == SP_W_PART ? "Writing on the tag stopped part way, so it reads as empty" :
+                      result < 0 ? "The shelf's board did not answer, so nothing was written on the tag" : "Nothing can be written on this kind of tag";
+    char t[sizeof(l->v.why)];
+    if (result == SP_W_PART) l->replace = true;              // what is on it now is a piece of what it was to have
+    snprintf(t, sizeof(t), "%s. %s", why, STANDS);
+    done(l, t, result < 0 || result == SP_W_GONE || result == SP_W_PART || result == SP_W_REFUSED, now);
+}
 void lk_yes(lk_t *l, uint32_t now)
 {
+    if (l->v.state == LK_WRITE && l->v.what.n == 1) { lk_use(l, l->v.what.choice[0].key, now); return; }
+    if (l->v.state == LK_REPLACE) { contents(l, l->use, true, now); return; }
+    if (l->v.state == LK_DONE && l->v.retry) { contents(l, l->use, l->replace, now); return; }
+    if (l->v.state == LK_DONE && l->v.more[0]) {
+        l->v.second = true;
+        text_copy(l->v.uid, sizeof(l->v.uid), l->v.more);
+        link_it(l, false, now);
+        return;
+    }
+    if (l->v.state == LK_DONE) { l->v.why[0] = 0; turn(l, now); return; }
     if (l->v.state == LK_ON_OTHER) link_it(l, true, now);
     else if (l->v.state == LK_SURE) link_it(l, false, now);
 }
@@ -102,7 +162,35 @@ void lk_no(lk_t *l, uint32_t now)
         text_copy(l->skip, sizeof(l->skip), l->v.uid);
         l->v.why[0] = 0;
         turn(l, now);
-    } else if (l->v.state != LK_IDLE) end(l, now);
+    } else if (l->v.state == LK_WRITE || l->v.state == LK_REPLACE) done(l, "", false, now);      // it is linked all the same
+    else if (l->v.state != LK_IDLE) end(l, now);
+}
+
+// What the tag can be for, or what to write on it. Nothing of it touches the link.
+static void answer_contents(lk_t *l, const lk_answer_t *a, uint32_t now)
+{
+    const tag_contents_t *c = &a->contents;
+    const bool first = l->v.state == LK_LINKING;             // nobody asked for it yet: without an answer there is nothing to say
+    char t[sizeof(l->v.why)];
+    if (a->said != LA_OK) {
+        snprintf(t, sizeof(t), "nuvoxel.com did not answer, so nothing was written on the tag. %s", STANDS);
+        done(l, first ? "" : t, !first, now);
+        return;
+    }
+    // Only what is for the chip that is really there.
+    bool ours = a->chip[0] && !strcmp(c->chip, a->chip);
+    if (c->what == TC_CHOOSE && first && ours) { l->v.what = *c; to(l, LK_WRITE, now); return; }
+    if (c->what == TC_WRITE && !first && ours) {
+        l->v.what = *c;
+        bool replace = l->replace;
+        ask(l, LKA_WRITE, l->v.item.id, false);
+        l->act.replace = replace;
+        l->version++;
+        return;
+    }
+    if (c->what == TC_ASK && !first && !l->replace && a->chip[0]) { text_copy(l->v.why, sizeof(l->v.why), c->say); to(l, LK_REPLACE, now); return; }
+    snprintf(t, sizeof(t), "Nothing was written on the tag. %s", STANDS);
+    done(l, c->what == TC_NOTHING ? c->say : first ? "" : t, false, now);
 }
 
 void lk_answer(lk_t *l, const lk_answer_t *a, uint32_t now)
@@ -118,15 +206,16 @@ void lk_answer(lk_t *l, const lk_answer_t *a, uint32_t now)
         to(l, LK_CHOICES, now);
         return;
     }
+    if (a->to.what == LKA_CONTENTS && (l->v.state == LK_LINKING || l->v.state == LK_WRITING)) { answer_contents(l, a, now); return; }
     if (a->to.what != LKA_LINK || l->v.state != LK_LINKING) return;
     switch (a->said) {
     case LA_OK:
         if (!a->to.item[0]) { end(l, now); return; }         // taken off
         if (a->has_item) l->v.item = a->item;
         l->v.why[0] = 0;
-        if (l->v.second) { to(l, LK_DONE, now); return; }
-        text_copy(l->first, sizeof(l->first), l->v.uid);
-        turn(l, now);
+        if (!l->v.second) text_copy(l->first, sizeof(l->first), l->v.uid);
+        contents(l, "", false, now);                         // could it be of use to others, too?
+        l->asked_more = true;
         return;
     case LA_ON_OTHER:
         l->v.other = a->item;
@@ -141,7 +230,7 @@ void lk_answer(lk_t *l, const lk_answer_t *a, uint32_t now)
 
 static bool past(uint32_t t, uint32_t now) { return (int32_t)(now - t) >= 0; }
 
-// The other side's tag, once it is read.
+// Another tag, once it is read.
 static void look_at_side(lk_t *l, const lk_see_t *see, uint32_t now)
 {
     bool wait = false;
@@ -152,7 +241,7 @@ static void look_at_side(lk_t *l, const lk_see_t *see, uint32_t now)
         if (t->twice) continue;
         if (t->use == TU_LINKED && !strcmp(t->is.id, l->v.item.id)) {
             text_copy(l->v.uid, sizeof(l->v.uid), t->uid);
-            to(l, LK_DONE, now);
+            done(l, "", false, now);
             return;
         }
         if (t->use == TU_CHANGING) {
@@ -179,8 +268,26 @@ void lk_tick(lk_t *l, const lk_see_t *see, uint32_t now)
     uint32_t age = now - l->since;
     switch (l->v.state) {
     case LK_IDLE: return;
-    case LK_LINKING: if (age > LK_WAIT_MS) { l->seq++; failed(l, "nuvoxel.com did not answer. Try again", now); } return;
-    case LK_DONE: if (age > LK_DONE_MS) end(l, now); return;
+    case LK_LINKING:
+        if (l->asked_more && age > LK_MORE_MS) { l->asked_more = false; done(l, "", false, now); return; }
+        if (age > LK_WAIT_MS) { l->seq++; failed(l, "nuvoxel.com did not answer. Try again", now); } return;
+    case LK_DONE:
+        // Offered, never taken: whether it is on this spool is for its owner to say.
+        if (!l->v.second && !l->v.retry && !l->v.more[0] && see->here && see->has_also && see->also.known && !see->also.twice && see->also.use == TU_FREE && strcmp(see->also.uid, l->v.uid) &&
+            text_fits(see->also.is.brand, l->v.item.brand) && text_fits(see->also.is.material, l->v.item.material)) {
+            text_copy(l->v.more, sizeof(l->v.more), see->also.uid);
+            to(l, LK_DONE, now);
+            return;
+        }
+        if (age > LK_DONE_MS) end(l, now);
+        return;
+    case LK_WRITING:
+        if (age > LK_WRITE_MS) {
+            char t[sizeof(l->v.why)];
+            snprintf(t, sizeof(t), "Writing on the tag took too long. %s", STANDS);
+            done(l, t, true, now);
+        }
+        return;
     case LK_FAILED: if (age > LK_SAID_MS) end(l, now); return;
     default: break;
     }
@@ -191,7 +298,7 @@ void lk_tick(lk_t *l, const lk_see_t *see, uint32_t now)
     if (l->v.state == LK_SIDE) { if (see->here) look_at_side(l, see, now); else if (past(l->until + LK_LATE_MS, now)) end(l, now); return; }
     if (l->v.busy && age > LK_WAIT_MS) { l->seq++; not_looked(l, now); return; }
     if (age > (l->v.state == LK_ASKING ? LK_WAIT_MS : LK_IDLE_MS)) { end(l, now); return; }
-    if (l->v.second || !see->here) return;
+    if (l->v.second || !see->here || l->v.state == LK_WRITE || l->v.state == LK_REPLACE) return;      // those are about one tag's ID
     // Still about the tag that is in the slot?
     if (see->clash) { failed(l, "Tags of two spools are read here. Move one of them, and try again", now); return; }
     if (!see->in.uid[0] || !strcmp(see->in.uid, l->v.uid) || !see->in.known) return;

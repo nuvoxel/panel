@@ -14,9 +14,15 @@
 //                          emptylight: slot, as ("r,g,b"): what it read while empty, when that was written down.
 //                          identify: board (its id) or slot, seconds: blinks that board's white lights.
 //                          link: slot, item (a spool's id on nuvoxel.com), move (true: also from another spool).
-//                          Then the spool's other side can be added, as on the screen. unlink: slot. How it
-//                          went is in "link" of the GET.
+//                          Then, as on the screen, what it can be written for is in "link" of the GET, and how it
+//                          went. write: as, one of those; on a tag with something on it, "yes" then replaces that and
+//                          "no" leaves it. unlink: slot.
+//                          tagtest: a TEST TOOL, for seeing what a printer does to a tag. slot, uid (the tag's ID, which
+//                          has to be in that slot), as: "write" puts a pattern on ALL of a blank tag, never on one with
+//                          anything on it; "check" reads it back. Either way the GET of /tag-test says what came of it.
 //                          Needs the admin token if one is set.
+//   GET  /api/v1/shelf/tag-test  the last tagtest: {step: "running"|"done"|"failed", ...}; after a check, what
+//                          differs from the pattern, block by block (tag_test.h)
 //   shelf ...              the same on the console; "shelf" alone lists it
 #include "shelf.h"
 #include "rack_layout.h"
@@ -30,6 +36,7 @@
 #include "netcfg.h"
 #include "panel_model.h"
 #include "shelf_ui.h"
+#include "tag_test.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,6 +64,17 @@ static void add_link(cJSON *o)
         if (l->item.name[0]) cJSON_AddStringToObject(j, "spool", l->item.name);
         if (l->state == LK_ON_OTHER) cJSON_AddStringToObject(j, "onSpool", l->other.name);
         if (l->why[0]) cJSON_AddStringToObject(j, "message", l->why);
+        if (l->state == LK_WRITE || l->state == LK_REPLACE) {
+            if (l->what.holds[0]) cJSON_AddStringToObject(j, "holds", l->what.holds);
+            cJSON *a = l->state == LK_WRITE ? cJSON_AddArrayToObject(j, "choices") : NULL;
+            for (int i = 0; a && i < l->what.n; i++) {
+                cJSON *c = cJSON_CreateObject();
+                cJSON_AddItemToArray(a, c);
+                cJSON_AddStringToObject(c, "for", l->what.choice[i].key);
+                cJSON_AddStringToObject(c, "name", l->what.choice[i].name);
+                if (l->what.choice[i].note[0]) cJSON_AddStringToObject(c, "note", l->what.choice[i].note);
+            }
+        }
     }
     free(l);
 }
@@ -339,6 +357,56 @@ static const char *link(int slot, const char *item, bool move)
     return shelf_link(slot, item, move) ? NULL : "Busy. Try again.";
 }
 
+// What the tag just linked is written for, or the answer to replacing what is on it. NULL: under way.
+static const char *write_for(const char *as)
+{
+    lk_view_t *l = heap_caps_malloc(sizeof(*l), MALLOC_CAP_SPIRAM);
+    if (!l) return "Busy. Try again.";
+    shelf_link_view(l);
+    const char *why = "No tag is waiting for that.";
+    if (l->state == LK_REPLACE) why = strcmp(as, "yes") && strcmp(as, "no") ? "Replace what is on it, yes or no?" : shelf_do(as[0] == 'y' ? SHELF_YES : SHELF_NO, 0, 0) ? NULL : "Busy. Try again.";
+    else if (l->state == LK_WRITE) {
+        why = "That can't be written on this tag.";
+        for (int i = 0; i < l->what.n; i++) if (!strcmp(as, l->what.choice[i].key)) why = shelf_link_for(as) ? NULL : "Busy. Try again.";
+    }
+    free(l);
+    return why;
+}
+
+static const char *tag_test(int slot, const char *uid, const char *as)
+{
+    char u[17];
+    size_t n = strlen(uid);
+    if (slot < 1 || slot > SLOTS_MAX) return "Which one? Give its number.";
+    if ((n != 8 && n != 14 && n != 16) || strspn(uid, "0123456789abcdefABCDEF") != n) return "Which tag? Give its ID, as the slot shows it.";
+    if (strcmp(as, "write") && strcmp(as, "check")) return "Write, or check?";
+    for (size_t i = 0; i <= n; i++) u[i] = (char)(uid[i] >= 'a' ? uid[i] - 32 : uid[i]);
+    return shelf_tag_test(slot, u, !strcmp(as, "write")) ? NULL : "Busy. Try again.";
+}
+static esp_err_t h_test(httpd_req_t *req)
+{
+    static const char *const w[] = {"none", "running", "done", "failed"};
+    tag_test_t *t = heap_caps_malloc(sizeof(*t), MALLOC_CAP_SPIRAM);
+    if (!t) return httpd_resp_send_500(req);
+    shelf_tag_tested(t);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "step", w[t->step]);
+    if (t->step) {
+        cJSON_AddStringToObject(o, "did", t->write ? "write" : "check");
+        cJSON_AddNumberToObject(o, "slot", t->slot);
+        cJSON_AddStringToObject(o, "tag", t->uid);
+        if (t->why[0]) cJSON_AddStringToObject(o, "message", t->why);
+        if (t->step == TT_DONE && !t->write) tag_test_compare(&t->t, t->data, t->n, o);
+    }
+    free(t);
+    char *s = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    httpd_resp_set_type(req, "application/json");
+    esp_err_t e = s ? httpd_resp_sendstr(req, s) : httpd_resp_send_500(req);
+    cJSON_free(s);
+    return e;
+}
+
 // NULL when it was passed on, else what is wrong with it.
 static const char *run(const char *what, int slot, int seconds, const char *as, const char *chain)
 {
@@ -421,10 +489,13 @@ static esp_err_t h_post(httpd_req_t *req)
     const char *board = cJSON_GetStringValue(cJSON_GetObjectItem(o, "board"));
     bool on = what && !strcmp(what, "link"), off = what && !strcmp(what, "unlink");
     const char *item = cJSON_GetStringValue(cJSON_GetObjectItem(o, "item"));
+    const char *uid = cJSON_GetStringValue(cJSON_GetObjectItem(o, "uid"));
     const cJSON *slots = cJSON_GetObjectItem(o, "slots");
     const char *why = what && !strcmp(what, "put-away") ? put_away(o)
                     : what && !strcmp(what, "locate") && cJSON_IsArray(slots) ? shelf_light(slots_read(slots), cJSON_IsNumber(sec) ? sec->valueint : 30) ? NULL : "Busy. Try again."
                     : on || off ? link(cJSON_IsNumber(slot) ? slot->valueint : 0, off ? NULL : item ? item : "", cJSON_IsTrue(cJSON_GetObjectItem(o, "move")))
+                    : what && !strcmp(what, "write") ? write_for(as ? as : "")
+                    : what && !strcmp(what, "tagtest") ? tag_test(cJSON_IsNumber(slot) ? slot->valueint : 0, uid ? uid : "", as ? as : "")
                     : what && !strcmp(what, "identify") && board ? identify(board, cJSON_IsNumber(sec) ? sec->valueint : 15)
                     : what ? run(what, cJSON_IsNumber(slot) ? slot->valueint : 0, cJSON_IsNumber(sec) ? sec->valueint : 30, as ? as : "", chain ? chain : "")
                            : "Send {\"do\": ...}.";
@@ -443,6 +514,7 @@ void shelf_api_register(void *h)
     const httpd_uri_t u[] = {
         {.uri = "/api/v1/shelf", .method = HTTP_GET, .handler = h_get},
         {.uri = "/api/v1/shelf", .method = HTTP_POST, .handler = h_post},
+        {.uri = "/api/v1/shelf/tag-test", .method = HTTP_GET, .handler = h_test},
     };
     for (size_t i = 0; i < sizeof(u) / sizeof(*u); i++) httpd_register_uri_handler(h, &u[i]);
 }

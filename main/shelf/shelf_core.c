@@ -305,6 +305,22 @@ static bool ask_text(shelf_cmd_t cmd, const char *text)
     return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
 }
 bool shelf_link_pick(const char *item) { return ask_text(SHELF_PICK, item); }
+bool shelf_link_for(const char *key) { return ask_text(SHELF_FOR, key); }
+static tag_test_t *s_test;                        // s_mx
+bool shelf_tag_test(int slot, const char *uid, bool write)
+{
+    ask_t a = {.cmd = SHELF_TAG_TEST, .slot = (int16_t)slot, .arg = write};
+    text_copy(a.text, sizeof(a.text), uid);
+    return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
+}
+void shelf_tag_tested(tag_test_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!s_test) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    *out = *s_test;
+    xSemaphoreGive(s_mx);
+}
 bool shelf_link_brand(const char *key) { return ask_text(SHELF_BRAND, key); }
 bool shelf_link_color(const char *key) { return ask_text(SHELF_HUE, key); }
 uint32_t shelf_link_version(void) { return s_lk_version; }
@@ -703,6 +719,115 @@ static void take_changed(void)
     if (known) save_all();
 }
 
+// ── writing on a tag ─────────────────────────────────────────────────────────
+// One at a time. The board that hears the tag looks at it again itself, writes, and reads it back (tag_write.h).
+#define WRITE_AGAIN_MS 1500                       // it did not say that it has it
+#define WRITE_TRIES    4
+#define WRITE_LATE_MS  (SP_WRITE_MS + 25000)
+static struct { bool on, taken, test; uint32_t board, sent, began; int tries, n; uint8_t m[SP_DOWN_MAX]; } s_wr;
+static bool cmd(uint8_t node, uint8_t c, const uint8_t *arg, int n);
+static card_t *card_by_id(uint32_t id) { for (int i = 0; i < s_n; i++) if (s_card[i].id == id) return &s_card[i]; return NULL; }
+static const char *chip_of(const tag_t *t)        // as nuvoxel.com calls those it has something to write on
+{
+    return !t ? "" : t->t.type == SP_TAG_ISO15693 ? "iso15693" : t->t.type == SP_TAG_NTAG ? "ntag" : "";
+}
+static void test_says(int step, const char *why)
+{
+    if (!s_test) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    s_test->step = step;
+    text_copy(s_test->why, sizeof(s_test->why), why);
+    xSemaphoreGive(s_mx);
+}
+static void write_done(int result, uint32_t now)
+{
+    char uid[17];
+    if (!s_wr.on) return;
+    s_wr.on = false;
+    uid_text(s_wr.m + 1, s_wr.m[0], uid);
+    ESP_LOGI(TAG, "tag %s: %s, result %d", uid, s_wr.test ? "test" : "written", result);
+    if (s_wr.test) {
+        static const char *const w[] = {"", "", "The board did not take that.", "The tag did not answer.", "There is something on the tag. Only a blank one is used.", "The tag is locked, or not on the factory's key.",
+            "The tag is too small.", "Not a kind of tag this works with.", "The tag does not let itself be written.", "It stopped part way. Do it again to go on."};
+        test_says(result == SP_W_OK ? TT_DONE : TT_FAILED, result == SP_W_OK ? "" : result < 0 || result > SP_W_PART ? "The board did not answer." : w[result]);
+        return;
+    }
+    tag_t *t = tag_find(s_wr.m + 1, s_wr.m[0]);
+    if (t && (result == SP_W_OK || result == SP_W_PART)) { t->again = t->done; if (t->asked) t->stale = true; else read_again(t, now); }      // nuvoxel.com is told what it says now
+    lk_wrote(s_lk, uid, result, now);
+}
+static void write_send(uint32_t now)
+{
+    card_t *c = card_by_id(s_wr.board);
+    s_wr.sent = now;
+    s_wr.tries++;
+    if (!c || !c->online) return;
+    sp_tx_t t;
+    uint8_t d[8];
+    int n;
+    sp_tx_begin(&t, SP_MSG_WRITE, s_wr.m, (uint16_t)s_wr.n);
+    while ((n = sp_tx_next(&t, d)) > 0) if (!bus_send(SP_ID(SP_K_MSG_DOWN, c->node), d, n)) break;
+}
+// NULL, or why not.
+static const char *write_start(const card_t *c, const tag_t *t, uint8_t flags, const tag_contents_t *w, uint32_t now)
+{
+    if (s_wr.on) return "A tag is being written already.";
+    if (!c || !c->online || !t) return "The tag is not read now.";
+    if (c->fw < SP_BAY_FW_WRITE) return "This board's firmware is too old for that.";
+    sp_write_t h = {.uid_len = t->t.uid_len, .flags = flags, .first = w ? w->first : 0, .last = w ? w->last : 0};
+    memcpy(h.uid, t->t.uid, 8);
+    memset(&s_wr, 0, sizeof(s_wr));
+    sp_write_pack(&h, s_wr.m);
+    if (w) memcpy(s_wr.m + SP_WRITE_HDR, w->data, (size_t)w->len);
+    s_wr.n = SP_WRITE_HDR + (w ? w->len : 0);
+    s_wr.board = c->id;
+    s_wr.began = now;
+    s_wr.on = true;
+    s_wr.test = flags & (SP_WRITE_PATTERN | SP_WRITE_DUMP);
+    write_send(now);
+    return NULL;
+}
+static void write_tick(uint32_t now)
+{
+    if (!s_wr.on) return;
+    if (!s_wr.taken && now - s_wr.sent > WRITE_AGAIN_MS) { if (s_wr.tries < WRITE_TRIES) write_send(now); else write_done(-1, now); }
+    else if (now - s_wr.began > WRITE_LATE_MS) write_done(-1, now);
+}
+// From the board that was asked, about the tag it was asked about.
+static void wrote(const card_t *c, const uint8_t *d, int n, uint32_t now)
+{
+    if (!s_wr.on || n != SP_WROTE_LEN || c->id != s_wr.board || memcmp(d, s_wr.m, 9)) return;
+    if (d[9] == SP_W_TAKEN) s_wr.taken = true; else write_done(d[9], now);
+}
+static void dumped(const card_t *c, const uint8_t *d, int n)
+{
+    sp_tag_t h;
+    if (!s_wr.on || !s_wr.test || !s_test || c->id != s_wr.board || !sp_tag_unpack(d, (size_t)n, &h) || h.uid_len != s_wr.m[0] || memcmp(h.uid, s_wr.m + 1, h.uid_len)) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    s_test->t = h;
+    s_test->n = n - SP_TAG_HDR;
+    memcpy(s_test->data, d + SP_TAG_HDR, (size_t)s_test->n);
+    xSemaphoreGive(s_mx);
+}
+static void tag_test(const ask_t *a, const card_t *c, int s)
+{
+    uint32_t now = now_ms();
+    if (!s_test && !(s_test = heap_caps_calloc(1, sizeof(*s_test), MALLOC_CAP_SPIRAM))) return;
+    if (s_wr.on && s_wr.test) return;
+    const sm_tag_t *m = sm_in(&c->map, s);
+    char uid[17] = "";
+    if (m) uid_text(m->uid, m->len, uid);
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    memset(s_test, 0, sizeof(*s_test));
+    s_test->step = TT_RUNNING;
+    s_test->write = a->arg;
+    s_test->slot = a->slot;
+    text_copy(s_test->uid, sizeof(s_test->uid), a->text);
+    xSemaphoreGive(s_mx);
+    const char *why = strcmp(uid, a->text) || !m->present ? "That tag is not in this slot." : write_start(c, tag_find(m->uid, m->len), a->arg ? SP_WRITE_PATTERN : SP_WRITE_DUMP, NULL, now);
+    if (why) test_says(TT_FAILED, why);
+}
+
 static card_t *link_card(void) { for (int i = 0; i < s_n; i++) if (s_card[i].id == s_at.board) return &s_card[i]; return NULL; }
 static void link_at(const card_t *c, int s)                  // what follows is about this slot
 {
@@ -710,6 +835,34 @@ static void link_at(const card_t *c, int s)                  // what follows is 
     s_at.side = (uint8_t)s;
     s_at.began = now_ms();
     s_at.beside = empty_slot(c, 1 - s) && !c->off[1 - s];
+}
+static bool heard_beside(const card_t *c, const sm_tag_t *m)      // another board hears it too, or has it in a slot
+{
+    for (int i = 0; i < s_n; i++) {
+        const card_t *o = &s_card[i];
+        if (o == c || !o->online) continue;
+        for (int k = 0; k < SM_TAGS; k++) {
+            const sm_tag_t *x = &o->map.tag[k];
+            if (x->used && (x->present || x->slot >= 0) && x->len == m->len && !memcmp(x->uid, m->uid, m->len)) return true;
+            if (k < o->sides && o->side[k].len == m->len && !memcmp(o->side[k].b, m->uid, m->len)) return true;
+        }
+    }
+    return false;
+}
+// It can only be on the spool in slot s of c. A tag reaches several bays, so what the others did counts too.
+static bool only_of(const card_t *c, int s, const sm_tag_t *m)
+{
+    uint32_t in = c->map.filled[s];
+    #define NEAR(t) ((t) && ((t) > m->seen ? (t) - m->seen : m->seen - (t)) <= CLAIM_MS)
+    if (!empty_slot(c, 1 - s) || c->off[1 - s] || m->kept || !NEAR(in) || heard_beside(c, m)) return false;
+    for (int i = 0; i < s_n * 2; i++) {
+        const card_t *o = &s_card[i / 2];
+        if (o == c && i % 2 == s) continue;
+        if (!o->online || o->off[i % 2] || !o->map.known[i % 2]) return false;      // what is in there nobody knows
+        if (NEAR(o->map.filled[i % 2]) || NEAR(o->map.emptied[i % 2])) return false;
+    }
+    return true;
+    #undef NEAR
 }
 static void link_see(lk_see_t *o, uint32_t now)
 {
@@ -735,7 +888,7 @@ static void link_see(lk_see_t *o, uint32_t now)
         const tag_t *t = m->used ? tag_find(m->uid, m->len) : NULL;
         if (!t) continue;
         // One in no slot is this spool's if there is no other it could be on, or it came with this one.
-        bool ours = m == in || (m->slot < 0 && m->present && now - m->seen >= STRAY_MS && (empty_slot(c, 1 - s) || (lifted && SINCE(m->seen, out))));
+        bool ours = m == in || (m->slot < 0 && m->present && now - m->seen >= STRAY_MS && !heard_beside(c, m) && (empty_slot(c, 1 - s) || (lifted && SINCE(m->seen, out))));
         if (!ours) continue;
         lk_tag_t *g = m == in ? &o->in : &o->tag[o->n];
         uid_text(m->uid, m->len, g->uid);
@@ -746,9 +899,21 @@ static void link_see(lk_see_t *o, uint32_t now)
         if (m == in) { if (!m->present) continue; o->tag[o->n] = *g; }
         o->n++;
     }
+    // Another that came with this spool: nothing else came or went meanwhile, and no other board hears it.
+    for (int k = 0; k < SM_TAGS && !o->has_also; k++) {
+        const sm_tag_t *m = &c->map.tag[k];
+        const tag_t *t = m->used && m != in ? tag_find(m->uid, m->len) : NULL;
+        if (!t || m->slot >= 0 || !m->present || now - m->seen < STRAY_MS || !only_of(c, s, m)) continue;
+        o->has_also = true;
+        uid_text(m->uid, m->len, o->also.uid);
+        o->also.use = t->use;
+        o->also.known = t->done && !t->again;
+        o->also.twice = in_two_slots(c, s, m->uid, m->len);
+        tag_is(t, &o->also.is);
+    }
     #undef SINCE
 }
-static void link_answered(const lk_answer_t *a)
+static void link_answered(lk_answer_t *a)
 {
     uint32_t now = now_ms();
     tag_uid_t u;
@@ -762,6 +927,7 @@ static void link_answered(const lk_answer_t *a)
         free(i);
         save_all();
     }
+    if (a->to.what == LKA_CONTENTS && uid_bytes(a->to.uid, &u)) strlcpy(a->chip, chip_of(tag_find(u.b, u.len)), sizeof(a->chip));
     lk_answer(s_lk, a, now);
 }
 static void link_run(void)
@@ -773,14 +939,24 @@ static void link_run(void)
     for (int i = 0; i < s_n; i++) other_sides(&s_card[i], now);
     if (s_lk->v.state != LK_IDLE) { link_see(see, now); lk_tick(s_lk, see, now); }
     static lk_act_t act;
+    write_tick(now);
     while (lk_next(s_lk, &act)) {
+        tag_uid_t u;
+        const card_t *on = link_card();
+        const tag_t *t = (act.what == LKA_CONTENTS || act.what == LKA_WRITE) && uid_bytes(act.uid, &u) ? tag_find(u.b, u.len) : NULL;
+        if (act.what == LKA_WRITE) {
+            if (write_start(on, t, act.replace ? SP_WRITE_REPLACE : 0, &s_lk->v.what, now)) lk_wrote(s_lk, act.uid, -1, now);
+            continue;
+        }
+        // A kind nothing is written on, or a board that cannot: not even asked.
+        const bool no = act.what == LKA_CONTENTS && (!chip_of(t)[0] || !on || on->fw < SP_BAY_FW_WRITE);
         act.board = s_at.board;
         act.side = s_at.side;
-        if (cloud_ready() && tags_ask(&act)) continue;
+        if (!no && cloud_ready() && tags_ask(&act)) continue;
         lk_answer_t *a = heap_caps_calloc(1, sizeof(*a), MALLOC_CAP_SPIRAM);
         if (!a) break;
         a->to = act;
-        a->said = LA_NO_ANSWER;
+        a->said = no ? LA_NOT_YET : LA_NO_ANSWER;
         lk_answer(s_lk, a, now);
         free(a);
     }
@@ -1016,6 +1192,8 @@ static void on_msg(card_t *c, const sp_rx_t *r)
         send_learned(c->node);
         learn();
         break;
+    case SP_MSG_WROTE: wrote(c, d, r->len, now); break;
+    case SP_MSG_DUMP: dumped(c, d, r->len); break;
     case SP_MSG_NEED_KEYS:
         if (r->len == 5 && (!cloud_ready() || !cloud_ask_keys(c->node, d, d[4]))) cmd(c->node, SP_CMD_NO_KEYS, d, 4);
         break;
@@ -1565,6 +1743,7 @@ static void do_ask(const ask_t *a)
     if (a->cmd == SHELF_YES) { lk_yes(s_lk, now_ms()); return; }
     if (a->cmd == SHELF_NO) { lk_no(s_lk, now_ms()); return; }
     if (a->cmd == SHELF_PICK) { lk_pick(s_lk, a->text, now_ms()); return; }
+    if (a->cmd == SHELF_FOR) { lk_use(s_lk, a->text, now_ms()); return; }
     if (a->cmd == SHELF_BRAND) { lk_brand(s_lk, a->text, now_ms()); return; }
     if (a->cmd == SHELF_HUE) { lk_color(s_lk, a->text, now_ms()); return; }
     if (a->cmd == SHELF_PAGE) { lk_page(s_lk, a->arg, now_ms()); return; }
@@ -1573,6 +1752,7 @@ static void do_ask(const ask_t *a)
     if (a->slot < 1 || i >= s_n) { note("There is no slot %d", a->slot); return; }
     uint8_t node = s_card[i].node;
     if (a->cmd >= SHELF_OFFER && a->cmd <= SHELF_LINK) { link_ask(a, &s_card[i], s); return; }
+    if (a->cmd == SHELF_TAG_TEST) { tag_test(a, &s_card[i], s); return; }
     if (a->cmd == SHELF_USE || a->cmd == SHELF_NAME) {
         card_t *c = &s_card[i];
         if (a->cmd == SHELF_NAME) memcpy(c->label[s], a->text, sizeof(c->label[s]));

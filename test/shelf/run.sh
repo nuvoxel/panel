@@ -14,13 +14,14 @@ cc $f -I"$here/stub" -I"$here/../../main/shelf" -I"$here/../../main" -I"$c" "$he
 cc $f -I"$here/../../main/shelf" "$here/test_logo.c" -o "$out/logo" & p+=($!)
 cc $f -I"$here/../../main/shelf" "$here/test_light.c" -lm -o "$out/light" & p+=($!)
 cc $f -I"$here/../../main/shelf" "$here/test_front.c" -o "$out/front" & p+=($!)
+cc $f "$here/test_write.c" "$c/tag_write.c" "$c/shelf_proto.c" -o "$out/write" & p+=($!)
 cc $f "$here/test_swd.c" "$c/swd.c" -o "$out/swd" & p+=($!)
-cc $f -Wno-unused-function -I"$here/stub" -I"$here/../../main/shelf" -I"$c" "$here/test_core.c" "$c/shelf_proto.c" "$c/slot_map.c" "$c/slot_sense.c" "$here/../../main/shelf/tag_link.c" "$here/../../main/shelf/tag_item.c" "$cjson/cJSON.c" -I"$cjson" -lm -o "$out/core" & p+=($!)
-cc $f -I"$here/../../main/shelf" -I"$cjson" "$here/test_link.c" "$here/../../main/shelf/tag_link.c" "$here/../../main/shelf/tag_item.c" "$cjson/cJSON.c" -lm -o "$out/link" & p+=($!)
+cc $f -Wno-unused-function -I"$here/stub" -I"$here/../../main/shelf" -I"$c" "$here/test_core.c" "$c/shelf_proto.c" "$c/slot_map.c" "$c/slot_sense.c" "$here/../../main/shelf/tag_link.c" "$here/../../main/shelf/tag_item.c" "$here/../../main/shelf/tag_test.c" "$cjson/cJSON.c" -I"$cjson" -lm -o "$out/core" & p+=($!)
+cc $f -I"$here/../../main/shelf" -I"$c" -I"$cjson" "$here/test_link.c" "$here/../../main/shelf/tag_link.c" "$here/../../main/shelf/tag_item.c" "$cjson/cJSON.c" -lm -o "$out/link" & p+=($!)
 bad=0
 for j in "${p[@]}"; do wait "$j" || bad=1; done
 [ $bad = 0 ] || { echo "did not build" >&2; exit 1; }
 p=()
-for t in common swd core rack logo light front link; do "$out/$t" & p+=($!); done
+for t in common write swd core rack logo light front link; do "$out/$t" & p+=($!); done
 for j in "${p[@]}"; do wait "$j" || bad=1; done
 exit $bad

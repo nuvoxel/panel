@@ -46,6 +46,22 @@ bool sp_tag_unpack(const uint8_t *d, size_t n, sp_tag_t *t)
     return true;
 }
 
+void sp_write_pack(const sp_write_t *w, uint8_t d[SP_WRITE_HDR])
+{
+    d[0] = w->uid_len;
+    memcpy(d + 1, w->uid, 8);
+    d[9] = w->flags; d[10] = w->first; d[11] = w->last;
+}
+bool sp_write_unpack(const uint8_t *d, size_t n, sp_write_t *w)
+{
+    if (n < SP_WRITE_HDR || n > SP_DOWN_MAX || d[0] < 4 || d[0] > 8) return false;
+    w->uid_len = d[0];
+    memcpy(w->uid, d + 1, 8);
+    w->flags = d[9]; w->first = d[10]; w->last = d[11];
+    return true;
+}
+void sp_pattern(int unit, uint8_t b[4]) { b[0] = 'N'; b[1] = 'V'; b[2] = (uint8_t)unit; b[3] = (uint8_t)~unit; }
+
 uint16_t sp_crc16(const uint8_t *p, size_t n)       // CCITT, from 0xFFFF
 {
     uint16_t c = 0xFFFF;
