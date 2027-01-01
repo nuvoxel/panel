@@ -76,7 +76,36 @@ typedef struct {
     bs_unit_t units[BS_UNITS];
     bs_tray_t trays[BS_TRAYS];
     bs_tray_t ext[BS_EXT];   // the external spools, slots 254 and 255 in the relay
+
+    // What the AMS says about reading each slot's tag: print.ams's tray_*_bits, one bit
+    // per slot, numbered by bambu_tray_bit. *_known: the printer has sent that one.
+    // On every report seen so far "done" and "bbl" are set for each loaded slot, tag or
+    // not, so neither says a tag was found: only a uuid or raw_uid does.
+    unsigned long long tray_exist, tray_reading, tray_done, tray_bbl;
+    bool exist_known, reading_known, done_known, bbl_known;
+    // Slots whose read was seen to finish after they were last filled, and those where
+    // that is known either way (not until the panel has seen a slot change).
+    unsigned long long read_since, read_since_known;
+    unsigned char on_insert, on_startup;   // insert_flag, power_on_flag: 0 unknown, 1 off, 2 on
+    // tag_uid as the printer sent it, also when it knows no spool or type for the slot.
+    char raw_uid[BS_TRAYS][24];
+    // Filament in the toolhead, a bit per extruder, and the extruders that say.
+    unsigned tool_filled, tool_known;
 } bambu_status_t;
+
+// A slot's bit in the tray_*_bits, by its unit's id, as Bambu Studio numbers them: an
+// AMS (0-3) id * 4 + tray, an AMS HT (128 and up) 16 + id - 128, an A2L's built-in
+// one (16-31) 24 + tray. -1 for a unit it does not number.
+int bambu_tray_bit(int unit_id, int tray);
+
+// Reports were missed (the link dropped): a spool may have been changed unseen, so no
+// read counts as later than the last fill until one is seen again.
+void bambu_status_gap(bambu_status_t *s);
+
+// Why the printer should not be asked to read a slot's tag again now, or NULL when it
+// may be. Reading turns the spool, so only an idle printer, with no filament from that
+// unit in the toolhead (as Bambu Studio checks), not drying, and a slot that is loaded.
+const char *bambu_reread_block(const bambu_status_t *s, int unit_id, int tray);
 
 // Merge one report (the whole message, {"print":{...}}). False when it has no "print".
 // AMS units are matched by id and trays by tray id, so a report with only some

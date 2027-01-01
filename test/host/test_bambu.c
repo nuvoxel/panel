@@ -169,6 +169,138 @@ static void check_rx(void)
     puts("  reassembly ok");
 }
 
+// One slot's entry in the relay's "reads", by the unit's id.
+static const cJSON *reads_of(const cJSON *r, int unit, int tray)
+{
+    const cJSON *u;
+    cJSON_ArrayForEach(u, cJSON_GetObjectItem(r, "amsUnits"))
+        if (cJSON_GetObjectItem(u, "id")->valueint == unit) return cJSON_GetArrayItem(cJSON_GetObjectItem(u, "reads"), tray);
+    return NULL;
+}
+
+// A flag in it: 1, 0, or -1 when left out. Merges js first, when given.
+static int read_flag(bambu_status_t *s, const char *js, int unit, int tray, const char *key)
+{
+    if (js) merge_str(s, js);
+    cJSON *r = relay(s);
+    const cJSON *v = cJSON_GetObjectItem(reads_of(r, unit, tray), key);
+    int f = cJSON_IsBool(v) ? cJSON_IsTrue(v) : -1;
+    cJSON_Delete(r);
+    return f;
+}
+
+static void check_reads(void)
+{
+    assert(bambu_tray_bit(0, 3) == 3 && bambu_tray_bit(3, 1) == 13 && bambu_tray_bit(128, 0) == 16 && bambu_tray_bit(129, 0) == 17);
+    assert(bambu_tray_bit(16, 1) == 25 && bambu_tray_bit(254, 0) == -1 && bambu_tray_bit(0, 4) == -1 && bambu_tray_bit(128, 1) == -1);
+
+    // Every recorded report: a loaded bit is set just where a tray has a type.
+    static const char *const files[] = {
+        "ha-h2d-four-ams-two-ht-external-spool.json", "ha-a1-ams-lite-third-party.json", "ha-a2l-unit-id-16.json",
+        "live-h2d-full.json", "ha-h2c-all-empty.json", "ha-x1c-three-ams-and-ht.json",
+    };
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        char path[512];
+        snprintf(path, sizeof(path), "%s/%s", data_dir, files[i]);
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;   // some live only with the website's reports
+        fclose(f);
+        bambu_status_t s = {0};
+        replay(&s, files[i]);
+        assert(s.exist_known && s.done_known && s.on_insert);
+        for (int u = 0; u < BS_UNITS; u++)
+            for (int k = 0; s.units[u].present && k < s.units[u].trays; k++)
+                assert((int)(s.tray_exist >> bambu_tray_bit(s.units[u].id, k) & 1) == s.trays[u * 4 + k].present);
+    }
+
+    bambu_status_t s = {0};
+    replay(&s, "live-h2d-full.json");
+    cJSON *r = relay(&s);
+    assert(cJSON_IsTrue(cJSON_GetObjectItem(r, "readsOnInsert")) && cJSON_IsFalse(cJSON_GetObjectItem(r, "readsOnStartup")));
+    // An untagged spool is "done" and "bambu" too; nobody saw it read, so nothing says when.
+    const cJSON *e = reads_of(r, 0, 1);
+    assert(cJSON_IsTrue(cJSON_GetObjectItem(e, "done")) && cJSON_IsTrue(cJSON_GetObjectItem(e, "bambu")));
+    assert(!cJSON_GetObjectItem(e, "sinceFilled") && !cJSON_GetObjectItem(e, "tagUid"));
+    assert(!strcmp(sval(reads_of(r, 128, 0), "tagUid"), "F63072E200000100"));
+    cJSON_Delete(r);
+
+    // Taken out, another put in, read: each report carries only what changed.
+    assert(read_flag(&s, "{\"print\":{\"ams\":{\"tray_exist_bits\":\"3000d\",\"tray_read_done_bits\":\"3000d\"}}}", 0, 1, "loaded") == 0);
+    assert(read_flag(&s, NULL, 0, 1, "sinceFilled") == 0 && read_flag(&s, NULL, 0, 0, "sinceFilled") == -1);
+    assert(read_flag(&s, "{\"print\":{\"ams\":{\"tray_exist_bits\":\"3000f\"}}}", 0, 1, "sinceFilled") == 0);
+    assert(read_flag(&s, "{\"print\":{\"ams\":{\"tray_reading_bits\":\"2\"}}}", 0, 1, "reading") == 1);
+    assert(read_flag(&s, NULL, 0, 1, "sinceFilled") == 0);
+    // A sticker's own ID with no Bambu identity. Another tray's news keeps it.
+    merge_str(&s, "{\"print\":{\"ams\":{\"tray_reading_bits\":\"0\",\"tray_read_done_bits\":\"3000f\",\"ams\":[{\"id\":\"0\",\"tray\":"
+                  "[{\"id\":\"1\",\"tag_uid\":\"0102030405060700\",\"tray_uuid\":\"00000000000000000000000000000000\"}]}]}}}");
+    assert(read_flag(&s, "{\"print\":{\"ams\":{\"ams\":[{\"id\":\"129\",\"tray\":[{\"id\":\"0\",\"remain\":15}]}]}}}", 0, 1, "sinceFilled") == 1);
+    r = relay(&s);
+    assert(!strcmp(sval(reads_of(r, 0, 1), "tagUid"), "0102030405060700") && !sval(slot(r, "trays", 1), "uuid")[0]);
+    cJSON_Delete(r);
+    // Swapped again with no read after it: the ID still there is the last spool's.
+    merge_str(&s, "{\"print\":{\"ams\":{\"tray_exist_bits\":\"3000d\"}}}");
+    assert(read_flag(&s, "{\"print\":{\"ams\":{\"tray_exist_bits\":\"3000f\"}}}", 0, 1, "sinceFilled") == 0);
+    // Read again in place counts; a dropped link forgets it.
+    merge_str(&s, "{\"print\":{\"ams\":{\"tray_reading_bits\":\"2\"}}}");
+    assert(read_flag(&s, "{\"print\":{\"ams\":{\"tray_reading_bits\":\"0\"}}}", 0, 1, "sinceFilled") == 1);
+    bambu_status_gap(&s);
+    assert(read_flag(&s, NULL, 0, 1, "sinceFilled") == -1);
+    replay(&s, "live-h2d-full.json");
+    assert(read_flag(&s, NULL, 0, 1, "sinceFilled") == -1 && read_flag(&s, NULL, 0, 1, "loaded") == 1);
+
+    // A tag on a spool with no type set: no tray, but its ID is passed on.
+    merge_str(&s, "{\"print\":{\"ams\":{\"ams\":[{\"id\":\"0\",\"tray\":[{\"id\":\"2\",\"tray_type\":\"\",\"tag_uid\":\"AABBCCDD00000000\"}]}]}}}");
+    r = relay(&s);
+    assert(!slot(r, "trays", 2) && !strcmp(sval(reads_of(r, 0, 2), "tagUid"), "AABBCCDD00000000"));
+    cJSON_Delete(r);
+
+    // Units in another order keep their IDs; a printer that sends no bits sends no "reads".
+    merge_str(&s, "{\"print\":{\"ams\":{\"ams_exist_bits\":\"31\",\"ams\":[{\"id\":\"129\"},{\"id\":\"0\"},{\"id\":\"128\"}]}}}");
+    r = relay(&s);
+    assert(!strcmp(sval(reads_of(r, 128, 0), "tagUid"), "F63072E200000100") && !strcmp(sval(reads_of(r, 0, 2), "tagUid"), "AABBCCDD00000000"));
+    cJSON_Delete(r);
+    bambu_status_t none = {0};
+    merge_str(&none, "{\"print\":{\"ams\":{\"ams\":[{\"id\":\"0\",\"tray\":[{\"id\":\"0\",\"tray_type\":\"PLA\"}]}]}}}");
+    r = relay(&none);
+    assert(!cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(r, "amsUnits"), 0), "reads") && !cJSON_GetObjectItem(r, "readsOnInsert"));
+    cJSON_Delete(r);
+    puts("  tag reads ok");
+}
+
+static void check_reread(void)
+{
+    bambu_status_t s = {0};
+    assert(bambu_reread_block(&s, 0, 0));          // nothing heard yet
+    replay(&s, "live-h2d-full.json");
+    static const char *const busy[] = { "RUNNING", "PAUSE", "PREPARE", "SLICING", "INIT", "SOMETHING_NEW" };
+    for (size_t i = 0; i < sizeof(busy) / sizeof(busy[0]); i++) {
+        snprintf(s.gcode_state, sizeof(s.gcode_state), "%s", busy[i]);
+        assert(bambu_reread_block(&s, 0, 0));
+    }
+    static const char *const idle[] = { "IDLE", "FINISH", "FAILED" };
+    for (size_t i = 0; i < sizeof(idle) / sizeof(idle[0]); i++) {
+        snprintf(s.gcode_state, sizeof(s.gcode_state), "%s", idle[i]);
+        assert(!bambu_reread_block(&s, 0, 0) && !bambu_reread_block(&s, 129, 0));
+    }
+    assert(bambu_reread_block(&s, 1, 0) && bambu_reread_block(&s, 128, 1) && bambu_reread_block(&s, 254, 0));
+    // Filament in the left toolhead stops the HT that feeds it, not the AMS on the right.
+    merge_str(&s, "{\"print\":{\"device\":{\"extruder\":{\"info\":[{\"id\":1,\"info\":1050}]}}}}");
+    assert(bambu_reread_block(&s, 129, 0) && !bambu_reread_block(&s, 0, 0));
+    merge_str(&s, "{\"print\":{\"device\":{\"extruder\":{\"info\":[{\"id\":1,\"info\":1048}]}}}}");
+    assert(!bambu_reread_block(&s, 129, 0));
+    merge_str(&s, "{\"print\":{\"ams\":{\"tray_exist_bits\":\"3000d\",\"tray_reading_bits\":\"1\"}}}");
+    assert(bambu_reread_block(&s, 0, 1) && bambu_reread_block(&s, 0, 0) && !bambu_reread_block(&s, 0, 2));
+    s.units[1].dry_left_min = 30;
+    assert(bambu_reread_block(&s, 128, 0));
+    // An older printer's one sensor.
+    bambu_status_t x = {0};
+    merge_str(&x, "{\"print\":{\"gcode_state\":\"IDLE\",\"hw_switch_state\":1,\"ams\":{\"ams\":[{\"id\":\"0\",\"tray\":[{\"id\":\"0\",\"tray_type\":\"PLA\"}]}]}}}");
+    assert(bambu_reread_block(&x, 0, 0));
+    merge_str(&x, "{\"print\":{\"hw_switch_state\":0}}");
+    assert(!bambu_reread_block(&x, 0, 0));
+    puts("  read again ok");
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 1) data_dir = argv[1];
@@ -422,6 +554,8 @@ int main(int argc, char **argv)
     assert(!bambu_status_merge(&ord, "", 0));
     assert(ord.percent == 11);
 
+    check_reads();
+    check_reread();
     check_rx();
     check_memory("live-h2d-full.json");
     check_memory("ha-h2d-four-ams-two-ht-external-spool.json");
