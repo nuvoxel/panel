@@ -241,6 +241,21 @@ static const char *full_name(const shelf_slot_t *s)
     return t;
 }
 
+// "Bambu Lab PLA Basic Dark Gray", for a card with no line below its name that says the color. Most names
+// end with it already, or with its first word: "PETG Translucent" in "Translucent Teal".
+static const char *color_name(const shelf_slot_t *s)
+{
+    static char t[120];
+    const char *n = full_name(s), *c = s->info.color;
+    size_t nl = strlen(n), cl = strlen(c);
+    if (!cl) return n;
+    for (size_t i = 0; i + cl <= nl; i++) if (!strncasecmp(n + i, c, cl)) return n;
+    size_t k = cl < nl ? cl : nl;
+    while (k && (strncasecmp(n + nl - k, c, k) || (k < nl && n[nl - k - 1] != ' ') || c[k] != ' ')) k--;
+    snprintf(t, sizeof(t), "%s %s", n, c + (k ? k + 1 : 0));
+    return t;
+}
+
 // What the tag says of its filament, a line each. all: every line, else what a print needs.
 static void info_text(const spool_info_t *f, bool all, char *t, size_t size)
 {
@@ -1127,7 +1142,7 @@ static void draw(void)
         put_mat(k->mat, off ? (b->online ? "No sensor" : "Offline") : !is_full ? "" : s->material[0] ? s->material : s->tagged && !s->looked_up && s_n.cloud ? "Reading" : s_lay.mini && new_tag(s) ? "New tag" : "Spool");
         bool logo = s_all && i < CARD_LOGO && tile_logo(i, s);
         const char *clash = s->clash == CLASH_TWO_SPOOLS ? "Two spools' tags" : s->clash ? "Tag is in two slots" : NULL;
-        put(k->name, is_full && clash ? clash : s->off && !off ? "Not used" : !is_full ? "" : s->name[0] ? logo ? s->name : full_name(s) : !s->tagged ? (b->unplaced ? "Which slot is its tag in?" : s->plain ? "No tag" : "No tag read") : new_tag(s) ? "New tag" : s->use == TU_CHANGING ? "Tag can't be used" : s->looked_up ? "Unknown tag" : s->uid);
+        put(k->name, is_full && clash ? clash : s->off && !off ? "Not used" : !is_full ? "" : s->name[0] ? logo ? s->name : k->info && s_all ? full_name(s) : color_name(s) : !s->tagged ? (b->unplaced ? "Which slot is its tag in?" : s->plain ? "No tag" : "No tag read") : new_tag(s) ? "New tag" : s->use == TU_CHANGING ? "Tag can't be used" : s->looked_up ? "Unknown tag" : s->uid);
         if (k->info) { if (is_full) info_text(&s->info, s_all, t, sizeof(t)); else t[0] = 0; put(k->info, t); }
         lv_obj_set_style_text_color(k->mat, off ? C_WARN : C_TEXT, 0);
     }

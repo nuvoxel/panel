@@ -71,7 +71,8 @@ static void task(void *arg)
                     finding = true;
                     r = g = b = tick % 6 < 4 ? 255 * FIND_PCT / 100 : 0;
                 } else if (s->state == SL_FULL && s->has_color) {
-                    r = s->r * SHOW_PCT * p.halo / 10000; g = s->g * SHOW_PCT * p.halo / 10000; b = s->b * SHOW_PCT * p.halo / 10000;
+                    halo_rgb_t c = tape_color((halo_rgb_t){s->r, s->g, s->b});
+                    r = c.r * SHOW_PCT * p.halo / 10000; g = c.g * SHOW_PCT * p.halo / 10000; b = c.b * SHOW_PCT * p.halo / 10000;
                 }
             }
             led_strip_set_pixel(s_strip, i, r, g * GREEN_PCT / 100, b * BLUE_PCT / 100);

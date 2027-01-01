@@ -441,18 +441,28 @@ static int claim(const card_t *c, int s, const sm_tag_t *m, uint32_t *far)
     *far = d;
     return in && d <= CLAIM_MS ? 2 : m->kept ? 1 : 0;
 }
+// It was there well before slot s of c was filled, and has not left since: it is not what came into s.
+static bool settled(const sm_tag_t *m, const card_t *c, int s)
+{
+    uint32_t in = c->map.filled[s];
+    return in && (m->kept || (int32_t)(in - m->seen) > CLAIM_MS);
+}
 // A tag can be heard two bays away (ISO 15693 above all), and is in one: another bay's claim to it is the better one.
 static bool elsewhere(const card_t *c, const uint8_t *uid, uint8_t len)
 {
-    int mine = -1;
+    int mine = -1, at = -1;
     uint32_t far = 0, d;
-    for (int s = 0; s < 2; s++) { const sm_tag_t *m = sm_in(&c->map, s); if (m && m->len == len && !memcmp(m->uid, uid, len)) mine = claim(c, s, m, &far); }
-    // Not in a slot here yet, and one was just filled: let it be placed, then compare.
-    for (int s = 0; s < 2 && mine < 0; s++) if (c->map.occ[s] && c->map.filled[s] && now_ms() - c->map.filled[s] <= CLAIM_MS && !sm_in(&c->map, s)) return false;
+    const sm_tag_t *held = NULL;
+    for (int s = 0; s < 2; s++) { const sm_tag_t *m = sm_in(&c->map, s); if (m && m->len == len && !memcmp(m->uid, uid, len)) { held = m; at = s; mine = claim(c, s, m, &far); } }
+    // Not in a slot here yet, and one was just filled.
+    for (int s = 0; s < 2 && at < 0; s++) if (c->map.occ[s] && c->map.filled[s] && now_ms() - c->map.filled[s] <= CLAIM_MS && !sm_in(&c->map, s)) at = s;
     for (int i = 0; i < s_n * 2; i++) {
         const card_t *o = &s_card[i / 2];
         const sm_tag_t *m = o == c || !o->online || o->off[i % 2] ? NULL : sm_in(&o->map, i % 2);
         if (!m || m->len != len || memcmp(m->uid, uid, len)) continue;
+        if (at >= 0 && settled(m, c, at)) return true;
+        if (at >= 0 && !held) continue;                     // let it be placed, then compare
+        if (held && settled(held, o, i % 2)) continue;
         int theirs = claim(o, i % 2, m, &d);
         if (theirs > mine || (theirs == 2 && mine == 2 && d + 1500 < far)) return true;
     }
