@@ -1,0 +1,54 @@
+// What a slot's sensors say of its spool (main/shelf/slot_light.h), with readings of a real shelf in the dark.
+#include "check.h"
+#include "slot_light.h"
+int g_fail, g_run;
+static const uint32_t A1[4] = {433, 1116, 932}, A2[4] = {441, 1217, 1052}, A3[4] = {789, 1958, 2063}, A4[4] = {428, 1021, 805},
+                      A5[4] = {495, 1196, 1025}, A6[4] = {424, 1068, 928}, A7[4] = {454, 1152, 947}, A8[4] = {399, 913, 749}, NOT[4] = {0};
+static const uint32_t GRAY_BOX[4] = {1028, 2153, 1662}, BEIGE[4] = {586, 1450, 1245}, ORANGE[4] = {849, 1975, 2051}, PURPLE[4] = {455, 1083, 897},
+                      BROWN[4] = {507, 1215, 1040}, BLACK[4] = {421, 1062, 929}, GOLD_BOX[4] = {507, 1230, 1003}, YELLOW[4] = {437, 975, 773}, WHITE[4] = {500, 1279, 1109};
+static left_t after(left_sense_t *l, uint16_t mm, int n) { while (n--) left_feed(l, mm); return (left_t)l->step; }
+
+int main(void)
+{
+    uint32_t v[4], w[3];
+    CHECK(sl_over(PURPLE, A4, v) && v[0] == 27 && v[1] == 62 && v[2] == 92);
+    CHECK(sl_over(ORANGE, A3, v) && v[0] == 60 && v[1] == 17 && v[2] == 0);                  // never below none
+    CHECK(sl_over(BEIGE, A2, v) && sl_over(YELLOW, A8, v) && sl_over(GRAY_BOX, A1, v) && sl_over(GOLD_BOX, A7, v));
+    CHECK(!sl_over(BROWN, A5, v) && !sl_over(BLACK, A6, v) && !sl_over(A1, A1, v));          // no more than noise
+    CHECK(sl_over(BLACK, NOT, v) && v[0] == 421 && v[2] == 929);                              // not known: as before
+    CHECK(sl_white(WHITE, A1, w) && w[0] == 67 && w[1] == 163 && w[2] == 177);
+    CHECK(sl_white(WHITE, NOT, w) && w[0] == 500); CHECK(!sl_white(NOT, A1, w) && !sl_white(NOT, NOT, w) && !w[0]);
+    CHECK(!sl_white(WHITE, A3, w) && !w[0] && !w[1]);      // below the slot's own
+
+    // Distances with the amount on record: 95, 70, 21, 23, 10 and 15 percent.
+    CHECK(left_at(29) == LEFT_PLENTY && left_at(30) == LEFT_PLENTY && left_at(48) == LEFT_LOW && left_at(60) == LEFT_LOW && left_at(64) == LEFT_LOW && left_at(67) == LEFT_LOW);
+    CHECK(left_at(16) == LEFT_FULL && left_at(25) == LEFT_FULL && left_at(40) == LEFT_HALF);
+    // The steps against a 1 kg spool, its middle anywhere the six were found.
+    for (int mid = 103; mid <= 119; mid++) for (int p = 0; p <= 100; p++) {
+        left_t l = left_at((int)lround(mid - sqrt(40 * 40 + p / 100.0 * (92 * 92 - 40 * 40))));
+        CHECK(l != LEFT_FULL || p >= 60); CHECK(l != LEFT_PLENTY || p >= 40); CHECK(l != LEFT_HALF || (p >= 25 && p <= 80)); CHECK(l != LEFT_LOW || p <= 57);
+    }
+    // At a limit it stays what it was; well past it, it changes, and back.
+    CHECK(left_step(27, LEFT_FULL) == LEFT_FULL && left_step(28, LEFT_FULL) == LEFT_FULL && left_step(29, LEFT_FULL) == LEFT_PLENTY);
+    CHECK(left_step(26, LEFT_PLENTY) == LEFT_PLENTY && left_step(24, LEFT_PLENTY) == LEFT_FULL && left_step(67, LEFT_FULL) == LEFT_LOW && left_step(16, LEFT_LOW) == LEFT_FULL);
+    left_sense_t l = {0};
+    CHECK(after(&l, 35, 4) == LEFT_NONE && after(&l, 35, 1) == LEFT_PLENTY); for (int i = 0; i < 200; i++) { left_feed(&l, (uint16_t)(34 + i % 4)); CHECK(l.step == LEFT_PLENTY); }
+
+    // Readings that say nothing: the end of the fine range, the coarse one, nothing in range, too near.
+    static const uint16_t bad[] = {78, 79, 80, 140, 210, 280, 350, 0xFFFF, 0, 5};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+        CHECK(!left_trusted(bad[i])); l = (left_sense_t){0}; CHECK(after(&l, bad[i], 50) == LEFT_NONE);
+        after(&l, 30, 5); CHECK(after(&l, bad[i], 4) == LEFT_PLENTY); CHECK(after(&l, bad[i], 1) == LEFT_NONE);      // one now and then is nothing
+    }
+    l = (left_sense_t){0}; for (int i = 0; i < 60; i++) left_feed(&l, i % 3 ? 77 : 80); CHECK(l.step == LEFT_NONE);        // a dark one at the edge
+    CHECK(left_trusted(70) && left_trusted(16)); CHECK(left_fits(0) && left_fits(1000) && !left_fits(250) && !left_fits(500) && !left_fits(750) && !left_fits(3000));
+
+    // In its box: sure only when the tag's color cannot look like cardboard.
+    CHECK(sl_in_box(GRAY_BOX, NOT, A1, 90, 90, 92) && sl_in_box(GRAY_BOX, WHITE, A1, 90, 90, 92)); CHECK(sl_in_box(GRAY_BOX, WHITE, A1, 0, 0, 0) && sl_in_box(GRAY_BOX, NOT, A1, 255, 255, 255) && sl_in_box(GRAY_BOX, NOT, A1, 0, 174, 66) && sl_in_box(GRAY_BOX, NOT, A1, 188, 9, 0));
+    CHECK(!sl_in_box(GRAY_BOX, NOT, A1, 231, 206, 181) && !sl_in_box(GRAY_BOX, NOT, A1, 228, 189, 104) && !sl_in_box(GRAY_BOX, NOT, A1, 54, 33, 17));      // beige, gold, brown
+    CHECK(!sl_in_box(GRAY_BOX, NOT, NOT, 90, 90, 92));                                        // what the slot returns is not known
+    CHECK(!sl_in_box(GOLD_BOX, NOT, A7, 228, 189, 104) && !sl_in_box(GOLD_BOX, NOT, A7, 90, 90, 92));      // too little light to be sure
+    CHECK(!sl_in_box(BEIGE, NOT, A2, 231, 206, 181) && !sl_in_box(WHITE, NOT, A1, 255, 255, 255) && !sl_in_box(PURPLE, NOT, A4, 94, 67, 183) && !sl_in_box(BLACK, NOT, A6, 0, 0, 0));
+    printf("light: %d checks, %d failed\n", g_run, g_fail);
+    return g_fail != 0;
+}

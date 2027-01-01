@@ -26,7 +26,7 @@ int nvs_set_blob(nvs_handle_t h, const char *k, const void *d, size_t n)
 
 // ── the boards ───────────────────────────────────────────────────────────────
 typedef struct { uint8_t uid[8], len; bool in, sent, waiting, seen; int slot; uint32_t asked; } ftag_t;
-static uint32_t paint[2][SP_CHAIN_MAX][2][4]; static bool no_color;
+static uint32_t paint[2][SP_CHAIN_MAX][2][4]; static bool no_color; static int flashes, jitter; static uint16_t dist[2][SP_CHAIN_MAX][2];   // dist 0: 50
 typedef struct {
     bool blank, other, passing, unseen; uint8_t fw, node, type; uint32_t id, boot, sec; ftag_t t[4]; bool occ[2]; uint16_t cal[4], learned[2]; uint8_t blink[2]; int keysets; struct { uint8_t d[8]; bool low, mine; uint32_t at; } todo[32]; int ti, to; sp_rx_t rx; uint8_t buf[SP_KEYS_LEN];
 } board_t;
@@ -108,7 +108,7 @@ static void run_boards(void)
             if (t->len == 4 && !t->waiting) { uint8_t m[5]; memcpy(m, t->uid, 4); m[4] = 0; t->waiting = true; t->asked = now; up_msg(b, SP_MSG_NEED_KEYS, m, 5); }
             else if (t->len != 4 || now - t->asked > 6000) tag_msg(b, t, t->len == 4 ? 1 : 135);
         }
-        sp_state_t s = {.flags = (uint8_t)(b->occ[0] | b->occ[1] << 1 | 0x0C | (next ? 0 : SP_S_LAST)), .sensors = (uint8_t)(deaf ? 0x0C : 0x0F), .mm = {b->unseen ? SP_MM_NONE : 50, b->unseen ? SP_MM_NONE : 50}, .tags = (uint8_t)n, .fw = b->fw};
+        sp_state_t s = {.flags = (uint8_t)(b->occ[0] | b->occ[1] << 1 | 0x0C | (next ? 0 : SP_S_LAST)), .sensors = (uint8_t)(deaf ? 0x0C : 0x0F), .mm = {b->unseen ? SP_MM_NONE : dist[c][i][0] ? dist[c][i][0] : 50, b->unseen ? SP_MM_NONE : dist[c][i][1] ? dist[c][i][1] : 50}, .tags = (uint8_t)n, .fw = b->fw};
         sp_state_pack(&s, d); up(SP_ID(SP_K_STATE, b->node), false, d, 8);
     }
 }
@@ -140,7 +140,11 @@ static void obey(int c, int i, const uint8_t *d, bool low)
     case SP_CMD_NO_KEYS: if (never_read) break; for (int k = 0; k < 4; k++) if (b->t[k].waiting && !b->t[k].sent && !memcmp(b->t[k].uid, d + 1, 4)) tag_msg(b, &b->t[k], 1); break;
     case SP_CMD_COLOR: {
         uint8_t m[SP_COLOR_LEN] = {d[1]};
-        memcpy(m + 2, paint[c][i][d[1]], 16);
+        uint32_t v[4];
+        memcpy(v, paint[c][i][d[1]], 16);
+        flashes++;
+        for (int k = 0; jitter && k < 4; k++) v[k] += (uint32_t)((flashes * 7 + k * 5) % 3 * jitter);
+        memcpy(m + 2, v, 16);
         if (!no_color) up_msg(b, SP_MSG_COLOR, m, sizeof(m));
         break;
     }
@@ -236,6 +240,7 @@ static void site_says(cloud_result_t *r)
     r->use = f == changing ? TU_CHANGING : on_item(f)[0] ? TU_LINKED : TU_FREE;
     if (r->use != TU_LINKED) return;
     spool_item_t i = item_of(on_item(f));
+    r->has_left = true; r->left = (uint8_t)i.percent;
     strcpy(r->item, i.id); strcpy(r->name, i.name); strcpy(r->material, i.material); strcpy(r->info.brand, i.brand); r->has_color = true; r->g = i.g;
 }
 bool tags_ask(const lk_act_t *a)
@@ -417,9 +422,76 @@ static void t_far_tag(void)
     ch[0][0].occ[1] = false; run(5); ch[0][0].occ[1] = true; run(5); CHECK(!slot(2)->tagged); boot(); run(5); CHECK(!slot(2)->tagged);
 }
 
+// Readings of one shelf in the dark: A1 to A8 empty, and with the spools in them.
+static const uint32_t EMPTY8[8][4] = {{433, 1116, 932, 300}, {441, 1217, 1052, 300}, {789, 1958, 2063, 300}, {428, 1021, 805, 300}, {495, 1196, 1025, 300}, {424, 1068, 928, 300}, {454, 1152, 947, 300}, {399, 913, 749, 300}};
+static const uint32_t SPOOL8[8][4] = {{1028, 2153, 1662, 900}, {586, 1450, 1245, 400}, {849, 1975, 2051, 400}, {455, 1083, 897, 400}, {507, 1215, 1040, 400}, {421, 1062, 929, 290}, {507, 1230, 1003, 400}, {437, 975, 773, 400}};
+static const uint16_t MM8[8] = {16, 29, 67, 30, 80, 80, 25, 64};
+static const uint8_t RGB8[8][3] = {{90, 90, 92}, {231, 206, 181}, {255, 106, 19}, {94, 67, 183}, {54, 33, 17}, {0, 0, 0}, {228, 189, 104}, {244, 238, 42}};
+static void color_is(uint8_t first, const uint8_t c[3], uint16_t grams)       // what nuvoxel.com would have said of this tag
+{
+    tag_t *t = tag_find((uint8_t[7]){first, 2, 3, 4}, 7);
+    CHECK(t != NULL);
+    if (t) { t->has_color = true; t->r = c[0]; t->g = c[1]; t->b = c[2]; t->info.grams = grams; }
+}
+static void t_light(void)
+{
+    online = true; links = false;
+    shelf(4, 0); memset(dist, 0, sizeof(dist)); for (int i = 0; i < 8; i++) memcpy(paint[0][i / 2][i % 2], EMPTY8[i], 16);
+    // An empty slot is measured by itself after a while: three times, kept once, and not again that day.
+    boot(); flashes = 0; jitter = 7; run(100); CHECK(!flashes && !slot(1)->empty_known); int w = writes; run(200); CHECK(flashes == 24 && writes == w + 8);
+    for (int i = 0; i < 8; i++) { CHECK(slot(i + 1)->empty_known && !slot(i + 1)->measured); for (int k = 0; k < 3; k++) CHECK(abs((int)slot(i + 1)->empty[k] - (int)EMPTY8[i][k]) <= 14); }
+    // Nothing flashes or is written after a restart; hours later it is measured again, and the same is not saved again.
+    boot(); run(300); CHECK(flashes == 24 && writes == w + 8 && slot(1)->empty_known); CHECK(slot(8)->empty[1] >= 913);
+    s_card[0].empty_next[0] = now_ms(); run(60); CHECK(flashes == 27 && writes == w + 8);
+    // Another reading counts once it is steady, and only for its own slot.
+    jitter = 0; paint[0][0][0][1] = 1300; s_card[0].empty_next[0] = now_ms(); run(60); CHECK(writes == w + 9 && slot(1)->empty[1] == 1300 && slot(2)->empty[1] >= 1217);
+    jitter = 60; s_card[0].empty_next[0] = now_ms(); run(60); CHECK(writes == w + 9 && slot(1)->empty[1] == 1300); jitter = 0;       // somebody reaching in
+    // Filled while it is being measured, or sought with the lights: nothing is taken from that.
+    memcpy(paint[0][0][0], EMPTY8[0], 16); s_card[0].empty_next[0] = now_ms(); run(4); CHECK(s_card[0].takes[0] == 1); ch[0][0].occ[0] = true; run(3); CHECK(!s_card[0].takes[0] && slot(1)->empty[1] == 1300); ch[0][0].occ[0] = false; run(130); run(60); CHECK(slot(1)->empty[1] == 1116);
+    int f = flashes; shelf_do(SHELF_LOCATE, 1, 200); run(1); s_card[0].empty_next[0] = now_ms(); run(60); CHECK(flashes == f); shelf_do(SHELF_LOCATE, 1, 0);
+    // A slot that is not used, and one with a tag beside it that could be in either, are left alone.
+    shelf_do(SHELF_USE, 1, 0); run(2); s_card[0].empty_next[0] = now_ms(); run(140); CHECK(flashes == f); shelf_do(SHELF_USE, 1, 1); run(3);
+    ch[0][0].t[0] = (ftag_t){.uid = {0x42, 2, 3, 4}, .len = 7, .in = true, .slot = -1}; run(200); CHECK(flashes == f); ch[0][0].t[0].in = false; run(160); CHECK(flashes == f + 3);
+
+    // The eight spools.
+    for (int i = 0; i < 8; i++) { memcpy(paint[0][i / 2][i % 2], SPOOL8[i], 16); dist[0][i / 2][i % 2] = MM8[i]; put_in(0, i / 2, i % 2, (uint8_t)(0x11 * (i + 1)), 7); run(32); }
+    for (int i = 0; i < 8; i++) { CHECK(slot(i + 1)->tagged); color_is((uint8_t)(0x11 * (i + 1)), RGB8[i], 0); } save_all(); run(20);
+    static const uint8_t WANT[8] = {LEFT_FULL, LEFT_PLENTY, LEFT_LOW, LEFT_PLENTY, LEFT_NONE, LEFT_NONE, LEFT_FULL, LEFT_LOW};
+    for (int i = 0; i < 8; i++) { CHECK(slot(i + 1)->left == WANT[i]); CHECK(slot(i + 1)->box == (i == 0)); CHECK(!slot(i + 1)->has_percent); CHECK(slot(i + 1)->light[1] == SPOOL8[i][1]); }
+    // After a restart the same, with one look at the one that stands near.
+    f = flashes; w = writes; boot(); run(40); for (int i = 0; i < 8; i++) { CHECK(slot(i + 1)->left == WANT[i]); CHECK(slot(i + 1)->box == (i == 0)); } CHECK(writes == w);
+    CHECK(flashes - f <= 2);
+    // A tag that says it is no 1 kg spool: nothing, but for one surely in its box.
+    color_is(0x11, RGB8[0], 250); color_is(0x22, RGB8[1], 250); color_is(0x77, RGB8[6], 250); run(1); CHECK(slot(1)->left == LEFT_FULL && slot(1)->box && !slot(2)->left && !slot(7)->left); color_is(0x22, RGB8[1], 1000); run(1); CHECK(slot(2)->left == LEFT_PLENTY);
+    // It leaves, and the slot says nothing; no light from the coarse range, or nothing seen.
+    dist[0][1][1] = 140; run(10); CHECK(!slot(4)->left && slot(4)->state == SL_FULL); dist[0][1][1] = 30; run(10); CHECK(slot(4)->left == LEFT_PLENTY); take(0, 1, 1); run(5); CHECK(!slot(4)->left && slot(4)->state == SL_EMPTY);
+
+    // What is sent goes without the slot's own, white too, taught before or after that was known. Too little: no color.
+    take(0, 3, 1); run(5); memcpy(paint[0][3][1], SPOOL8[7], 16); put_in(0, 3, 1, 0x99, 7); run(20); CHECK(last_color.have && last_color.light[0] == 437 - slot(8)->empty[0] && last_color.light[1] == 975 - slot(8)->empty[1] && last_color.light[2] == 773 - slot(8)->empty[2] && last_color.light[1] >= 48 && !last_color.white[0]);
+    take(0, 2, 1); run(5); put_in(0, 2, 1, 0x9A, 7); run(20); CHECK(!last_color.have && !slot(6)->has_percent);
+    take(0, 0, 0); run(5); uint32_t white[4] = {500, 1279, 1109, 300}; memcpy(paint[0][0][0], white, 16); ch[0][0].occ[0] = true; run(3); shelf_do(SHELF_WHITE, 1, 0); run(3); CHECK(slot(1)->white_taught && s_card[0].white[0][0] == 500);
+    ch[0][0].occ[0] = false; run(3); memcpy(paint[0][0][0], SPOOL8[0], 16); put_in(0, 0, 0, 0x9B, 7); run(20); CHECK(last_color.light[0] == 595 && last_color.white[0] == 67 && last_color.white[1] == 163 && last_color.white[2] == 177);
+    // Paper that is hardly seen teaches nothing.
+    take(0, 2, 0); run(5); ch[0][2].occ[0] = true; uint32_t far[4] = {510, 1230, 1050, 300}; memcpy(paint[0][2][0], far, 16); shelf_do(SHELF_WHITE, 5, 0); run(3); CHECK(!slot(5)->white_taught && strstr(s_view->note, "too dark"));
+    // A dark spool with no tag, in a slot that knows white: a spool with no tag and no color, and nothing is sent.
+    take(0, 0, 0); run(5); uint32_t black[4] = {430, 1120, 935, 300}; memcpy(paint[0][0][0], black, 16); ch[0][0].occ[0] = true; plain_posts = 0; run(60); CHECK(slot(1)->plain && !slot(1)->has_color && !plain_posts);
+    // Forgotten, it is as before all this: the light as it was read.
+    shelf_do(SHELF_FORGET, 0, 0); run(1);
+    shelf_empty_light(3, EMPTY8[2]);
+    run(1); CHECK(slot(3)->empty_known && !slot(4)->empty_known && !memcmp(slot(3)->empty, EMPTY8[2], 12)); boot(); run(3); CHECK(slot(3)->empty_known && slot(3)->empty[2] == EMPTY8[2][2] && !slot(4)->empty_known);
+    shelf_do(SHELF_FORGET, 0, 0); run(1); CHECK(!slot(1)->empty_known); boot(); run(3); CHECK(!slot(1)->empty_known && !slot(3)->empty_known);
+    take(0, 3, 1); run(5); put_in(0, 3, 1, 0x9C, 7); run(20); CHECK(last_color.have && last_color.light[0] == 437);
+
+    // What nuvoxel.com has recorded comes first, until the spool was out.
+    links = true; set_on(0x9D, "a1"); take(0, 1, 0); run(5); dist[0][1][0] = 67; put_in(0, 1, 0, 0x9D, 7); run(20); CHECK(slot(3)->has_percent && slot(3)->percent == 50 && !slot(3)->left);
+    take(0, 1, 0); run(5); CHECK(!slot(3)->has_percent); put_in(0, 1, 0, 0x9D, 7); run(20); CHECK(!slot(3)->has_percent && slot(3)->left == LEFT_LOW);
+    links = false; link_writes = 0; memset(on, 0, sizeof(on)); memset(dist, 0, sizeof(dist)); memset(paint, 0, sizeof(paint)); memset(kv, 0, sizeof(kv));
+}
+
 int main(void)
 {
     t_far_tag();
+    t_light();
     // Every size of shelf, in order along each chain.
     int sizes[][2] = {{1, 0}, {0, 1}, {2, 0}, {3, 2}, {12, 12}};
     for (unsigned k = 0; k < 5; k++) { shelf(sizes[k][0], sizes[k][1]); boot(); run(3); CHECK(in_order()); CHECK(programmed + cloned == 0); }

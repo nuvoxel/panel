@@ -1,10 +1,13 @@
 // The shelf over HTTP and on the serial console, beside the Panel's own (webapi.c, console.c).
 //
-//   GET  /api/v1/shelf     what is in it, and how each board is
+//   GET  /api/v1/shelf     what is in it, and how each board is. A slot's light is as its sensor read it;
+//                          emptyLight is what it reads with nothing in it. left: {percent, from: "recorded"}
+//                          or {level: "full"|"plenty"|"half"|"low", from: "distance"|"box"}
 //   POST /api/v1/shelf     {"do": "locate"|"teach"|"white"|"color"|"rescan"|"find"|"program"|"name"|"use"|"link"|"unlink", ...}
 //                          locate: slot, seconds. teach: slot, as ("empty"|"full"|"nothing").
 //                          white: slot, with white paper in it. color: slot. program: chain ("A"|"B"), bay (from 1).
 //                          name: slot, as (the name, "" for none). use: slot, as ("yes"|"no").
+//                          emptylight: slot, as ("r,g,b"): what it read while empty, when that was written down.
 //                          identify: board (its id) or slot, seconds: blinks that board's white lights.
 //                          link: slot, item (a spool's id on nuvoxel.com), move (true: also from another spool).
 //                          Then the spool's other side can be added, as on the screen. unlink: slot. How it
@@ -33,6 +36,7 @@ static shelf_view_t *view(void)
     if (v) shelf_view(v);
     return v;
 }
+static const char *left_word(int l) { return l == LEFT_FULL ? "full" : l == LEFT_PLENTY ? "plenty" : l == LEFT_HALF ? "half" : "low"; }
 static const char *state_word(slot_state_t s) { return s == SL_FULL ? "full" : s == SL_EMPTY ? "empty" : "offline"; }
 
 // Putting a tag on a spool, while that is going on.
@@ -121,6 +125,16 @@ static esp_err_t h_get(httpd_req_t *req)
                 cJSON *l = cJSON_AddObjectToObject(j, "light");
                 static const char *const c[4] = {"r", "g", "b", "ir"};
                 for (int n = 0; n < 4; n++) cJSON_AddNumberToObject(l, c[n], k->light[n]);
+            }
+            if (k->empty_known) {
+                cJSON *l = cJSON_AddObjectToObject(j, "emptyLight");
+                static const char *const c[4] = {"r", "g", "b", "ir"};
+                for (int n = 0; n < 4; n++) cJSON_AddNumberToObject(l, c[n], k->empty[n]);
+            }
+            if (k->has_percent || k->left) {
+                cJSON *l = cJSON_AddObjectToObject(j, "left");
+                if (k->has_percent) cJSON_AddNumberToObject(l, "percent", k->percent); else cJSON_AddStringToObject(l, "level", left_word(k->left));
+                cJSON_AddStringToObject(l, "from", k->has_percent ? "recorded" : k->box ? "box" : "distance");
             }
             if (v->testing) {
                 cJSON *l = cJSON_AddArrayToObject(j, "raw");
@@ -279,6 +293,12 @@ static const char *run(const char *what, int slot, int seconds, const char *as, 
     else if (!strcmp(what, "locate")) ok = shelf_do(SHELF_LOCATE, slot, seconds < 0 ? 0 : seconds > 240 ? 240 : seconds);
     else if (!strcmp(what, "identify")) ok = shelf_do(SHELF_BLINK, slot, seconds < 0 ? 0 : seconds > 240 ? 240 : seconds);
     else if (!strcmp(what, "color")) ok = shelf_do(SHELF_COLOR, slot, 0);
+    else if (!strcmp(what, "emptylight")) {
+        int v[3], n = 0;
+        if (sscanf(as, "%d,%d,%d%n", &v[0], &v[1], &v[2], &n) != 3 || as[n]) return "Its red, green and blue?";
+        for (int i = 0; i < 3; i++) if (v[i] < 50 || v[i] >= 1 << 18) return "That is not what an empty slot reads.";
+        ok = shelf_empty_light(slot, (const uint32_t[3]){(uint32_t)v[0], (uint32_t)v[1], (uint32_t)v[2]});
+    }
     else if (!strcmp(what, "white")) ok = shelf_do(SHELF_WHITE, slot, 0);
     else if (!strcmp(what, "name")) ok = shelf_name(slot, as);
     else if (!strcmp(what, "use")) {
@@ -356,6 +376,9 @@ static int cmd_shelf(int argc, char **argv)
             if (k->mm != SP_MM_NONE) printf(", %d mm", k->mm);
             printf("%s%s", k->taught ? "" : ", not taught", k->white_taught ? "" : ", white not taught");
             if (k->measured) printf(", light %lu %lu %lu", (unsigned long)k->light[0], (unsigned long)k->light[1], (unsigned long)k->light[2]);
+            if (k->empty_known) printf(", %lu %lu %lu when empty", (unsigned long)k->empty[0], (unsigned long)k->empty[1], (unsigned long)k->empty[2]);
+            if (k->has_percent) printf(", %d%% left", k->percent);
+            else if (k->left) printf(", left: %s%s", left_word(k->left), k->box ? " (in its box)" : "");
             if (k->tagged) printf(", tag %s %s %s", k->uid, k->material, k->name);
             printf("\n");
         }

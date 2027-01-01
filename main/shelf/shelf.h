@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "rack_layout.h"
+#include "slot_light.h"
 #include "shelf_proto.h"
 #include "tag_link.h"
 
@@ -48,7 +49,13 @@ typedef struct {
     bool     measured;           // light[] is what its color sensor read of this spool
     bool     learned;            // not taught: it goes by what the other slots were taught
     bool     white_taught;       // it has read white paper, so its readings can become a color
-    uint32_t light[4];           // r, g, b, ir: lit minus unlit
+    uint32_t light[4];           // r, g, b, ir: lit minus unlit, as read, with the slot's own in it
+    bool     empty_known;
+    uint32_t empty[4];           // what it reads with nothing in it (slot_light.h)
+    bool     has_percent;        // how much is left, as recorded on nuvoxel.com; left is then LEFT_NONE
+    uint8_t  percent;
+    uint8_t  left;               // left_t: roughly, from its distance
+    bool     box;                // and surely in its cardboard box
     uint32_t dark[4];            // SHELF_TEST: unlit
     uint8_t  raw[3];             // SHELF_TEST: its distance sensor's status, coarse and fine
 } shelf_slot_t;
@@ -88,7 +95,7 @@ void     shelf_view(shelf_view_t *out);
 
 typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHELF_RESCAN, SHELF_ENUMERATE, SHELF_FLASH, SHELF_USE, SHELF_NAME, SHELF_REMOVE, SHELF_ACROSS, SHELF_BLINK,
                SHELF_OFFER, SHELF_SIDE, SHELF_UNLINK, SHELF_YES, SHELF_NO, SHELF_LINK, SHELF_PICK, SHELF_BRAND, SHELF_HUE, SHELF_PAGE,
-               SHELF_TEST, SHELF_FORGET, SHELF_READERS, SHELF_SIGNAL, SHELF_TUNE, SHELF_TAPE } shelf_cmd_t;
+               SHELF_TEST, SHELF_FORGET, SHELF_READERS, SHELF_SIGNAL, SHELF_TUNE, SHELF_TAPE, SHELF_EMPTY_LIGHT } shelf_cmd_t;
 // slot from 1. arg: LOCATE seconds (0: off); CALIBRATE SP_CAL_*; FLASH chain (0 A, 1 B), slot being the
 // position on it from 1. WHITE: read the white paper that is in the slot now. Queued; the outcome is in view.note.
 // REMOVE: forget that there was a shelf, when its power is off.
@@ -101,7 +108,7 @@ typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHEL
 // SIGNAL: each reader says how well it hears the tags there. TUNE, for trying readers out: slot the bay (0: all),
 // arg four hex digits, SP_TUNE_* from the top one, f for the chip's own. Not kept.
 // TAPE: arg LEDs in a meter of the tape along the front, 30 or 60.
-// FORGET what slots nobody taught go by, and every slot's white.
+// FORGET what slots nobody taught go by, every slot's white, and what it reads when empty.
 // Its tag (tag_link.h): OFFER which spool is it on; SIDE add the spool's other side; UNLINK take it off. YES and
 // NO answer what shelf_link_view shows. LINK and PICK: shelf_link, shelf_link_pick.
 // PAGE: arg, the first of the choices wanted, from 0. BRAND and HUE: shelf_link_brand, shelf_link_color.
@@ -115,6 +122,7 @@ void shelf_tags_changed(const tag_uid_t *uid, int n);   // forget what is known 
 bool shelf_blink_board(uint32_t board, int seconds);    // by its id; false: not on this shelf
 void shelf_set_rack(const rack_map_t *m);               // kept across a restart. Zeroed: not in one
 bool shelf_do(shelf_cmd_t cmd, int slot, int arg);
+bool     shelf_empty_light(int slot, const uint32_t rgb[3]);   // what it read while empty, when that is known already
 bool shelf_name(int slot, const char *name);            // cut to what label holds; "" for none
 
 // ── shelf_print.c ──────────────────────────────────────────────────────────────────
@@ -156,6 +164,8 @@ typedef struct {
     spool_info_t info;
     bool    has_color;
     uint8_t r, g, b;
+    bool    has_left;            // how much is left of that spool, in percent
+    uint8_t left;
 } cloud_result_t;
 void cloud_start(void);
 bool cloud_ready(void);                                 // connected and paired
