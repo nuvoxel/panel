@@ -197,11 +197,26 @@ What we found getting it to work on real boards:
 - The curve from reading to millimeters ends at both sides. A usual 1 kg spool on an 80 mm core
   shows 20 to 100%: it never reads lower, and anything wound closer than 18.6 mm to the rim reads
   as full.
-- Where the tallest result sits decides which seven are averaged. When two next to each other are
-  nearly as tall, the answer jumps by 0.1 to 0.2 of a step between readings of the same spool. A
-  window with soft edges, centered on the answer itself, has no such jump and a third less noise
-  on our recordings. It reads each spool a little differently, so every slot has to be measured
-  again with it. Not done yet.
+- Up to firmware 45 the tallest result decided which seven were averaged. Most pulses have a flat
+  top: the two tallest results are within 1% of each other, so which one is taller changes from
+  reading to reading. Each change moved the window by a whole result and the answer by 0.1 to 0.23
+  of a step. One nearly full spool, left alone, read 0.32 in 15 looks and 0.56 in 32 of the same
+  two minutes, and showed 90% and 40% in turn.
+- From firmware 46 the window is centered on the answer itself and fades over one result at each
+  end, so nothing jumps: a recorded pulse moved a thousandth of a result at a time never changes
+  the answer by more than 3 thousandths, where it was 100 to 234 before. The middle one of 15
+  readings varies by 0.009 of a step on our recordings, from 0.012. That same spool reads 0.35
+  every time, and 90%.
+- The window ends 2 to 3 results behind the center. Light that comes back later than that is not
+  from the filament's surface: that spool's pulse had a tail a third as tall as its top, three
+  results behind it, and with the tail counted it read 0.47.
+- It reads each spool a little differently from before: a boxed spool from 0.06 nearer to 0.03
+  farther, a low one 0.04 to 0.12 nearer, dark ones up to 0.12 farther. Through the corrections
+  and the curve measured with firmware 45, eight recordings of spools at 40% now show 36 to 40%
+  (before: 38 to 54%) and four of full ones 84 to 99% (before: 90 to 100%). Measuring each slot
+  again with firmware 46 (`gauge`) and moving the curve's first two points from 0.363 and 0.605
+  to about 0.40 and 0.70 gives 37 to 45% and 95 to 100%. Do both together, not one of them. Not
+  done yet.
 - An empty slot returns a pulse of its own, about 3,000 counts in the tallest result. That is a
   tenth of what a white spool returns and a third of a black one's, so dark spools read nearer
   than they are. Taking the slot's own empty reading off first would correct it. Not done yet.
