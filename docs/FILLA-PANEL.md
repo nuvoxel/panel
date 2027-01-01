@@ -933,6 +933,8 @@ and NimBLE's memory alongside Wi-Fi.
 
 ## A Panel with a shelf
 
+How the tag reader and the sensors are set, and why: [Tuning](../hardware/shelf/docs/TUNING.md).
+
 **Main screen** (Settings > Display, shown when there is a shelf): *Automatic* is the shelf, and
 the machine while it runs a job; *Shelf* and *Machine* stay as they are. A tool change or an alarm
 always shows the machine. A button on each screen leads to the other one, until nobody has touched
