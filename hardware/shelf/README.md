@@ -9,8 +9,8 @@ panel runs up to 12 bays.
 > [!WARNING]
 > **This is a prototype.** One of each board (bay board r1.0, loop board v1.5 and
 > J7 breakout r1.0) has been built and works on the bench: it reads tags and senses
-> spools. A chain of several bays has not been tried yet, and the display case has
-> not been test printed.
+> spools. Four bays in one chain work in a rack; a full chain of 12 has not been
+> tried yet, and the display case has not been test printed.
 
 The firmware is the [NuVoxel Panel's](../../README.md), in this repository: a Panel
 finds the shelf when the breakout has its 5 V, and programs the bay boards itself.
@@ -57,6 +57,7 @@ Cables, power supplies and hardware are in the [parts list](docs/PARTS.md).
 |---|---|
 | [docs/PARTS.md](docs/PARTS.md), [docs/parts.csv](docs/parts.csv) | Everything to buy or print, with amounts for any number of bays |
 | [docs/BUILD.md](docs/BUILD.md) | Build steps |
+| [docs/TUNING.md](docs/TUNING.md) | What the NFC, distance and color settings do, and what we measured |
 | [printed/](printed/README.md) | STL files and print settings |
 | [cad/nuvoxel-shelf.step](cad/nuvoxel-shelf.step) | The two-bay assembly. The rack in it is a simplified stand-in |
 | [boards/](boards/README.md) | KiCad projects, schematics and order files for the three Shelf boards |

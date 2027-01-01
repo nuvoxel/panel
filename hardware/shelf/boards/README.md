@@ -1,8 +1,8 @@
 # Shelf boards
 
 KiCad 10 projects with the files to order each board. One of each has
-been built and works on the bench. Several bay boards in a chain have **not been
-tried yet**, so treat them as prototypes.
+been built and works on the bench, and four bay boards work in one chain. A full
+chain of 12 has **not been tried yet**, so treat them as prototypes.
 
 | Board | Size | What it is |
 |---|---|---|
