@@ -14,7 +14,7 @@ One rack is a small sample. Where a number is an estimate, it says so.
 
 | Part | What we learned |
 |---|---|
-| NFC | No one receiver setting hears every tag. Two in turn cover both kinds we have |
+| NFC | No one receiver setting hears every tag. Two in turn hear both kinds we have, but did not make Bambu's tags at rest any steadier |
 | NFC loop | A Bambu tag at rest sits over the edge of the loop. A loop of about 150 mm should fix that |
 | Distance | The chip's own millimeters are wrong for dark filament. Its raw data is not, and can give the distance |
 | Color | Each slot returns its own light when empty, and that has to be taken off. A longer reading is steadier |
@@ -54,8 +54,26 @@ A sticker in a strong field overloads a receiver set for a weak tag, and a weak 
 heard by one set for a strong tag. So the board calls with both settings every round, and each
 tag is then read with the one it answered to. If a read fails, it tries the other.
 
-`EARS` in `bay/src/tags.cpp` holds the two settings. The table compares single settings; how the
-two do together in daily use is still being measured.
+`EARS` in `bay/src/tags.cpp` holds the two settings. 
+
+With both in use, 14 rounds of 16 calls to each tag at rest gave:
+
+| Tag | Answered |
+|---|---|
+| Four stickers (ISO 14443) | 97 to 100% |
+| Bambu refill, gray | 68% |
+| Bambu refill, gold | 56% |
+
+So the Bambu tags do no better than the 60% they had with one setting. Receiver settings don't make
+up for a tag resting over the edge of the loop; its size or place has to.
+
+### One side or both
+
+With eight spools at rest, one tag was heard for each. Bambu puts a tag on each side, and only one of
+the two answered on both refills. So one tag is enough to know a spool, and a second can't be counted
+on without turning it.
+
+ISO 15693 tags reach much farther: each of the two here was heard by three bays, and read in full by two.
 
 ### Trying others
 
