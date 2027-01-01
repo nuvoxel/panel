@@ -54,14 +54,15 @@ typedef struct {
     uint32_t light[4];           // r, g, b, ir: lit minus unlit, as read, with the slot's own in it
     bool     empty_known;
     uint32_t empty[4];           // what it reads with nothing in it (slot_light.h)
-    bool     has_percent;        // how much is left, as recorded on nuvoxel.com; left is then LEFT_NONE
+    bool     has_percent;        // how much is left, as recorded on nuvoxel.com
     bool     about;              // has_percent, but worked out from its distance
     uint8_t  percent;
-    uint8_t  left;               // left_t: roughly, from its distance
     bool     box;                // and surely in its cardboard box
-    bool     finely, gauged;     // reading is known; zero and low are
+    uint8_t  tell;               // percent, when it is worth telling nuvoxel.com: one of the owner's spools, a fine reading, shown long enough (left_steady). 0: not
+    uint8_t  record;             // 1 + the percent nuvoxel.com has on record for it, 0 none
+    bool     finely, gauged;     // reading is known; zero is
     uint16_t across;            // how far across its filament is by that, in tenths of a mm
-    int16_t  reading, zero, low; // what SP_MSG_LEFT says, and what it is compared with (left_cal_t)
+    int16_t  reading, zero;     // what SP_MSG_LEFT says, and what it is compared with (left_cal_t)
     uint32_t dark[4];            // SHELF_TEST: unlit
     uint8_t  raw[3];             // SHELF_TEST: its distance sensor's status, coarse and fine
 } shelf_slot_t;
@@ -160,7 +161,7 @@ bool shelf_do(shelf_cmd_t cmd, int slot, int arg);
 bool     shelf_tof(int slot, int what, int reg, int value);   // SP_TOF_*: look into its distance sensor
 int      shelf_tof_seen(uint8_t *out);                         // the last SP_MSG_TOF, SP_TOF_LEN bytes; how many came, 0 none. out[1]: the bay, from 0
 bool     shelf_empty_light(int slot, const uint32_t rgb[3]);   // what it read while empty, when that is known already
-bool     shelf_gauge(int slot, int zero, int low);             // left_cal_t of this slot, kept. 0, 0: none, so typical values are used
+bool     shelf_gauge(int slot, bool known, int zero);           // left_cal_t of this slot, kept. Not known: the average one is used
 bool shelf_name(int slot, const char *name);            // cut to what label holds; "" for none
 
 // ── shelf_print.c ──────────────────────────────────────────────────────────────────
@@ -205,7 +206,7 @@ typedef struct {
     bool    has_left;            // how much is left of that spool, in percent
     uint8_t left;
     uint16_t core, net, full;    // spool_item_t
-    bool    presumed;
+    bool    presumed, measured;
 } cloud_result_t;
 void cloud_start(void);
 bool cloud_ready(void);                                 // connected and paired

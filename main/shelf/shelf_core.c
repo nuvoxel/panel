@@ -48,7 +48,7 @@ const char *shelf_board_name(uint8_t type) { const board_fw_t *b = board_fw(type
 #define STRAY_MS     5000            // a tag in no slot answers this long: it is not only carried past
 #define SATURATED    262000          // the sensor counts to 18 bits
 // What an empty slot returns of its own light (slot_light.h): EMPTY_TAKES readings that agree.
-#define LEFT_MOVED   120             // thousandths of a step, 8 mm: it was moved, not read a little differently
+#define LEFT_MOVED   120             // thousandths of a step, 6 mm: it was moved, not read a little differently
 #define EMPTY_MS     120000          // empty this long first
 #define EMPTY_TAKES  3
 #define EMPTY_GAP_MS 10000           // between them
@@ -83,7 +83,7 @@ typedef struct {
     bool     has_left;                            // nuvoxel.com has an amount on record. It says so when that changes (shelf_tags_changed),
     uint8_t  left;                                // so it stays through a move and a restart. Percent
     uint16_t core, net, full;                     // spool_item_t
-    bool     presumed;
+    bool     presumed, measured;                  // spool_item_t
 } tag_t;
 
 typedef struct {
@@ -108,10 +108,10 @@ typedef struct {
     bool     measured[2], plain[2], plain_asked[2];
     uint8_t  plain_rgb[2][4];                     // [3]: it has a color
     uint32_t color_asked[2], white_asked[2], since[2], plain_retry[2];
-    left_sense_t left[2];
     bool     finely[2];
     int16_t  reading[2];                          // SP_MSG_LEFT, smoothed
     int8_t   about[2];                            // the percent shown for it, 0 none yet
+    uint32_t about_at[2];                         // since when it is that one
     left_cal_t gauge[2];                          // of the slot, and kept
     uint32_t empty[2][4];                         // what it returns with nothing in it. [s][1] 0: not known
     uint32_t take[2][EMPTY_TAKES][4], take_at[2]; // being measured
@@ -129,6 +129,7 @@ typedef struct { uint8_t len, uid[8]; spool_info_t info; } kept_info_t;
 typedef struct { uint8_t len, uid[8], use; char item[40]; } kept_link_t;
 
 // How much is left on it, which no older firmware kept. left: LEFT_UNKNOWN, none on record
+// presumed: bit 0, and bit 1 for measured (spool_item_t), which older firmware kept as 0.
 typedef struct { uint8_t len, uid[8], left, presumed; uint16_t core, net, full; } kept_left_t;
 #define LEFT_UNKNOWN 255
 
@@ -219,10 +220,10 @@ bool shelf_empty_light(int slot, const uint32_t rgb[3])
     memcpy(a.text, rgb, 12);
     return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
 }
-bool shelf_gauge(int slot, int zero, int low)
+bool shelf_gauge(int slot, bool known, int zero)
 {
     ask_t a = {.cmd = SHELF_GAUGE, .slot = (int16_t)slot};
-    left_cal_t c = {(int16_t)zero, (int16_t)low};
+    left_cal_t c = {.zero = (int16_t)zero, .known = known};
     memcpy(a.text, &c, sizeof(c));
     return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
 }
@@ -406,7 +407,7 @@ static void empty_key(const card_t *c, char k[12]) { snprintf(k, 12, "e%08lx", (
 
 static void link_key(const card_t *c, char k[12]) { snprintf(k, 12, "l%08lx", (unsigned long)c->id); }
 static void left_key(const card_t *c, char k[12]) { snprintf(k, 12, "p%08lx", (unsigned long)c->id); }
-static void gauge_key(const card_t *c, char k[12]) { snprintf(k, 12, "g%08lx", (unsigned long)c->id); }
+static void gauge_key(const card_t *c, char k[12]) { snprintf(k, 12, "z%08lx", (unsigned long)c->id); }
 static void set_key(const card_t *c, char k[12]) { snprintf(k, 12, "s%08lx", (unsigned long)c->id); }
 
 static void card_load(card_t *c)
@@ -484,7 +485,8 @@ static void card_load(card_t *c)
             t->core = p[s].core;
             t->full = p[s].full;
             t->net = p[s].net;
-            t->presumed = p[s].presumed;
+            t->presumed = p[s].presumed & 1;
+            t->measured = p[s].presumed >> 1 & 1;
         }
         if (on) {
             t->use = l[s].use;
@@ -547,7 +549,7 @@ static void card_save(const card_t *c)
             p[s].core = t->core;
             p[s].full = t->full;
             p[s].net = t->net;
-            p[s].presumed = t->presumed;
+            p[s].presumed = (uint8_t)(t->presumed | t->measured << 1);
         }
         strlcpy(k[s].name, t->name, sizeof(k[s].name));
         strlcpy(k[s].material, t->material, sizeof(k[s].material));
@@ -685,6 +687,8 @@ static bool in_two_slots(const card_t *c, int s, const uint8_t *uid, uint8_t len
     }
     return false;
 }
+// As near as a spool in its cardboard box.
+static bool near_rim(const card_t *c, int s) { return c->finely[s] && left_gap(c->reading[s], &c->gauge[s]) < LEFT_BOX_MM; }
 static tag_clash_t clash_in(const card_t *c, int s, uint32_t now)
 {
     const sm_tag_t *m = sm_in(&c->map, s);
@@ -705,7 +709,7 @@ static tag_clash_t clash_in(const card_t *c, int s, uint32_t now)
 
 static void tag_is(const tag_t *t, spool_item_t *i)
 {
-    *i = (spool_item_t){.has_color = t->has_color, .r = t->r, .g = t->g, .b = t->b, .percent = t->has_left ? (int8_t)t->left : -1, .core = t->core, .net = t->net, .full = t->full, .presumed = t->presumed};
+    *i = (spool_item_t){.has_color = t->has_color, .r = t->r, .g = t->g, .b = t->b, .percent = t->has_left ? (int8_t)t->left : -1, .core = t->core, .net = t->net, .full = t->full, .presumed = t->presumed, .measured = t->measured};
     text_copy(i->id, sizeof(i->id), t->item);
     text_copy(i->name, sizeof(i->name), t->name[0] ? t->name : t->material);
     text_copy(i->brand, sizeof(i->brand), t->info.brand);
@@ -726,6 +730,7 @@ static void tag_put_on(tag_t *t, const spool_item_t *i, uint32_t now)      // it
     t->full = i->full;
     t->net = i->net;
     t->presumed = i->presumed;
+    t->measured = i->measured;
     t->done = true;
     t->again = false;
     t->stale = t->asked;                                    // an answer on its way is from before
@@ -1117,21 +1122,24 @@ static void publish(void)
             memcpy(o->raw, c->raw[s], sizeof(o->raw));
             o->finely = c->finely[s] && o->state == SL_FULL;
             if (o->finely) { o->reading = c->reading[s]; o->across = (uint16_t)left_across(c->reading[s], &c->gauge[s]); }
-            o->gauged = left_cal_ok(&c->gauge[s]);
-            if (o->gauged) { o->zero = c->gauge[s].zero; o->low = c->gauge[s].low; }
+            o->gauged = c->gauge[s].known;
+            if (o->gauged) o->zero = c->gauge[s].zero;
             const sm_tag_t *m = sm_in(&c->map, s);
             const tag_t *t = m ? tag_find(m->uid, m->len) : NULL;
             if (o->state == SL_FULL) {
-                const left_t step = (left_t)c->left[s].step;
                 // An AMS's amount comes first, and what is on record of a spool in a bag: so nuvoxel.com says. Then the distance, and
-                // only then an amount it calls a guess.
-                const bool said = t && t->use == TU_LINKED && t->has_left;
-                o->box = (!said || t->presumed) && step == LEFT_FULL && c->measured[s] && t && t->has_color && sl_in_box(c->light[s], c->white[s], c->empty[s], t->r, t->g, t->b);
-                // And anything else gets a percent too, however rough: a number that is off says more than none.
-                int p = (said && !t->presumed) || o->box || !c->finely[s] ? LEFT_NO
+                // only then an amount it calls a guess. But filament only goes down: a distance clearly under an AMS's reading or
+                // a scale's says the spool was used since, and is shown (left_used). Only from a slot that was measured: the
+                // average one can be too far off to say so.
+                const bool said = t && t->use == TU_LINKED && t->has_left, firm = said && !t->presumed;
+                o->box = near_rim(c, s) && c->measured[s] && t && t->has_color && sl_in_box(c->light[s], c->white[s], c->empty[s], t->r, t->g, t->b);
+                int p = !c->finely[s] || (firm && !(t->measured && o->gauged)) ? LEFT_NO
                       : left_about(left_percent(c->reading[s], &c->gauge[s], t ? t->core : 0, !t ? 0 : t->info.grams ? t->info.grams : t->net, t ? t->full : 0), c->about[s]);
+                if (firm && !left_used(p, t->left)) p = LEFT_NO;
+                if (c->about[s] != (int8_t)(p < 0 ? 0 : p)) c->about_at[s] = now;
                 c->about[s] = (int8_t)(p < 0 ? 0 : p);
-                if (p < 0 && (!said || t->presumed) && step) { o->left = step; p = left_rough(step); }
+                o->tell = t && t->use == TU_LINKED && left_steady(c->about[s], now - c->about_at[s]) ? (uint8_t)c->about[s] : 0;
+                o->record = said ? (uint8_t)(t->left + 1) : 0;
                 o->about = p >= 0;
                 o->has_percent = o->about || said;
                 if (o->has_percent) o->percent = o->about ? (uint8_t)p : t->left;
@@ -1331,7 +1339,6 @@ static void new_in_slot(card_t *c, int s)                   // it was filled or 
     }
     if (!full) c->plain[s] = false;
     c->measured[s] = c->plain_asked[s] = false;
-    memset(&c->left[s], 0, sizeof(c->left[s]));
     c->finely[s] = false;
     c->about[s] = 0;
     c->empty_asked[s] = c->takes[s] = 0;
@@ -1441,7 +1448,7 @@ static void look_at_near(card_t *c, int s, uint32_t now)
 {
     const sm_tag_t *m = sm_in(&c->map, s);
     const tag_t *t = m ? tag_find(m->uid, m->len) : NULL;
-    if (c->left[s].step != LEFT_FULL || !c->empty[s][1] || c->measured[s] || c->color_asked[s] || !t || !t->done || !t->has_color || t->has_left ||
+    if (!near_rim(c, s) || !c->empty[s][1] || c->measured[s] || c->color_asked[s] || !t || !t->done || !t->has_color || t->has_left ||
         !sl_unlike_cardboard(t->r, t->g, t->b) || !quiet_light(c, s, now)) return;
     cloud_color_t col;
     slot_color(c, s, &col);
@@ -1493,7 +1500,6 @@ static void on_frame(const bus_frame_t *f)
                 changed = true;
                 new_in_slot(c, s);
             }
-            if (c->map.occ[s]) left_feed(&c->left[s], c->st.sensors & SP_N_TOF(s) ? c->st.mm[s] : SP_MM_NONE);
         }
         if (changed) card_save(c);
         // Something new was plugged in after the last card. A blank one cannot say so itself.
@@ -1944,6 +1950,7 @@ static void on_cloud(cloud_result_t *r)
     t->full = r->full;
     t->net = r->net;
     t->presumed = r->presumed;
+    t->measured = r->measured;
     strlcpy(t->item, r->item, sizeof(t->item));
     if (r->use && !s_links) {                               // it did not use to say, or older firmware did not keep it
         s_links = true;
