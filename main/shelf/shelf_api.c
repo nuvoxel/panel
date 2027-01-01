@@ -14,7 +14,7 @@
 //                          name: slot, as (the name, "" for none). use: slot, as ("yes"|"no").
 //                          emptylight: slot, as ("r,g,b"): what it read while empty, when that was written down.
 //                          gauge: slot, as ("zero,low"): what its distance reads of cardboard where a spool stands, and
-//                          of a 1 kg spool with about 22 % left; "none": it can't be relied on, so never a percent.
+//                          of a 1 kg spool with about 22 % left; "none": not measured, so typical values are used.
 //                          identify: board (its id) or slot, seconds: blinks that board's white lights.
 //                          link: slot, item (a spool's id on nuvoxel.com), move (true: also from another spool).
 //                          Then, as on the screen, what it can be written for is in "link" of the GET, and how it
@@ -50,7 +50,6 @@ static shelf_view_t *view(void)
     if (v) shelf_view(v);
     return v;
 }
-static const char *left_word(int l) { return l == LEFT_FULL ? "full" : l == LEFT_PLENTY ? "plenty" : l == LEFT_HALF ? "half" : "low"; }
 static const char *state_word(slot_state_t s) { return s == SL_FULL ? "full" : s == SL_EMPTY ? "empty" : "offline"; }
 
 // Putting a tag on a spool, while that is going on.
@@ -169,10 +168,10 @@ static esp_err_t h_get(httpd_req_t *req)
                 static const char *const c[4] = {"r", "g", "b", "ir"};
                 for (int n = 0; n < 4; n++) cJSON_AddNumberToObject(l, c[n], k->empty[n]);
             }
-            if (k->has_percent || k->left) {
+            if (k->has_percent) {
                 cJSON *l = cJSON_AddObjectToObject(j, "left");
-                if (k->has_percent) cJSON_AddNumberToObject(l, "percent", k->percent); else cJSON_AddStringToObject(l, "level", left_word(k->left));
-                cJSON_AddStringToObject(l, "from", k->has_percent && !k->about ? "recorded" : k->box ? "box" : "distance");
+                cJSON_AddNumberToObject(l, "percent", k->percent);
+                cJSON_AddStringToObject(l, "from", !k->about ? "recorded" : k->box ? "box" : "distance");
             }
             if (k->finely || k->gauged) {
                 cJSON *l = cJSON_AddObjectToObject(j, "distance");
@@ -560,7 +559,7 @@ static int cmd_shelf(int argc, char **argv)
             if (k->measured) printf(", light %lu %lu %lu", (unsigned long)k->light[0], (unsigned long)k->light[1], (unsigned long)k->light[2]);
             if (k->empty_known) printf(", %lu %lu %lu when empty", (unsigned long)k->empty[0], (unsigned long)k->empty[1], (unsigned long)k->empty[2]);
             if (k->has_percent) printf(", %s%d%% left", k->about ? "about " : "", k->percent);
-            else if (k->left) printf(", left: %s%s", left_word(k->left), k->box ? " (in its box)" : "");
+            if (k->box) printf(" (in its box)");
             if (k->tagged) printf(", tag %s %s %s", k->uid, k->material, k->name);
             printf("\n");
         }

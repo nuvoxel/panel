@@ -282,14 +282,13 @@ static void info_text(const spool_info_t *f, bool all, char *t, size_t size)
     if (n && t[n - 1] == '\n') t[n - 1] = 0;
 }
 
-// How much is left: the percent nuvoxel.com has recorded, else what the distance says, in percent or in a word.
+// How much is left: the percent nuvoxel.com has recorded, else about what the distance says.
 static const char *left_text(const shelf_slot_t *s, bool brief)
 {
     static char t[20];
     if (s->about) { snprintf(t, sizeof(t), brief ? "~%d%%" : "About %d%% left", s->percent); return t; }
     if (s->has_percent) { snprintf(t, sizeof(t), brief ? "%d%%" : "%d%% left", s->percent); return t; }
-    return s->left == LEFT_FULL ? "Full" : s->left == LEFT_PLENTY ? brief ? "Plenty" : "Plenty left" :
-           s->left == LEFT_HALF ? brief ? "Half" : "About half" : s->left == LEFT_LOW ? "Low" : "";
+    return "";
 }
 
 // ── one slot ─────────────────────────────────────────────────────────────────

@@ -570,12 +570,12 @@ static void t_light(void)
     for (int i = 0; i < 8; i++) { memcpy(paint[0][i / 2][i % 2], SPOOL8[i], 16); dist[0][i / 2][i % 2] = MM8[i]; put_in(0, i / 2, i % 2, (uint8_t)(0x11 * (i + 1)), 7); run(32); }
     for (int i = 0; i < 8; i++) { CHECK(slot(i + 1)->tagged); color_is((uint8_t)(0x11 * (i + 1)), RGB8[i], 0); } save_all(); run(20);
     static const uint8_t WANT[8] = {LEFT_FULL, LEFT_PLENTY, LEFT_LOW, LEFT_PLENTY, LEFT_NONE, LEFT_NONE, LEFT_FULL, LEFT_LOW};
-    for (int i = 0; i < 8; i++) { CHECK(slot(i + 1)->left == WANT[i]); CHECK(slot(i + 1)->box == (i == 0)); CHECK(!slot(i + 1)->has_percent); CHECK(slot(i + 1)->light[1] == SPOOL8[i][1]); }
+    for (int i = 0; i < 8; i++) { CHECK(slot(i + 1)->left == WANT[i]); CHECK(slot(i + 1)->box == (i == 0)); CHECK(slot(i + 1)->has_percent == (WANT[i] != LEFT_NONE) && (!WANT[i] || (slot(i + 1)->about && slot(i + 1)->percent == left_rough(WANT[i])))); CHECK(slot(i + 1)->light[1] == SPOOL8[i][1]); }
     // After a restart the same, with one look at the one that stands near.
     f = flashes; w = writes; boot(); run(40); for (int i = 0; i < 8; i++) { CHECK(slot(i + 1)->left == WANT[i]); CHECK(slot(i + 1)->box == (i == 0)); } CHECK(writes == w);
     CHECK(flashes - f <= 2);
-    // A tag that says it is no 1 kg spool: nothing, but for one surely in its box.
-    color_is(0x11, RGB8[0], 250); color_is(0x22, RGB8[1], 250); color_is(0x77, RGB8[6], 250); run(1); CHECK(slot(1)->left == LEFT_FULL && slot(1)->box && !slot(2)->left && !slot(7)->left); color_is(0x22, RGB8[1], 1000); run(1); CHECK(slot(2)->left == LEFT_PLENTY);
+    // A tag that says it is no 1 kg spool: as one of 1 kg, and 100 for one surely in its box.
+    color_is(0x11, RGB8[0], 250); color_is(0x22, RGB8[1], 250); color_is(0x77, RGB8[6], 250); run(1); CHECK(slot(1)->left == LEFT_FULL && slot(1)->box && slot(2)->percent == left_rough(WANT[1]) && slot(7)->has_percent == (WANT[6] != LEFT_NONE)); color_is(0x22, RGB8[1], 1000); run(1); CHECK(slot(2)->left == LEFT_PLENTY);
     // It leaves, and the slot says nothing; no light from the coarse range, or nothing seen.
     dist[0][1][1] = 140; run(10); CHECK(!slot(4)->left && slot(4)->state == SL_FULL); dist[0][1][1] = 30; run(10); CHECK(slot(4)->left == LEFT_PLENTY); take(0, 1, 1); run(5); CHECK(!slot(4)->left && slot(4)->state == SL_EMPTY);
 
@@ -617,20 +617,21 @@ static void t_amount(void)
     item_percent = 30; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(6)->percent == 30 && posts == n + 2);
     // And while it is out: it is shown at once when it is back, and its amount when that is known.
     take(0, 2, 1); run(10); item_percent = 20; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(5); CHECK(posts == n + 2);
-    online = false; put_in(0, 0, 0, 0xD1, 7); run(10); CHECK(slot(1)->tagged && !strcmp(slot(1)->name, "Own a1") && !slot(1)->has_percent);
+    online = false; put_in(0, 0, 0, 0xD1, 7); run(10); CHECK(slot(1)->tagged && !strcmp(slot(1)->name, "Own a1") && slot(1)->about == slot(1)->has_percent);
     online = true; run(20); CHECK(slot(1)->has_percent && slot(1)->percent == 20 && posts == n + 3);
 
-    // None on record: worked out from the distance, for a slot that was measured and a core that is known.
-    item_percent = -1; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(!slot(1)->has_percent);
-    says_far(0, 0, 490); CHECK(slot(1)->finely && slot(1)->reading == 490 && !slot(1)->gauged && !slot(1)->has_percent);
+    // None on record: worked out from the distance, and with typical values for a slot that was not measured.
+    item_percent = -1; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(!slot(1)->finely && slot(1)->about == (slot(1)->left != LEFT_NONE));
+    says_far(0, 0, 490); CHECK(slot(1)->finely && slot(1)->reading == 490 && !slot(1)->gauged && slot(1)->about && slot(1)->percent >= 30 && slot(1)->percent <= 50);
     shelf_gauge(1, -100, 900); run(1); CHECK(slot(1)->gauged && slot(1)->has_percent && slot(1)->about && slot(1)->percent == 40 && !slot(1)->left);
     says_far(0, 0, 496); CHECK(slot(1)->reading == 491 && slot(1)->percent == 40); says_far(0, 0, 890); CHECK(slot(1)->reading == 890 && slot(1)->percent == 20);
-    boot(); run(20); CHECK(slot(1)->gauged && slot(1)->zero == -100 && slot(1)->low == 900 && !slot(1)->finely && !slot(1)->about); says_far(0, 0, 890); CHECK(slot(1)->about && slot(1)->percent == 20);
-    shelf_gauge(1, 0, 0); run(1); CHECK(!slot(1)->gauged && !slot(1)->has_percent); shelf_gauge(1, -100, 900); run(1); CHECK(slot(1)->about);
-    // What is on record wins, but for a 100 nobody weighed.
+    boot(); run(20); CHECK(slot(1)->gauged && slot(1)->zero == -100 && slot(1)->low == 900 && !slot(1)->finely && slot(1)->about == (slot(1)->left != LEFT_NONE)); says_far(0, 0, 890); CHECK(slot(1)->about && slot(1)->percent == 20);
+    shelf_gauge(1, 0, 0); run(1); CHECK(!slot(1)->gauged && slot(1)->about && slot(1)->percent == 20); shelf_gauge(1, -100, 900); run(1); CHECK(slot(1)->about);
+    // What is on record wins, but for one that is only a guess.
     item_percent = 90; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 90 && !slot(1)->about);
-    item_percent = 100; item_presumed = true; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 20 && slot(1)->about); shelf_gauge(1, 0, 0); run(1); CHECK(slot(1)->percent == 100 && !slot(1)->about);
-    item_percent = -1; item_presumed = false; item_core = 0; shelf_gauge(1, -100, 900); changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->finely && !slot(1)->has_percent);        // no core
+    item_percent = 100; item_presumed = true; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 20 && slot(1)->about); shelf_gauge(1, 0, 0); run(1); CHECK(slot(1)->percent == 20 && slot(1)->about);
+    item_percent = 60; item_presumed = true; changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->percent == 20 && slot(1)->about);
+    item_percent = -1; item_presumed = false; item_core = 0; shelf_gauge(1, -100, 900); changed("{\"v\":1,\"uids\":[\"D1020304000000\"]}"); run(20); CHECK(slot(1)->finely && slot(1)->about && slot(1)->percent == 20);        // no core: the usual one
     // It leaves, and nothing of it stays with the slot. One that says nonsense is not heard.
     item_core = 799; take(0, 0, 0); run(5); CHECK(!slot(1)->finely && !slot(1)->has_percent); says_far(0, 0, 490); CHECK(!slot(1)->finely); uint8_t bad[SP_LEFT_LEN] = {2}; up_msg(&ch[0][0], SP_MSG_LEFT, bad, 4); up_msg(&ch[0][0], SP_MSG_LEFT, bad, 2); run(1);
 

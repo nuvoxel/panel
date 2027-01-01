@@ -159,7 +159,7 @@ bool shelf_do(shelf_cmd_t cmd, int slot, int arg);
 bool     shelf_tof(int slot, int what, int reg, int value);   // SP_TOF_*: look into its distance sensor
 int      shelf_tof_seen(uint8_t *out);                         // the last SP_MSG_TOF, SP_TOF_LEN bytes; how many came, 0 none. out[1]: the bay, from 0
 bool     shelf_empty_light(int slot, const uint32_t rgb[3]);   // what it read while empty, when that is known already
-bool     shelf_gauge(int slot, int zero, int low);             // left_cal_t of this slot, kept. 0, 0: none, so never a percent from its distance
+bool     shelf_gauge(int slot, int zero, int low);             // left_cal_t of this slot, kept. 0, 0: none, so typical values are used
 bool shelf_name(int slot, const char *name);            // cut to what label holds; "" for none
 
 // ── shelf_print.c ──────────────────────────────────────────────────────────────────
