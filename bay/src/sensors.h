@@ -8,6 +8,7 @@ bool color_ok(int slot);
 // Call often. True when a new distance is in *mm (SS_NONE: nothing in range).
 bool tof_poll(int slot, uint16_t *mm);
 bool tof_light(int slot, uint16_t v[SS_LIGHT_BINS]);      // of the reading tof_poll just gave
+bool tof_after_fine(int slot);                           // the reading just given followed those: not to be believed
 void tof_fine(int slot);                                  // work out from the reading it just gave how far it is, a little at a time
 bool tof_fine_poll(int slot, int16_t *out);               // true once that is done: as ss_center
 void tof_hurry(int slot, bool on);         // read it without a pause

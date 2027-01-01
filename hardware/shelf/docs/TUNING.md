@@ -192,7 +192,8 @@ What we found getting it to work on real boards:
   39 they were never all read. The next reading now waits for them.
 - The chip marks the reading right after them as a poor one, every time, with too little light in
   it. It counted as the spool moving and the set of 15 was thrown away, so nothing was ever sent.
-  From firmware 43 that one reading is left out.
+  From firmware 45 that reading is taken in full and then not believed. Leaving it out without
+  collecting its results only makes the one after it poor instead.
 - The curve from reading to millimeters ends at both sides. A usual 1 kg spool on an 80 mm core
   shows 20 to 100%: it never reads lower, and anything wound closer than 18.6 mm to the rim reads
   as full.

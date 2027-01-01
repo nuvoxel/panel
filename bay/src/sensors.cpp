@@ -156,9 +156,12 @@ bool tof_light(int s, uint16_t v[SS_LIGHT_BINS])
 // all read on a real board.
 static uint16_t s_fine[2][2][SS_FINE_BINS];
 static uint8_t s_fine_at[2];               // the next one, from 1. 0: none wanted
-static bool s_fine_after[2];               // the reading after them is not to be believed
+static bool s_fine_after[2];
 #define FINE_WAIT_MS 160u                  // from the start of the reading they are of
 void tof_fine(int s) { s_fine_at[s] = 1; s_fine_after[s] = true; }
+// The chip marks the reading that follows them as a poor one, every time, with too little light in it. It has to be
+// taken in full all the same, or the one after it is poor instead: it is only not believed.
+bool tof_after_fine(int s) { bool was = s_fine_after[s]; s_fine_after[s] = false; return was; }
 bool tof_fine_poll(int s, int16_t *out)
 {
     static const uint8_t at[SS_FINE_BINS] = SS_FINE_AT;
@@ -204,9 +207,6 @@ bool tof_poll(int s, uint16_t *mm)
     }
     s_running[s] = false;
     s_miss[s] = 0;
-    // The chip marks the reading that follows them as a poor one, every time, and too little light is in it: it would
-    // count as the spool moving, and the fine readings were thrown away for it. It is left out.
-    if (s_fine_after[s]) { s_fine_after[s] = false; return false; }
     uint8_t *r = s_raw[s];
     if (!rd(s, TOF, 0x2E, &r[0], 1) || !result(s, 100, &r[1]) || !result(s, 110, &r[2])) return false;
     if (s_look & 1 << s && !s_looked) look(s);
