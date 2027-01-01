@@ -194,6 +194,12 @@ bool shelf_do(shelf_cmd_t cmd, int slot, int arg)
     ask_t a = {.cmd = cmd, .slot = (int16_t)slot, .arg = (int16_t)arg};
     return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
 }
+bool shelf_empty_light(int slot, const uint32_t rgb[3])
+{
+    ask_t a = {.cmd = SHELF_EMPTY_LIGHT, .slot = (int16_t)slot};
+    memcpy(a.text, rgb, 12);
+    return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
+}
 bool shelf_blink_board(uint32_t board, int seconds)
 {
     int slot = 0;
@@ -1452,6 +1458,17 @@ static void do_ask(const ask_t *a)
         char k[12];
         set_key(c, k);
         if (nvs_set_blob(s_nvs, k, &set, sizeof(set)) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) note("Slot %s could not save it", sn(a->slot));
+        return;
+    }
+    if (a->cmd == SHELF_EMPTY_LIGHT) {                      // its red, green and blue are in text
+        uint32_t v[4] = {0};
+        card_t *c = &s_card[i];
+        memcpy(v, a->text, 12);
+        memcpy(c->empty[s], v, sizeof(v));
+        c->empty_next[s] = (now_ms() + EMPTY_AGAIN_MS) | 1;
+        char k[12];
+        empty_key(c, k);
+        keep(k, c->empty, sizeof(c->empty));
         return;
     }
     if (a->cmd == SHELF_WHITE) {

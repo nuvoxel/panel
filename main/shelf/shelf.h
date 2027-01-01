@@ -95,7 +95,7 @@ void     shelf_view(shelf_view_t *out);
 
 typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHELF_RESCAN, SHELF_ENUMERATE, SHELF_FLASH, SHELF_USE, SHELF_NAME, SHELF_REMOVE, SHELF_ACROSS, SHELF_BLINK,
                SHELF_OFFER, SHELF_SIDE, SHELF_UNLINK, SHELF_YES, SHELF_NO, SHELF_LINK, SHELF_PICK, SHELF_BRAND, SHELF_HUE, SHELF_PAGE,
-               SHELF_TEST, SHELF_FORGET, SHELF_READERS, SHELF_SIGNAL, SHELF_TUNE, SHELF_TAPE } shelf_cmd_t;
+               SHELF_TEST, SHELF_FORGET, SHELF_READERS, SHELF_SIGNAL, SHELF_TUNE, SHELF_TAPE, SHELF_EMPTY_LIGHT } shelf_cmd_t;
 // slot from 1. arg: LOCATE seconds (0: off); CALIBRATE SP_CAL_*; FLASH chain (0 A, 1 B), slot being the
 // position on it from 1. WHITE: read the white paper that is in the slot now. Queued; the outcome is in view.note.
 // REMOVE: forget that there was a shelf, when its power is off.
@@ -122,6 +122,7 @@ void shelf_tags_changed(const tag_uid_t *uid, int n);   // forget what is known 
 bool shelf_blink_board(uint32_t board, int seconds);    // by its id; false: not on this shelf
 void shelf_set_rack(const rack_map_t *m);               // kept across a restart. Zeroed: not in one
 bool shelf_do(shelf_cmd_t cmd, int slot, int arg);
+bool     shelf_empty_light(int slot, const uint32_t rgb[3]);   // what it read while empty, when that is known already
 bool shelf_name(int slot, const char *name);            // cut to what label holds; "" for none
 
 // ── shelf_print.c ──────────────────────────────────────────────────────────────────

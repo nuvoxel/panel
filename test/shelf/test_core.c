@@ -476,6 +476,9 @@ static void t_light(void)
     // A dark spool with no tag, in a slot that knows white: a spool with no tag and no color, and nothing is sent.
     take(0, 0, 0); run(5); uint32_t black[4] = {430, 1120, 935, 300}; memcpy(paint[0][0][0], black, 16); ch[0][0].occ[0] = true; plain_posts = 0; run(60); CHECK(slot(1)->plain && !slot(1)->has_color && !plain_posts);
     // Forgotten, it is as before all this: the light as it was read.
+    shelf_do(SHELF_FORGET, 0, 0); run(1);
+    shelf_empty_light(3, EMPTY8[2]);
+    run(1); CHECK(slot(3)->empty_known && !slot(4)->empty_known && !memcmp(slot(3)->empty, EMPTY8[2], 12)); boot(); run(3); CHECK(slot(3)->empty_known && slot(3)->empty[2] == EMPTY8[2][2] && !slot(4)->empty_known);
     shelf_do(SHELF_FORGET, 0, 0); run(1); CHECK(!slot(1)->empty_known); boot(); run(3); CHECK(!slot(1)->empty_known && !slot(3)->empty_known);
     take(0, 3, 1); run(5); put_in(0, 3, 1, 0x9C, 7); run(20); CHECK(last_color.have && last_color.light[0] == 437);
 

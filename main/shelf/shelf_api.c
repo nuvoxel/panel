@@ -7,6 +7,7 @@
 //                          locate: slot, seconds. teach: slot, as ("empty"|"full"|"nothing").
 //                          white: slot, with white paper in it. color: slot. program: chain ("A"|"B"), bay (from 1).
 //                          name: slot, as (the name, "" for none). use: slot, as ("yes"|"no").
+//                          emptylight: slot, as ("r,g,b"): what it read while empty, when that was written down.
 //                          identify: board (its id) or slot, seconds: blinks that board's white lights.
 //                          link: slot, item (a spool's id on nuvoxel.com), move (true: also from another spool).
 //                          Then the spool's other side can be added, as on the screen. unlink: slot. How it
@@ -292,6 +293,12 @@ static const char *run(const char *what, int slot, int seconds, const char *as, 
     else if (!strcmp(what, "locate")) ok = shelf_do(SHELF_LOCATE, slot, seconds < 0 ? 0 : seconds > 240 ? 240 : seconds);
     else if (!strcmp(what, "identify")) ok = shelf_do(SHELF_BLINK, slot, seconds < 0 ? 0 : seconds > 240 ? 240 : seconds);
     else if (!strcmp(what, "color")) ok = shelf_do(SHELF_COLOR, slot, 0);
+    else if (!strcmp(what, "emptylight")) {
+        int v[3], n = 0;
+        if (sscanf(as, "%d,%d,%d%n", &v[0], &v[1], &v[2], &n) != 3 || as[n]) return "Its red, green and blue?";
+        for (int i = 0; i < 3; i++) if (v[i] < 50 || v[i] >= 1 << 18) return "That is not what an empty slot reads.";
+        ok = shelf_empty_light(slot, (const uint32_t[3]){(uint32_t)v[0], (uint32_t)v[1], (uint32_t)v[2]});
+    }
     else if (!strcmp(what, "white")) ok = shelf_do(SHELF_WHITE, slot, 0);
     else if (!strcmp(what, "name")) ok = shelf_name(slot, as);
     else if (!strcmp(what, "use")) {
