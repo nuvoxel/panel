@@ -20,6 +20,11 @@ void shelf_print(const shelf_slot_t *s, const char *p) { (void)s; (void)p; }
 uint32_t shelf_print_version(void) { return 1; }
 void shelf_print_said(char *o, int n) { snprintf(o, n, "Label printed"); }
 bool shelf_do(shelf_cmd_t c, int s, int a) { (void)c; (void)s; (void)a; return true; }
+bool shelf_present(void) { return true; }
+bool shelf_put(const put_ask_t *a) { (void)a; return true; }
+void shelf_put_ask(const char *i) { (void)i; }
+uint32_t shelf_put_version(void) { return 0; }
+void shelf_put_said(char *o, int n) { snprintf(o, n, "Put it in A3. Its light is on"); }
 bool shelf_name(int s, const char *n) { (void)s; (void)n; return true; }
 static lk_view_t LV; static uint32_t s_lkv;
 uint32_t shelf_link_version(void) { return s_lkv; }
@@ -93,6 +98,11 @@ int main(int c, char **v)
     D.power = true; strcpy(N.code, "K7M-Q2P"); shot(dir, "2-pairing"); s_pair_later = true; shot(dir, "2a-pairing-later"); s_pair_later = false; N.code[0] = 0;
     fill(1); shot(dir, "3-station");
     fill(2); D.slot[1].located = true; shot(dir, "4-two-bays");
+    // A spool being put away.
+    fill(2); strcpy(D.put.name, "Bambu Lab PLA Basic Jade White"); D.put.step = PUT_GO; D.put.slot = 2; D.slot[1].front = FL_GO; shot(dir, "16-put-away");
+    D.put.step = PUT_WRONG; D.put.wrong = 1; D.slot[0].front = FL_WRONG; shot(dir, "16a-wrong-slot");
+    D.put.step = PUT_DONE; D.put.wrong = 0; D.slot[0].front = FL_OFF; D.slot[1].front = FL_RIGHT; shot(dir, "16b-there");
+    D.put.step = PUT_NO_ROOM; D.put.slot = 0; D.slot[1].front = FL_OFF; shot(dir, "16c-no-room"); memset(&D.put, 0, sizeof(D.put));
     s_open = 1; D.slot[0].measured = true; D.slot[0].light[0] = 41234; D.slot[0].light[1] = 39871; D.slot[0].light[2] = 30122; D.slot[0].taught = true; shot(dir, "5-slot"); s_printed = true; shot(dir, "5b-printed"); s_printed = false; strcpy(s_last, "c"); show(s_pick, true); draw_pick(); shot(dir, "5c-pick"); show(s_pick, false); s_setup = true; shot(dir, "5a-set-up"); s_setup = false; s_open = 0;
     fill(2); D.slot[1] = (shelf_slot_t){.state = SL_FULL, .sensor = true, .mm = 40, .plain = true}; s_open = 2; shot(dir, "5b-no-tag"); s_open = 0;
     fill(1); N.cloud = false; N.ip[0] = 0; D.slot[0].state = SL_EMPTY; D.slot[0].tagged = false;
@@ -144,6 +154,7 @@ int main(int c, char **v)
     D.bay[1].flags = SP_S_NFC; show(bays, true); shelf_ui_bays_refresh(); shot(dir, "9-bays"); show(bays, false);
     C = (code_t){.state = CODE_FOUND, .code = "6938936716785", .name = "PLA Basic", .brand = "Bambu Lab", .material = "PLA", .color = "Bambu Green", .has_color = true, .r = 0, .g = 0xAE, .b = 0x42, .have = 3, .where = "Garage \u00b7 Rack \u00b7 Shelf 2"};
     s_cv++; shot(dir, "10-scanned"); on_code_print(NULL); shot(dir, "10a-pick"); show(s_pick, false);
+    strcpy(C.item, "spool-1"); s_cv++; shot(dir, "10d-put-away"); s_c_put = true; draw_code(); shot(dir, "10e-put-away-asked"); s_c_put = false;
     C = (code_t){.state = CODE_FOUND, .code = "012345678905", .name = "Super Glue Gel", .brand = "Gorilla"}; s_cv++; shot(dir, "10b-other");
     C = (code_t){.state = CODE_UNKNOWN, .code = "012345678905"}; s_cv++; shot(dir, "10c-unknown");
     return 0;

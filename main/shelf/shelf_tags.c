@@ -7,6 +7,7 @@
 #include "fiq_report.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "psram_task.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,6 +71,65 @@ static void task(void *arg)
         free(buf);
         if (a) xQueueSend(s_out, &a, portMAX_DELAY);         // without one the shelf stops waiting by itself
     }
+}
+
+// ── putting a spool away ────────────────────────────────────────────────────
+// nuvoxel.com knows where it is recorded and what its tags are, and answers as it would say it over MQTT.
+static char s_put_said[96];
+static volatile uint32_t s_put_ver;
+static SemaphoreHandle_t s_put_mx;
+static volatile bool s_put_busy;
+static void put_say(const char *t)
+{
+    xSemaphoreTake(s_put_mx, portMAX_DELAY);
+    strlcpy(s_put_said, t, sizeof(s_put_said));
+    s_put_ver++;
+    xSemaphoreGive(s_put_mx);
+}
+uint32_t shelf_put_version(void) { return s_put_ver; }
+void shelf_put_said(char *out, int n)
+{
+    out[0] = 0;
+    if (!s_put_mx) return;
+    xSemaphoreTake(s_put_mx, portMAX_DELAY);
+    strlcpy(out, s_put_said, (size_t)n);
+    xSemaphoreGive(s_put_mx);
+}
+#define PUT_ANSWER 2048
+static void put_task(void *arg)
+{
+    char *item = arg, t[96];
+    size_t n = 0;
+    uint8_t *buf = heap_caps_malloc(PUT_ANSWER, MALLOC_CAP_SPIRAM);
+    cJSON *b = cJSON_CreateObject();
+    cJSON_AddStringToObject(b, "itemId", item);
+    char *body = cJSON_PrintUnformatted(b);
+    cJSON_Delete(b);
+    int st = buf && body ? fiq_report_http_post("/api/v1/shelf/put-away", body, buf, PUT_ANSWER, &n) : 0;
+    cJSON_free(body);
+    cJSON *o = n && n < PUT_ANSWER ? cJSON_ParseWithLength((char *)buf, n) : NULL;
+    const char *at = cJSON_GetStringValue(cJSON_GetObjectItem(o, "at")), *why = cJSON_GetStringValue(cJSON_GetObjectItem(o, "error"));
+    const cJSON *go = cJSON_GetObjectItem(o, "putAway");
+    if (st == 200 && cJSON_IsObject(go)) {
+        shelf_message("put-away", go);
+        if (at) { snprintf(t, sizeof(t), "Put it in %s. Its light is on", at); put_say(t); }
+        else put_say("Put it where the light is on");
+    } else put_say(why && *why && st != 404 && st < 500 ? why : st == 404 || st == 405 ? "nuvoxel.com cannot do this yet" : "nuvoxel.com did not answer. Try again");
+    cJSON_Delete(o);
+    free(buf);
+    free(item);
+    s_put_busy = false;
+    vTaskDelete(NULL);
+}
+void shelf_put_ask(const char *item)                        // only the screen's task
+{
+    if (s_put_busy) return;
+    if (!s_put_mx) s_put_mx = xSemaphoreCreateMutex();
+    char *i = strdup(item);
+    if (!i || !s_put_mx) { free(i); return; }
+    s_put_busy = true;
+    put_say("Asking nuvoxel.com where it goes");
+    if (psram_task(put_task, "shelf_put", 10240, i, 3, NULL) != pdPASS) { s_put_busy = false; free(i); put_say("Busy. Try again"); }   // never writes flash
 }
 
 bool tags_ask(const lk_act_t *a)

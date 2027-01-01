@@ -4,7 +4,11 @@
 //                          emptyLight is what it reads with nothing in it. left: {percent, from: "recorded"}
 //                          or {level: "full"|"plenty"|"half"|"low", from: "distance"|"box"}
 //   POST /api/v1/shelf     {"do": "locate"|"teach"|"white"|"color"|"rescan"|"find"|"program"|"name"|"use"|"link"|"unlink", ...}
-//                          locate: slot, seconds. teach: slot, as ("empty"|"full"|"nothing").
+//                          locate: slot, seconds; or slots ([1, 5]), which blink while all others stop, [] for none.
+//                          put-away: item (a spool's id on nuvoxel.com), name, uids (its tags' IDs, none when it has
+//                          no tag), slot (none: an empty one), seconds; or stop (true). How it goes is in "putAway"
+//                          of the GET.
+//                          teach: slot, as ("empty"|"full"|"nothing").
 //                          white: slot, with white paper in it. color: slot. program: chain ("A"|"B"), bay (from 1).
 //                          name: slot, as (the name, "" for none). use: slot, as ("yes"|"no").
 //                          emptylight: slot, as ("r,g,b"): what it read while empty, when that was written down.
@@ -128,6 +132,7 @@ static esp_err_t h_get(httpd_req_t *req)
             cJSON_AddStringToObject(j, "at", k->at);
             cJSON_AddStringToObject(j, "state", state_word(k->state));
             cJSON_AddBoolToObject(j, "used", !k->off);
+            if (k->located) cJSON_AddTrueToObject(j, "located");
             if (k->label[0]) cJSON_AddStringToObject(j, "label", k->label);
             cJSON_AddBoolToObject(j, "learned", k->learned);
             cJSON_AddBoolToObject(j, "taught", k->taught);
@@ -173,6 +178,15 @@ static esp_err_t h_get(httpd_req_t *req)
             if (f->made[0]) cJSON_AddStringToObject(j, "made", f->made);
         }
     }
+    if (v->put.step != PUT_OFF) {
+        static const char *const w[] = {"", "waiting", "wrong_slot", "done", "no_room"};
+        cJSON *p = cJSON_AddObjectToObject(o, "putAway");
+        cJSON_AddStringToObject(p, "step", w[v->put.step]);
+        cJSON_AddStringToObject(p, "name", v->put.name);
+        if (v->put.item[0]) cJSON_AddStringToObject(p, "item", v->put.item);
+        if (v->put.slot) cJSON_AddNumberToObject(p, "slot", v->put.slot);
+        if (v->put.wrong) cJSON_AddNumberToObject(p, "in", v->put.wrong);
+    }
     free(v);
     add_link(o);
     char *s = cJSON_PrintUnformatted(o);
@@ -208,10 +222,65 @@ static const char *identify(const char *board, int seconds)
     return shelf_blink_board(id, seconds < 0 ? 0 : seconds > 240 ? 240 : seconds) ? NULL : "That board is not on this shelf.";
 }
 
+// Slots by number, or as nuvoxel.com has them, by board and side. Those that are not here are left out.
+static uint64_t slots_read(const cJSON *a)
+{
+    uint64_t out = 0;
+    const cJSON *e;
+    shelf_view_t *v = view();
+    if (!v) return 0;
+    cJSON_ArrayForEach(e, a) {
+        const char *b = cJSON_GetStringValue(cJSON_GetObjectItem(e, "board"));
+        const cJSON *side = cJSON_GetObjectItem(e, "side");
+        int slot = cJSON_IsNumber(e) ? e->valueint : 0;
+        uint32_t id = b ? (uint32_t)strtoul(b, NULL, 16) : 0;
+        for (int i = 0; id && cJSON_IsNumber(side) && i < v->bays; i++) if (v->bay[i].id == id) slot = i * 2 + 1 + (side->valueint == 1);
+        if (slot >= 1 && slot <= v->bays * 2) out |= 1ull << (slot - 1);
+    }
+    free(v);
+    return out;
+}
+
+// A spool to put away: what nuvoxel.com sends, here or as an answer, and what the HTTP API takes. NULL: done.
+static const char *put_away(const cJSON *o)
+{
+    if (cJSON_IsTrue(cJSON_GetObjectItem(o, "stop"))) return shelf_put(NULL) ? NULL : "Busy. Try again.";
+    const char *item = cJSON_GetStringValue(cJSON_GetObjectItem(o, "item")), *board = cJSON_GetStringValue(cJSON_GetObjectItem(o, "board"));
+    const cJSON *slot = cJSON_GetObjectItem(o, "slot"), *side = cJSON_GetObjectItem(o, "side"), *sec = cJSON_GetObjectItem(o, "seconds"), *e;
+    if (!item || !item_id_ok(item)) return "Which spool? Give its id on nuvoxel.com.";
+    put_ask_t *a = calloc(1, sizeof(*a));
+    if (!a) return "Busy. Try again.";
+    text_copy(a->item, sizeof(a->item), item);
+    text_copy(a->name, sizeof(a->name), cJSON_GetStringValue(cJSON_GetObjectItem(o, "name")));
+    cJSON_ArrayForEach(e, cJSON_GetObjectItem(o, "uids")) {
+        const char *u = cJSON_GetStringValue(e);
+        if (u && a->n < PUT_UIDS && strlen(u) >= 8 && strlen(u) < sizeof(a->uid[0])) strcpy(a->uid[a->n++], u);
+    }
+    a->slot = cJSON_IsNumber(slot) ? slot->valueint : 0;
+    a->board = board ? (uint32_t)strtoul(board, NULL, 16) : 0;
+    a->side = cJSON_IsNumber(side) && side->valueint == 1;
+    a->seconds = cJSON_IsNumber(sec) ? sec->valueint : PUT_S;
+    bool ok = shelf_put(a);
+    free(a);
+    return ok ? NULL : "Busy. Try again.";
+}
+
 // From nuvoxel.com. layout: {v: 1, name, cols, rows, bays: [{board, col, row, names: [left, right]}]}, cols 0
-// when the shelf is in no rack. locate: {board, seconds}. tags: {v: 1, uids: [...]}, tags whose spool changed.
+// when the shelf is in no rack. locate: {board, seconds}, to see which
+// board it is, or {slots: [{board, side}], seconds}: those and no others, [] none. put-away: {item, name, uids, board,
+// side, seconds} or {stop: true}. tags: {v: 1, uids: [...]}, tags whose spool changed.
 void shelf_message(const char *what, const cJSON *o)
 {
+    if (!strcmp(what, "put-away")) {
+        const char *why = put_away(o);
+        if (why) ESP_LOGW("shelf", "put away: %s", why);
+        return;
+    }
+    if (!strcmp(what, "locate") && cJSON_IsArray(cJSON_GetObjectItem(o, "slots"))) {
+        const cJSON *s = cJSON_GetObjectItem(o, "seconds");
+        shelf_light(slots_read(cJSON_GetObjectItem(o, "slots")), cJSON_IsNumber(s) ? s->valueint : 30);
+        return;
+    }
     if (!strcmp(what, "locate")) {
         const char *b = cJSON_GetStringValue(cJSON_GetObjectItem(o, "board"));
         const cJSON *s = cJSON_GetObjectItem(o, "seconds");
@@ -339,17 +408,23 @@ static const char *run(const char *what, int slot, int seconds, const char *as, 
 
 static esp_err_t h_post(httpd_req_t *req)
 {
-    char b[256];
-    if (!allowed(req)) { httpd_resp_set_status(req, "401 Unauthorized"); return httpd_resp_sendstr(req, "{\"error\":\"The admin token is missing or wrong.\"}"); }
-    int n = req->content_len < sizeof(b) ? httpd_req_recv(req, b, req->content_len) : 0;
+    enum { BODY = 1024 };
+    char *b = malloc(BODY);
+    if (!b) return httpd_resp_send_500(req);
+    if (!allowed(req)) { free(b); httpd_resp_set_status(req, "401 Unauthorized"); return httpd_resp_sendstr(req, "{\"error\":\"The admin token is missing or wrong.\"}"); }
+    int n = req->content_len < BODY ? httpd_req_recv(req, b, req->content_len) : 0;
     cJSON *o = n > 0 && n == (int)req->content_len ? cJSON_ParseWithLength(b, (size_t)n) : NULL;
+    free(b);
     const char *what = cJSON_GetStringValue(cJSON_GetObjectItem(o, "do"));
     const char *as = cJSON_GetStringValue(cJSON_GetObjectItem(o, "as")), *chain = cJSON_GetStringValue(cJSON_GetObjectItem(o, "chain"));
     const cJSON *slot = cJSON_GetObjectItem(o, what && !strcmp(what, "program") ? "bay" : "slot"), *sec = cJSON_GetObjectItem(o, "seconds");
     const char *board = cJSON_GetStringValue(cJSON_GetObjectItem(o, "board"));
     bool on = what && !strcmp(what, "link"), off = what && !strcmp(what, "unlink");
     const char *item = cJSON_GetStringValue(cJSON_GetObjectItem(o, "item"));
-    const char *why = on || off ? link(cJSON_IsNumber(slot) ? slot->valueint : 0, off ? NULL : item ? item : "", cJSON_IsTrue(cJSON_GetObjectItem(o, "move")))
+    const cJSON *slots = cJSON_GetObjectItem(o, "slots");
+    const char *why = what && !strcmp(what, "put-away") ? put_away(o)
+                    : what && !strcmp(what, "locate") && cJSON_IsArray(slots) ? shelf_light(slots_read(slots), cJSON_IsNumber(sec) ? sec->valueint : 30) ? NULL : "Busy. Try again."
+                    : on || off ? link(cJSON_IsNumber(slot) ? slot->valueint : 0, off ? NULL : item ? item : "", cJSON_IsTrue(cJSON_GetObjectItem(o, "move")))
                     : what && !strcmp(what, "identify") && board ? identify(board, cJSON_IsNumber(sec) ? sec->valueint : 15)
                     : what ? run(what, cJSON_IsNumber(slot) ? slot->valueint : 0, cJSON_IsNumber(sec) ? sec->valueint : 30, as ? as : "", chain ? chain : "")
                            : "Send {\"do\": ...}.";
@@ -448,6 +523,7 @@ void shelf_caps(cJSON *caps)
     cJSON_AddNumberToObject(s, "slots", v->bays * 2);
     cJSON_AddNumberToObject(s, "slotsUsed", m.used);
     cJSON_AddBoolToObject(s, "layout", true);              // it takes shelf/layout and shelf/locate
+    cJSON_AddNumberToObject(s, "lights", 1);               // and single slots in shelf/locate, and shelf/put-away
     cJSON_AddNumberToObject(s, "bayFirmware", SP_BAY_FW);
     // The boards, in the order they are wired: the breakout, then each bay board with what is on it.
     cJSON_AddBoolToObject(cJSON_AddObjectToObject(s, "breakout"), "power", v->power);
@@ -484,6 +560,7 @@ void shelf_caps(cJSON *caps)
 // at once; one put in once its tag is known, or has had a few seconds to be. again: say it anyway.
 #define SLOTS_STILL_US 3000000
 #define SLOTS_LEFT_US  300000
+static uint64_t s_told;                           // the slots last told as full
 char *shelf_slots_json(bool again)
 {
     static uint32_t sent, seen;
@@ -491,7 +568,6 @@ char *shelf_slots_json(bool again)
     static bool ever;
     shelf_view_t *v = view();
     if (!v) return NULL;
-    static uint64_t told;                         // the slots last told as full
     uint64_t full = 0;
     bool waiting = false;                         // one just put in, its tag not read yet
     uint32_t h = 2166136261u;
@@ -499,7 +575,7 @@ char *shelf_slots_json(bool again)
     for (int i = 0; i < v->bays * 2; i++) {
         const shelf_slot_t *k = &v->slot[i];
         if (k->state == SL_FULL) full |= 1ull << i;
-        if (k->state == SL_FULL && !k->tagged && !k->plain && !(told >> i & 1)) waiting = true;
+        if (k->state == SL_FULL && !k->tagged && !k->plain && !(s_told >> i & 1)) waiting = true;
         const uint32_t w[2] = {v->bay[i / 2].id, (uint32_t)k->state | (uint32_t)k->off << 4 | (uint32_t)k->taught << 5};
         for (int b = 0; b < 8; b++) h = (h ^ ((const uint8_t *)w)[b]) * 16777619u;
         for (const char *c = k->at; *c; c++) h = (h ^ (uint8_t)*c) * 16777619u;
@@ -508,7 +584,7 @@ char *shelf_slots_json(bool again)
     int64_t now = esp_timer_get_time();
     if (again) ever = false;
     if (h != seen) { seen = h; since = now; }
-    if (!v->present || !v->bays || (ever && h == sent) || now - since < (ever && (!waiting || told & ~full) ? SLOTS_LEFT_US : SLOTS_STILL_US)) { free(v); return NULL; }
+    if (!v->present || !v->bays || (ever && h == sent) || now - since < (ever && (!waiting || s_told & ~full) ? SLOTS_LEFT_US : SLOTS_STILL_US)) { free(v); return NULL; }
     cJSON *o = cJSON_CreateObject();
     cJSON_AddNumberToObject(o, "v", 1);
     cJSON *a = cJSON_AddArrayToObject(o, "slots");
@@ -528,7 +604,33 @@ char *shelf_slots_json(bool again)
     free(v);
     char *j = cJSON_PrintUnformatted(o);
     cJSON_Delete(o);
-    if (j) { sent = h; ever = true; told = full; }
+    if (j) { sent = h; ever = true; s_told = full; }
+    return j;
+}
+
+// For fiq/d/<hw>/shelf/put-away: a spool that was put away is in its slot. One with no tag, nuvoxel.com could
+// not know of otherwise. Only once it was told that the slot is full: it goes by that.
+char *shelf_put_json(void)
+{
+    static uint16_t told;
+    shelf_view_t *v = view();
+    if (!v) return NULL;
+    char *j = NULL;
+    const int at = v->put.done_slot - 1;
+    if (v->put.count != told && (at < 0 || at >= v->bays * 2 || v->slot[at].state == SL_EMPTY)) told = v->put.count;      // taken out again
+    if (v->put.count != told && (s_told >> at & 1)) {
+        char id[12];
+        cJSON *o = cJSON_CreateObject();
+        snprintf(id, sizeof(id), "%08lx", (unsigned long)v->bay[at / 2].id);
+        cJSON_AddNumberToObject(o, "v", 1);
+        cJSON_AddStringToObject(o, "item", v->put.done);
+        cJSON_AddStringToObject(o, "board", id);
+        cJSON_AddNumberToObject(o, "side", at % 2);
+        j = cJSON_PrintUnformatted(o);
+        cJSON_Delete(o);
+        if (j) told = v->put.count;
+    }
+    free(v);
     return j;
 }
 
