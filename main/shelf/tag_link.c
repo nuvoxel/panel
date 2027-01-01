@@ -61,11 +61,35 @@ void lk_slot(lk_t *l, int slot) { if (l->v.slot != slot) { l->v.slot = slot; l->
 void lk_pick(lk_t *l, const char *item, uint32_t now)
 {
     if (l->v.state != LK_CHOICES) return;                    // another tag came since
-    for (int i = 0; i < l->v.n; i++) if (!strcmp(l->v.choice[i].id, item)) {
-        l->v.item = l->v.choice[i];
+    for (int i = 0; i < l->v.page.n; i++) if (!strcmp(l->v.page.item[i].id, item)) {
+        l->v.item = l->v.page.item[i];
+        l->v.busy = false;
+        l->v.why[0] = 0;
         link_it(l, false, now);
         return;
     }
+}
+static void look(lk_t *l, const char *brand, const char *color, int from, uint32_t now)
+{
+    if (l->v.state != LK_CHOICES || !l->v.page.paged || l->v.busy || from < 0 || from > UINT16_MAX) return;
+    ask(l, LKA_CHOICES, "", false);
+    text_copy(l->act.brand, sizeof(l->act.brand), brand);
+    text_copy(l->act.color, sizeof(l->act.color), color);
+    l->act.from = (uint16_t)from;
+    l->v.busy = true;
+    l->v.why[0] = 0;
+    l->since = now;
+    l->version++;
+}
+void lk_brand(lk_t *l, const char *key, uint32_t now) { if (!key[0] || item_id_ok(key)) look(l, key, l->v.page.color, 0, now); }
+void lk_color(lk_t *l, const char *key, uint32_t now) { if (!key[0] || item_id_ok(key)) look(l, l->v.page.brand, key, 0, now); }
+void lk_page(lk_t *l, int from, uint32_t now) { look(l, l->v.page.brand, l->v.page.color, from, now); }
+static void not_looked(lk_t *l, uint32_t now)                // the list stays as it was
+{
+    l->v.busy = false;
+    text_copy(l->v.why, sizeof(l->v.why), "nuvoxel.com did not answer. Try again");
+    l->since = now;
+    l->version++;
 }
 void lk_yes(lk_t *l, uint32_t now)
 {
@@ -84,10 +108,13 @@ void lk_no(lk_t *l, uint32_t now)
 void lk_answer(lk_t *l, const lk_answer_t *a, uint32_t now)
 {
     if (a->to.seq != l->seq) return;
-    if (a->to.what == LKA_CHOICES && l->v.state == LK_ASKING) {
+    if (a->to.what == LKA_CHOICES && (l->v.state == LK_ASKING || (l->v.state == LK_CHOICES && l->v.busy))) {
+        if (a->said != LA_OK && l->v.busy) { not_looked(l, now); return; }
         if (a->said != LA_OK) { failed(l, a->said == LA_NOT_YET ? "nuvoxel.com cannot do this yet" : a->said == LA_CHANGING ? LK_CHANGING_ID : "nuvoxel.com did not answer. Try again", now); return; }
-        l->v.n = a->n < 0 ? 0 : a->n > LK_CHOICES_MAX ? LK_CHOICES_MAX : a->n;
-        memcpy(l->v.choice, a->list, sizeof(a->list[0]) * (size_t)l->v.n);
+        l->v.page = a->page;
+        text_copy(l->v.page.brand, sizeof(l->v.page.brand), a->to.brand);
+        text_copy(l->v.page.color, sizeof(l->v.page.color), a->to.color);
+        l->v.busy = false;
         to(l, LK_CHOICES, now);
         return;
     }
@@ -162,6 +189,7 @@ void lk_tick(lk_t *l, const lk_see_t *see, uint32_t now)
     else if (!l->away) l->away = now | 1;
     else if (now - l->away > LK_AWAY_MS) { end(l, now); return; }
     if (l->v.state == LK_SIDE) { if (see->here) look_at_side(l, see, now); else if (past(l->until + LK_LATE_MS, now)) end(l, now); return; }
+    if (l->v.busy && age > LK_WAIT_MS) { l->seq++; not_looked(l, now); return; }
     if (age > (l->v.state == LK_ASKING ? LK_WAIT_MS : LK_IDLE_MS)) { end(l, now); return; }
     if (l->v.second || !see->here) return;
     // Still about the tag that is in the slot?

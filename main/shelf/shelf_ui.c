@@ -468,8 +468,11 @@ static void make_card(lv_obj_t *scr)
 #define ROW_H 68
 typedef struct { lv_obj_t *box, *color, *name, *more, *why; } choice_t;
 static lv_obj_t *s_link, *s_l_title, *s_l_text, *s_l_note, *s_l_color, *s_l_list, *s_l_yes, *s_l_no;
-static choice_t s_choice[LK_CHOICES_MAX];
-static char s_l_ids[LK_CHOICES_MAX][40];                    // what the rows are, as they were drawn
+static choice_t s_choice[ITEM_PAGE];
+static lv_obj_t *s_l_by[2], *s_l_count, *s_l_turn[2];       // the filters, how many there are, and to the page before and after
+static lv_obj_t *s_l_sheet, *s_l_s_title, *s_l_opts;        // a filter's choices, over the list
+enum { BY_BRAND, BY_COLOR };
+static int s_l_which;                                       // the filter that is open
 static uint32_t s_l_seen;
 static bool s_l_off;                                        // it asks whether to take the tag off
 
@@ -478,13 +481,19 @@ static void item_color(lv_obj_t *o, const spool_item_t *i)
     shelf_slot_t s = {.has_color = i->has_color, .r = i->r, .g = i->g, .b = i->b};
     spool_color(o, &s);
 }
-static void on_choice(lv_event_t *e) { shelf_link_pick(s_l_ids[(int)(intptr_t)lv_event_get_user_data(e)]); }
+static void on_choice(lv_event_t *e) { shelf_link_pick(s_l->page.item[(int)(intptr_t)lv_event_get_user_data(e)].id); }
+// "SUNLU PLA+ 2.0 Coffee Brown": what its name leaves out is what it is looked for by.
+static void choice_name(const spool_item_t *i, char *t, size_t size)
+{
+    bool brand = i->brand[0] && strncasecmp(i->name, i->brand, strlen(i->brand)), color = i->color[0] && !text_fits(i->name, i->color);
+    snprintf(t, size, "%s%s%s%s%s", brand ? i->brand : "", brand ? " " : "", i->name, color ? " " : "", color ? i->color : "");
+}
 static void draw_choices(void)
 {
-    for (int i = 0; i < LK_CHOICES_MAX; i++) {
+    for (int i = 0; i < ITEM_PAGE; i++) {
         choice_t *c = &s_choice[i];
-        if (i >= s_l->n) { if (c->box) show(c->box, false); continue; }
-        const spool_item_t *it = &s_l->choice[i];
+        if (i >= s_l->page.n) { if (c->box) show(c->box, false); continue; }
+        const spool_item_t *it = &s_l->page.item[i];
         if (!c->box) {                                      // most have few spools without a tag
             c->box = box(s_l_list, 0, i * (ROW_H + 8), 690, ROW_H, C_LINE, 10);
             lv_obj_add_flag(c->box, LV_OBJ_FLAG_CLICKABLE);
@@ -499,12 +508,12 @@ static void draw_choices(void)
             lv_obj_set_size(c->name, 596, lv_font_get_line_height(F_M));
             lv_label_set_long_mode(c->name, LV_LABEL_LONG_DOT);
         }
-        snprintf(s_l_ids[i], sizeof(s_l_ids[i]), "%s", it->id);
-        char left[16] = "", t[96];
+        char left[16] = "", t[100];
+        choice_name(it, t, sizeof(t));
+        put(c->name, t);
         if (it->percent >= 0) snprintf(left, sizeof(left), "%d%% left", it->percent);
         snprintf(t, sizeof(t), "%s%s%s", it->where, it->where[0] && left[0] ? " \u00b7 " : "", left);
         if (!t[0]) snprintf(t, sizeof(t), "%s", it->color[0] ? it->color : it->material);
-        put(c->name, it->name);
         put(c->more, t);
         put(c->why, it->why == WHY_HERE ? "Recorded here" : it->why == WHY_TAG ? "Matches the tag" : it->why == WHY_COLOR ? "Close in color" : "");
         lv_obj_set_style_text_color(c->why, it->why == WHY_HERE ? C_TEXT : C_DIM, 0);
@@ -512,6 +521,106 @@ static void draw_choices(void)
         item_color(c->color, it);
         show(c->box, true);
     }
+    const item_page_t *p = &s_l->page;
+    int next = p->from + ITEM_PAGE;
+    bool on[2] = {p->paged && p->from > 0, p->paged && next < p->total && next <= INT16_MAX};
+    for (int i = 0; i < 2; i++) { show(s_l_turn[i], on[i]); lv_obj_set_y(s_l_turn[i], p->n * (ROW_H + 8)); }
+}
+static void on_turn(lv_event_t *e)
+{
+    int from = s_l->page.from + (lv_event_get_user_data(e) ? ITEM_PAGE : -ITEM_PAGE);
+    shelf_do(SHELF_PAGE, 0, from < 0 ? 0 : from);
+}
+
+// What the list can be narrowed to: every brand and color of all the spools, not only of those shown.
+static const item_filter_t *filters(int which, int *n, const char **now)
+{
+    const item_page_t *p = &s_l->page;
+    *n = which == BY_BRAND ? p->brands : p->colors;
+    *now = which == BY_BRAND ? p->brand : p->color;
+    return which == BY_BRAND ? p->by_brand : p->by_color;
+}
+static void on_option(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e), n;
+    const char *now, *key = "";
+    const item_filter_t *f = filters(s_l_which, &n, &now);
+    if (i > n) return;
+    if (i) key = f[i - 1].key;
+    show(s_l_sheet, false);
+    if (!strcmp(key, now)) return;
+    if (s_l_which == BY_BRAND) shelf_link_brand(key); else shelf_link_color(key);
+}
+static void draw_sheet(void)
+{
+    int n;
+    const char *now;
+    const item_filter_t *f = filters(s_l_which, &n, &now);
+    bool color = s_l_which == BY_COLOR;
+    int cols = color ? 4 : 3, w = color ? 166 : 224, left = color ? 54 : 14;
+    put(s_l_s_title, color ? "Which color?" : "Which brand?");
+    for (int i = 0; i <= n || i < (int)lv_obj_get_child_count(s_l_opts); i++) {
+        lv_obj_t *b = lv_obj_get_child(s_l_opts, i);
+        if (i > n) { show(b, false); continue; }
+        if (!b) {
+            b = button_at(s_l_opts, 0, 0, w, 62, "", C_LINE, on_option, i);
+            lv_label_set_long_mode(lv_obj_get_child(b, 0), LV_LABEL_LONG_DOT);
+            lv_obj_set_style_text_align(text(b, 0, 0, 44, F_S, C_DIM), LV_TEXT_ALIGN_RIGHT, 0);
+            spool(b, 8, 11, 40);
+        }
+        const item_filter_t *o = i ? &f[i - 1] : NULL;
+        lv_obj_t *name = lv_obj_get_child(b, 0), *count = lv_obj_get_child(b, 1), *dot = lv_obj_get_child(b, 2);
+        int x = o ? left : 14;
+        char t[8] = "";
+        if (o) snprintf(t, sizeof(t), "%u", o->count);
+        put(name, o ? o->name : color ? "All colors" : "All brands");
+        put(count, t);
+        lv_obj_set_pos(b, i % cols * (w + (color ? 8 : 9)), i / cols * 70);
+        lv_obj_set_width(b, w);
+        lv_obj_set_size(name, w - x - (o ? 44 : 8), lv_font_get_line_height(F_S));
+        lv_obj_align(name, LV_ALIGN_LEFT_MID, x, 0);
+        lv_obj_align(count, LV_ALIGN_RIGHT_MID, -12, 0);
+        bool is = !strcmp(o ? o->key : "", now);
+        lv_obj_set_style_bg_color(b, is ? C_BLUE : C_LINE, 0);
+        lv_obj_set_style_text_color(count, is ? C_TEXT : C_DIM, 0);
+        show(dot, color && o);
+        if (o) item_color(dot, &(spool_item_t){.has_color = o->has_color, .r = o->r, .g = o->g, .b = o->b});
+        show(b, true);
+    }
+}
+static void on_filter(lv_event_t *e)
+{
+    s_l_which = (int)(intptr_t)lv_event_get_user_data(e);
+    draw_sheet();
+    lv_obj_scroll_to_y(s_l_opts, 0, LV_ANIM_OFF);
+    show(s_l_sheet, true);
+}
+static void on_sheet_back(lv_event_t *e) { (void)e; show(s_l_sheet, false); }
+static void draw_filters(bool on)
+{
+    const item_page_t *p = &s_l->page;
+    char t[48];
+    for (int k = 0; k < 2; k++) {
+        int n;
+        const char *now, *name = "all";
+        const item_filter_t *f = filters(k, &n, &now);
+        if (now[0]) for (int i = (name = "none left", 0); i < n; i++) if (!strcmp(f[i].key, now)) name = f[i].name;
+        snprintf(t, sizeof(t), "%s: %s", k == BY_BRAND ? "Brand" : "Color", name);
+        button_put(s_l_by[k], t);
+        lv_obj_set_style_bg_color(s_l_by[k], now[0] ? C_BLUE : C_LINE, 0);
+        show(s_l_by[k], on);
+    }
+    if (s_l->why[0]) strcpy(t, "No answer. Try again");
+    else if (s_l->busy) strcpy(t, "Getting them");
+    else if (p->total > ITEM_PAGE) snprintf(t, sizeof(t), "%d-%d of %d", p->from + 1, p->from + p->n, p->total);
+    else snprintf(t, sizeof(t), p->total == 1 ? "1 spool" : "%d spools", p->total);
+    put(s_l_count, t);
+    lv_obj_set_style_text_color(s_l_count, s_l->why[0] ? C_WARN : C_DIM, 0);
+    show(s_l_count, on);
+    lv_obj_set_y(s_l_list, on ? 130 : 72);
+    lv_obj_set_height(s_l_list, on ? 242 : 300);
+    if (!on) show(s_l_sheet, false);
+    else if (!lv_obj_has_flag(s_l_sheet, LV_OBJ_FLAG_HIDDEN)) draw_sheet();
 }
 static void draw_link(void)
 {
@@ -530,13 +639,13 @@ static void draw_link(void)
         snprintf(t, sizeof(t), "The tag is on %s. The spool stays on nuvoxel.com, and the tag can be put on another one.", full_name(s));
         yes = "Take it off"; no = "Keep it";
     }
-    bool list = st == LK_CHOICES && l->n;
+    bool narrowed = l->page.brand[0] || l->page.color[0], list = st == LK_CHOICES && (l->page.n || narrowed);
     switch (st) {
     case LK_IDLE: break;
     case LK_ASKING:  strcpy(title, "Which spool is this?"); strcpy(t, "Getting your spools from nuvoxel.com"); no = "Not now"; break;
     case LK_CHOICES:
         strcpy(title, "Which spool is this?"); no = "Not now";
-        if (!l->n) strcpy(t, "None of your spools is on nuvoxel.com yet. Add this one there, then touch the slot again.");
+        if (!list) strcpy(t, "None of your spools is on nuvoxel.com yet. Add this one there, then touch the slot again.");
         break;
     case LK_LINKING: strcpy(title, "Saving"); snprintf(t, sizeof(t), "%s", l->item.name); no = NULL; break;
     case LK_ON_OTHER:
@@ -565,6 +674,7 @@ static void draw_link(void)
     show(s_l_text, !list);
     show(s_l_list, list);
     if (st == LK_CHOICES) draw_choices();
+    draw_filters(list && l->page.paged);
     show(s_l_yes, yes != NULL);
     if (yes) button_put(s_l_yes, yes);
     show(s_l_no, no != NULL);
@@ -589,6 +699,10 @@ static void link_tick(void)
 {
     if (shelf_link_version() == s_l_seen) return;
     lk_state_t was = s_l->state;
+    int from = s_l->page.from;
+    char brand[40], color[40];
+    strcpy(brand, s_l->page.brand);
+    strcpy(color, s_l->page.color);
     s_l_seen = shelf_link_version();
     shelf_link_view(s_l);
     if (s_l->state != LK_IDLE) {
@@ -600,7 +714,7 @@ static void link_tick(void)
         s_setup = false;
         draw_card();
     }
-    if (s_l->state == LK_CHOICES && was != LK_CHOICES) lv_obj_scroll_to_y(s_l_list, 0, LV_ANIM_OFF);
+    if (s_l->state == LK_CHOICES && (was != LK_CHOICES || from != s_l->page.from || strcmp(brand, s_l->page.brand) || strcmp(color, s_l->page.color))) lv_obj_scroll_to_y(s_l_list, 0, LV_ANIM_OFF);
     draw_link();
 }
 static void make_link(lv_obj_t *card)
@@ -615,8 +729,25 @@ static void make_link(lv_obj_t *card)
     s_l_list = box(s_link, 24, 72, 706, 300, C_TILE, 0);
     lv_obj_add_flag(s_l_list, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(s_l_list, LV_DIR_VER);
+    for (int k = 0; k < 2; k++) {
+        s_l_turn[k] = button_at(s_l_list, k * 349, 0, 341, 60, k ? "Next" : "Previous", C_EMPTY, on_turn, k);
+        lv_obj_t *b = s_l_by[k] = button_at(s_link, 24 + k * 262, 70, 254, 50, "", C_LINE, on_filter, k), *name = lv_obj_get_child(b, 0);
+        lv_obj_set_size(name, 234, lv_font_get_line_height(F_S));
+        lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
+        lv_obj_set_style_text_align(name, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    s_l_count = text(s_link, 540, 84, 174, F_S, C_DIM);
+    lv_obj_set_style_text_align(s_l_count, LV_TEXT_ALIGN_RIGHT, 0);
     s_l_yes = button_at(s_link, 410, 296, 162, 64, "", C_BLUE, on_link, 1);
     s_l_no = button_at(s_link, 584, 296, 130, 64, "", C_LINE, on_link, 0);
+    s_l_sheet = box(s_link, 0, 0, W - 64, 376, C_TILE, 16);
+    lv_obj_add_flag(s_l_sheet, LV_OBJ_FLAG_CLICKABLE);
+    s_l_s_title = text(s_l_sheet, 24, 16, 540, F_L, C_TEXT);
+    button_at(s_l_sheet, 584, 12, 130, 48, "Back", C_LINE, on_sheet_back, 0);
+    s_l_opts = box(s_l_sheet, 24, 72, 706, 300, C_TILE, 0);
+    lv_obj_add_flag(s_l_opts, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(s_l_opts, LV_DIR_VER);
+    show(s_l_sheet, false);
     show(s_link, false);
 }
 

@@ -6,7 +6,9 @@
 #include <string.h>
 int g_fail, g_run;
 
-static spool_item_t got[LK_CHOICES_MAX];
+static spool_item_t got[ITEM_PAGE];
+static item_page_t P;
+static bool page(const char *j) { cJSON *o = cJSON_Parse(j); bool ok = page_read(o, &P); cJSON_Delete(o); return ok; }
 static int items(const char *j, int max) { cJSON *o = cJSON_Parse(j); int n = items_read(o, got, max); cJSON_Delete(o); return n; }
 static bool one(const char *j, spool_item_t *i) { cJSON *o = cJSON_Parse(j); bool ok = item_read(o, i); cJSON_Delete(o); return ok; }
 static int uids(const char *j, tag_uid_t *u, int max) { cJSON *o = cJSON_Parse(j); int n = uids_read(o, u, max); cJSON_Delete(o); return n; }
@@ -24,6 +26,14 @@ static void reading(void)
     CHECK(items("{\"items\":[{\"id\":\"a\"},{\"id\":\"b\"},{\"id\":\"c\"}]}", 2) == 2); CHECK(items("{\"items\":[]}", 24) == 0 && items("{\"items\":{}}", 24) == -1 && items("nonsense", 24) == -1);
     CHECK(use("{\"tagUse\":\"free\"}") == TU_FREE && use("{\"tagUse\":\"linked\"}") == TU_LINKED && use("{\"tagUse\":\"changing_id\"}") == TU_CHANGING);
     CHECK(use("{}") == TU_NONE && use("{\"tagUse\":null}") == TU_NONE && use("{\"tagUse\":\"new\"}") == TU_NONE && use("x") == TU_NONE);
+
+    // A page, and the answer of a website that has none.
+    CHECK(page("{\"v\":1,\"items\":[{\"id\":\"a\"}],\"total\":52,\"from\":48,\"brands\":[{\"key\":\"b-1\",\"name\":\"SUNLU\",\"count\":7},{\"key\":\"a&b\",\"name\":\"x\"},5,{\"key\":\"none\",\"name\":\"No brand\",\"count\":-1}],\"colors\":[{\"key\":\"brown\",\"name\":\"Brown\",\"hex\":\"#6D4C41\",\"count\":1e9},{\"key\":\"none\",\"name\":\"No color\",\"hex\":null,\"count\":1}]}"));
+    CHECK(P.paged && P.n == 1 && P.total == 52 && P.from == 48 && P.brands == 2 && !strcmp(P.by_brand[0].key, "b-1") && P.by_brand[0].count == 7 && !P.by_brand[0].has_color && !strcmp(P.by_brand[1].name, "No brand") && !P.by_brand[1].count);
+    CHECK(P.colors == 2 && P.by_color[0].has_color && P.by_color[0].r == 0x6D && P.by_color[0].count == 65535 && !P.by_color[1].has_color);
+    CHECK(page("{\"v\":1,\"items\":[{\"id\":\"a\"},{\"id\":\"b\"}]}") && !P.paged && P.n == 2 && P.total == 2 && !P.brands && !P.colors);
+    CHECK(!page("{\"total\":3}") && !P.n && !page("x") && page("{\"items\":[],\"total\":\"5\",\"brands\":7}") && !P.paged);
+    { char j[8192] = "{\"items\":[],\"total\":1,\"brands\":["; for (int i = 0; i < 100; i++) sprintf(j + strlen(j), "%s{\"key\":\"k%d\",\"name\":\"n\"}", i ? "," : "", i); strcat(j, "]}"); CHECK(page(j) && P.brands == BRANDS_MAX); }
 
     tag_uid_t u[3];
     CHECK(uids("{\"v\":1,\"uids\":[\"A1F42536\",\"04a1b2c3d4e5f6\",\"E004010012345678\",\"11223344\"]}", u, 3) == 3 && u[0].len == 4 && u[0].b[0] == 0xA1 && u[1].len == 7 && u[1].b[1] == 0xA1 && u[2].len == 8 && u[2].b[7] == 0x78);
@@ -63,7 +73,7 @@ static void linked(void)                                    // to where the firs
 static void steps(void)
 {
     // No choices is an answer too. Without one, the reason; it goes by itself.
-    see("11", TU_FREE, ""); lk_offer(&L, 1, "11", T); CHECK(next(LKA_CHOICES)); CHECK(!next(LKA_CHOICES)); lk_answer(&L, &(lk_answer_t){.to = {.what = LKA_CHOICES, .seq = L.seq}}, T); CHECK(L.v.state == LK_CHOICES && !L.v.n);
+    see("11", TU_FREE, ""); lk_offer(&L, 1, "11", T); CHECK(next(LKA_CHOICES)); CHECK(!next(LKA_CHOICES)); lk_answer(&L, &(lk_answer_t){.to = {.what = LKA_CHOICES, .seq = L.seq}}, T); CHECK(L.v.state == LK_CHOICES && !L.v.page.n);
     lk_no(&L, T); CHECK(L.v.state == LK_IDLE);
     static const lk_said_t bad[] = {LA_NOT_YET, LA_NO_ANSWER, LA_CHANGING, LA_NO_ITEM};
     for (int i = 0; i < 4; i++) { lk_link(&L, 1, "11", "a", false, T); CHECK(next(LKA_LINK)); A.said = bad[i]; lk_answer(&L, &A, T); CHECK(L.v.state == LK_FAILED && L.v.why[0]); wait(LK_SAID_MS + 1000); CHECK(L.v.state == LK_IDLE); }
@@ -91,7 +101,31 @@ static void steps(void)
     see("11", TU_FREE, ""); lk_offer(&L, 1, "11", T); S.clash = 1; wait(500); CHECK(L.v.state == LK_FAILED); S.clash = 0; lk_no(&L, T); lk_no(&L, T); lk_yes(&L, T); lk_pick(&L, "a", T); CHECK(L.v.state == LK_IDLE);
 }
 
+static void offered(bool paged)
+{
+    see("11", TU_FREE, ""); lk_offer(&L, 1, "11", T); CHECK(next(LKA_CHOICES) && !A.to.from && !A.to.brand[0] && !A.to.color[0]);
+    A.page.paged = paged; A.page.n = 1; A.page.total = 60; strcpy(A.page.item[0].id, "a"); lk_answer(&L, &A, T); CHECK(L.v.state == LK_CHOICES && !L.v.busy);
+}
+static void narrowing(void)
+{
+    // A website without pages is never asked for one.
+    offered(false); lk_brand(&L, "b-1", T); lk_page(&L, 24, T); CHECK(!L.v.busy && !next(LKA_CHOICES)); lk_no(&L, T);
+    // The list stays until the next one is here, and a filter starts from the first again.
+    offered(true); lk_page(&L, 24, T); CHECK(L.v.busy && L.v.state == LK_CHOICES && L.v.page.n == 1 && next(LKA_CHOICES) && A.to.from == 24);
+    lk_brand(&L, "b-1", T); CHECK(!next(LKA_CHOICES) && L.v.busy);      // one at a time
+    lk_page(&L, 24, T); A.to.seq = L.seq; A.to.what = LKA_CHOICES; A.to.from = 24; A.page.paged = true; A.page.from = 24; A.page.total = 60; A.page.n = 2; strcpy(A.page.item[1].id, "z"); lk_answer(&L, &A, T); CHECK(!L.v.busy && L.v.page.from == 24 && L.v.page.n == 2);
+    lk_brand(&L, "b-1", T); CHECK(next(LKA_CHOICES) && !A.to.from && !strcmp(A.to.brand, "b-1") && !A.to.color[0] && !strcmp(A.to.uid, "11")); A.page.paged = true; A.page.n = 1; strcpy(A.page.item[0].id, "a"); lk_answer(&L, &A, T); CHECK(!strcmp(L.v.page.brand, "b-1"));
+    lk_color(&L, "brown", T); CHECK(next(LKA_CHOICES) && !strcmp(A.to.brand, "b-1") && !strcmp(A.to.color, "brown"));
+    // No answer: what was there is still there, with the filters it has, and can be picked.
+    A.said = LA_NO_ANSWER; lk_answer(&L, &A, T); CHECK(L.v.state == LK_CHOICES && !L.v.busy && L.v.why[0] && L.v.page.n == 1 && !strcmp(L.v.page.brand, "b-1") && !L.v.page.color[0]);
+    lk_color(&L, "brown", T); CHECK(!L.v.why[0] && next(LKA_CHOICES)); wait(LK_WAIT_MS + 1000); CHECK(L.v.state == LK_CHOICES && !L.v.busy && L.v.why[0]); lk_answer(&L, &A, T); CHECK(!L.v.page.color[0]);
+    lk_brand(&L, "a&b", T); CHECK(!L.v.busy && !next(LKA_CHOICES)); lk_page(&L, -1, T); CHECK(!L.v.busy);
+    lk_brand(&L, "", T); CHECK(next(LKA_CHOICES) && !A.to.brand[0]); lk_answer_t late = A; lk_pick(&L, "a", T); CHECK(L.v.state == LK_LINKING && !L.v.busy && next(LKA_LINK)); lk_answer(&L, &late, T); CHECK(L.v.state == LK_LINKING); lk_no(&L, T);
+    // Looking through the pages keeps it open.
+    offered(true); wait(LK_IDLE_MS - 1000); lk_page(&L, 24, T); CHECK(next(LKA_CHOICES)); A.page.paged = true; lk_answer(&L, &A, T); wait(LK_IDLE_MS - 1000); CHECK(L.v.state == LK_CHOICES); wait(2000); CHECK(L.v.state == LK_IDLE);
+}
+
 int main(void) {
     { uint8_t r = 0, g = 0, b = 0; clear_color("Black", &r, &g, &b); clear_color("", &r, &g, &b); clear_color("Clear Black", &r, &g, &b); CHECK(!r && !g && !b);
       clear_color("Clear", &r, &g, &b); CHECK(r > 200 && b > 200); r = 9; g = b = 0; clear_color("Clear", &r, &g, &b); CHECK(r == 9 && !b); }
- reading(); steps(); printf("link: %d checks, %d failed\n", g_run, g_fail); return g_fail != 0; }
+ reading(); steps(); narrowing(); printf("link: %d checks, %d failed\n", g_run, g_fail); return g_fail != 0; }

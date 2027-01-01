@@ -244,7 +244,7 @@ bool tags_ask(const lk_act_t *a)
     lk_answer_t *o = held = calloc(1, sizeof(*o));
     unsigned f = 0; sscanf(a->uid, "%2x", &f);
     o->to = last = *a;
-    if (a->what == LKA_CHOICES) { choices++; for (o->n = 0; o->n < gave; o->n++) o->list[o->n] = item_of((const char *[]){"a1", "b2", "c3"}[o->n]); return true; }
+    if (a->what == LKA_CHOICES) { choices++; item_page_t *p = &o->page; p->paged = true; p->total = 60; p->from = a->from; for (p->n = 0; p->n < gave; p->n++) p->item[p->n] = item_of((const char *[]){"a1", "b2", "c3"}[p->n]); return true; }
     linked++;
     const char *was = on_item((uint8_t)f);
     if (a->item[0] && was[0] && strcmp(was, a->item) && !a->move) { o->said = LA_ON_OTHER; o->has_item = true; o->item = item_of(was); return true; }
@@ -312,7 +312,10 @@ static void own_tags(void)
     links = true; put_in(0, 1, 1, 0x31, 4); run(40); CHECK(slot(4)->use == TU_FREE && !strcmp(slot(4)->name, "Spool 31")); CHECK(slot(1)->use == TU_FREE && !slot(1)->name[0]);
 
     // Which spool is it? The one picked, at once.
-    shelf_do(SHELF_OFFER, 1, 0); run(1); CHECK(choices == 1 && last.board == ch[0][0].id && last.side == 0 && !strcmp(last.uid, "91020304000000")); CHECK(lk()->state == LK_CHOICES && lk()->n == 3 && lk()->slot == 1);
+    shelf_do(SHELF_OFFER, 1, 0); run(1); CHECK(choices == 1 && last.board == ch[0][0].id && last.side == 0 && !strcmp(last.uid, "91020304000000")); CHECK(lk()->state == LK_CHOICES && lk()->page.n == 3 && lk()->slot == 1);
+    // Another brand, color and page: asked for the same tag and slot.
+    shelf_link_brand("b-1"); run(1); shelf_link_color("brown"); run(1); shelf_do(SHELF_PAGE, 0, 24); run(1);
+    CHECK(choices == 4 && !strcmp(last.brand, "b-1") && !strcmp(last.color, "brown") && last.from == 24 && last.board == ch[0][0].id && !strcmp(last.uid, "91020304000000")); CHECK(lk()->state == LK_CHOICES && lk()->page.from == 24 && !lk()->busy);
     int p = posts; shelf_link_pick("zz"); run(1); CHECK(lk()->state == LK_CHOICES); shelf_link_pick("b2"); run(1);
     CHECK(slot(1)->use == TU_LINKED && !strcmp(slot(1)->name, "Own b2") && !strcmp(slot(1)->material, "PETG") && !strcmp(slot(1)->info.brand, "Polymaker") && slot(1)->has_color && slot(1)->g == 'b');
     CHECK(lk()->state == LK_SIDE && posts == p);
