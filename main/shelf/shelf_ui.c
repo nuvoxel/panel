@@ -24,14 +24,14 @@
 #define C_WARN   lv_color_hex(0xFFB020)
 
 enum { B_CLOSE, B_SETUP, B_BACK, B_EMPTY, B_FULL, B_WHITE, B_FORGET, B_USE, B_PRINT, B_SPOOL, B_SIDE, B_OFF, B_N };
-typedef struct { lv_obj_t *box, *color, *num, *mat, *name, *info; } tile_t;
+typedef struct { lv_obj_t *box, *color, *num, *mat, *name, *info, *left; } tile_t;
 static lv_font_t *F_XS, *F_S, *F_M, *F_L, *F_XL;
 static lv_obj_t *s_title, *s_net, *s_grid, *s_big, *s_sub;
 static lv_obj_t *s_map;                           // the whole rack in small, when its cards scroll
 static lv_obj_t *s_mach, *s_m_name, *s_m_state;   // the machine this Panel is also for
 static tile_t s_tile[SLOTS_MAX];
 static int s_tiles = -1, s_open;                  // s_open: the slot shown in the card, 0 none
-static lv_obj_t *s_card, *s_c_title, *s_c_text, *s_c_more, *s_c_color, *s_c_btn[B_N], *s_c_name;
+static lv_obj_t *s_card, *s_c_title, *s_c_text, *s_c_more, *s_c_left, *s_c_color, *s_c_btn[B_N], *s_c_name;
 static bool s_printed;                            // Print was touched in this card
 static bool s_c_printed;                          // and in the scanned one
 static shelf_slot_t s_label;                      // what the printer picker prints: a slot's spool, or what was scanned
@@ -279,6 +279,15 @@ static void info_text(const spool_info_t *f, bool all, char *t, size_t size)
     if (n && t[n - 1] == '\n') t[n - 1] = 0;
 }
 
+// How much is left: the percent nuvoxel.com has recorded, else the word for what the distance says.
+static const char *left_text(const shelf_slot_t *s, bool brief)
+{
+    static char t[16];
+    if (s->has_percent) { snprintf(t, sizeof(t), brief ? "%d%%" : "%d%% left", s->percent); return t; }
+    return s->left == LEFT_FULL ? "Full" : s->left == LEFT_PLENTY ? brief ? "Plenty" : "Plenty left" :
+           s->left == LEFT_HALF ? brief ? "Half" : "About half" : s->left == LEFT_LOW ? "Low" : "";
+}
+
 // ── one slot ─────────────────────────────────────────────────────────────────
 static void draw_card(void)
 {
@@ -332,6 +341,8 @@ static void draw_card(void)
     show(s_c_btn[B_OFF], tag && s->use == TU_LINKED && s->item[0]);
     show(s_c_color, picture);
     spool_color(s_c_color, s);
+    snprintf(t, sizeof(t), "%s%s", left_text(s, false), s->box ? ",\nin its box" : "");
+    put(s_c_left, picture ? t : "");
     show(s_card, true);
 }
 
@@ -447,6 +458,9 @@ static void make_card(lv_obj_t *scr)
     s_c_title = text(s_card, 24, 16, 500, F_L, C_TEXT);
     s_c_color = spool(s_card, 24, 76, 150);
     chip(&s_logo[CARD_LOGO], s_card, 554, 14);                   // beside the title, over what is said of its tag
+    s_c_left = text(s_card, 14, 234, 0, F_M, C_TEXT);           // under the picture
+    lv_obj_set_width(s_c_left, 170);
+    lv_obj_set_style_text_align(s_c_left, LV_TEXT_ALIGN_CENTER, 0);
     s_c_text = text(s_card, 24, 68, 0, F_M, C_TEXT);
     lv_obj_set_width(s_c_text, 380);
     s_c_more = text(s_card, 506, 72, 0, F_S, C_DIM);
@@ -804,7 +818,7 @@ static void make_tiles(void)
     const int w = s_lay.w, h = s_lay.h;
     s_all = false;
     if (s_lay.mini) {
-        const int pic = LV_MIN(w - 12, h - 49);
+        const int pic = LV_MIN(w - 12, h - 62);                         // room for how much is left under it
         const bool high = h >= 170 && w >= 80;                         // few rows yet: the name fits below
         const int my = high ? pic + 30 : h - 25;
         s_mat_w = w - 4;
@@ -818,10 +832,12 @@ static void make_tiles(void)
             t->num = text(t->box, 0, 0, w - 4, F_S, C_DIM);
             t->color = spool(t->box, (w - pic) / 2 - 2, 23, pic);
             t->mat = text(t->box, 0, my, w - 4, F_S, C_TEXT);
-            t->name = text(t->box, 4, my + 28, w - 12, F_S, C_DIM);
+            t->name = text(t->box, 4, my + 46, w - 12, F_S, C_DIM);
             lv_label_set_long_mode(t->name, LV_LABEL_LONG_DOT);
-            lv_obj_set_height(t->name, LV_MAX(h - my - 36, 10));
+            lv_obj_set_height(t->name, LV_MAX(h - my - 54, 10));
             lv_obj_set_style_text_align(t->name, LV_TEXT_ALIGN_CENTER, 0);
+            t->left = text(t->box, 0, high ? my + 22 : 23 + pic, w - 4, high ? F_S : F_XS, C_TEXT);
+            lv_obj_set_style_text_align(t->left, LV_TEXT_ALIGN_CENTER, 0);
             show(t->name, high);
             lv_obj_set_style_text_align(t->num, LV_TEXT_ALIGN_CENTER, 0);
             lv_obj_set_style_text_align(t->mat, LV_TEXT_ALIGN_CENTER, 0);
@@ -833,8 +849,8 @@ static void make_tiles(void)
     const bool tall = !s_all && h >= 340, wide = !tall && w >= 300, big = !tall && h >= 180 && w >= 150, slim = w < 150;
     const int pic = s_all ? 170 : tall ? LV_MIN(w - 40, 150) : wide ? 112 : big ? 66 : slim ? 26 : 40;
     const int x = slim ? 10 : 14, tw = w - x - (slim ? 6 : 10), top = tall || slim ? tw : tw - pic - (big ? 6 : 2);
-    const int my = tall ? pic + 44 : big ? 34 : slim ? 34 : 28;             // where the material is
-    const int ny = my + (tall || big ? 48 : slim ? 28 : 36), at = s_all ? 200 : tall && slim ? h - 100 : tall || big ? h - 54 : h;   // the name; what else is known
+    const int my = tall ? pic + 44 : big ? 34 : slim ? 30 : 28;             // where the material is
+    const int ny = my + (tall || big ? 48 : slim ? 26 : 36), at = s_all ? 200 : tall && slim ? h - 100 : tall || big ? h - 54 : h;   // the name; what else is known
     s_mat_w = top;
     s_mat_f = tall || big ? F_L : F_M;
     s_name_h = at - CHIP_H - 8 - ny;
@@ -848,10 +864,16 @@ static void make_tiles(void)
         t->num = text(t->box, x, 6, slim && !tall ? tw - pic - 4 : top, F_S, C_DIM);
         t->mat = text(t->box, x, my, top, s_mat_f, C_TEXT);
         t->name = text(t->box, x, ny, wide || s_all ? top : tw, wide || s_all ? F_M : F_S, C_DIM);
+        // How much is left: under the picture, or a line of its own where the card is high or slim.
+        if (s_all || wide) t->left = text(t->box, w - pic - 12, 10 + pic, pic, F_S, C_TEXT);
+        else if (tall || big) t->left = text(t->box, x, at - 24, tw, F_S, C_TEXT);
+        else if (slim) t->left = text(t->box, x, ny + 2 * lv_font_get_line_height(F_S) + 2, tw, h >= 140 ? F_S : F_XS, C_TEXT);
+        else t->left = text(t->box, w - pic - 24, 49, pic + 20, F_XS, C_TEXT);
+        if (s_all || wide || !(tall || big || slim)) lv_obj_set_style_text_align(t->left, LV_TEXT_ALIGN_CENTER, 0);
         if (s_all) chip(&s_logo[i], t->box, x, at - CHIP_H - 8);
         bool room = tall || big || s_all;
         lv_label_set_long_mode(t->name, room ? LV_LABEL_LONG_WRAP : LV_LABEL_LONG_DOT);
-        lv_obj_set_height(t->name, room ? at - ny - 4 : 2 * lv_font_get_line_height(F_S) + 2);
+        lv_obj_set_height(t->name, room ? at - ny - (s_all || wide ? 4 : 26) : 2 * lv_font_get_line_height(F_S) + 2);
         if (room) {
             t->info = text(t->box, x, at, tw, s_all ? F_M : F_S, s_all ? C_TEXT : C_DIM);
             lv_obj_set_height(t->info, h - at - 6);
@@ -1008,6 +1030,7 @@ static void draw(void)
         lv_obj_set_style_border_color(k->box, s->located ? C_BLUE : off ? C_WARN : is_full ? C_TILE : C_LINE, 0);
         show(k->color, is_full);
         spool_color(k->color, s);
+        put(k->left, is_full ? left_text(s, s_lay.mini || !k->info) : "");
         put_mat(k->mat, off ? (b->online ? "No sensor" : "Offline") : !is_full ? "" : s->material[0] ? s->material : s->tagged && !s->looked_up && s_n.cloud ? "Reading" : s_lay.mini && new_tag(s) ? "New tag" : "Spool");
         bool logo = s_all && i < CARD_LOGO && tile_logo(i, s);
         const char *clash = s->clash == CLASH_TWO_SPOOLS ? "Two spools' tags" : s->clash ? "Tag is in two slots" : NULL;

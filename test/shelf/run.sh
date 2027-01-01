@@ -12,6 +12,7 @@ f="-std=gnu11 -Wno-deprecated-declarations -Wall -Wextra -g -fsanitize=address,u
 cc $f "$here/test_common.c" "$c/shelf_proto.c" "$c/anticoll.c" "$c/slot_sense.c" "$c/slot_map.c" -o "$out/common" & p+=($!)
 cc $f -I"$here/stub" -I"$here/../../main/shelf" -I"$here/../../main" -I"$c" "$here/test_rack.c" -o "$out/rack" & p+=($!)
 cc $f -I"$here/../../main/shelf" "$here/test_logo.c" -o "$out/logo" & p+=($!)
+cc $f -I"$here/../../main/shelf" "$here/test_light.c" -lm -o "$out/light" & p+=($!)
 cc $f "$here/test_swd.c" "$c/swd.c" -o "$out/swd" & p+=($!)
 cc $f -Wno-unused-function -I"$here/stub" -I"$here/../../main/shelf" -I"$c" "$here/test_core.c" "$c/shelf_proto.c" "$c/slot_map.c" "$c/slot_sense.c" "$here/../../main/shelf/tag_link.c" "$here/../../main/shelf/tag_item.c" "$cjson/cJSON.c" -I"$cjson" -lm -o "$out/core" & p+=($!)
 cc $f -I"$here/../../main/shelf" -I"$cjson" "$here/test_link.c" "$here/../../main/shelf/tag_link.c" "$here/../../main/shelf/tag_item.c" "$cjson/cJSON.c" -lm -o "$out/link" & p+=($!)
@@ -19,6 +20,6 @@ bad=0
 for j in "${p[@]}"; do wait "$j" || bad=1; done
 [ $bad = 0 ] || { echo "did not build" >&2; exit 1; }
 p=()
-for t in common swd core rack logo link; do "$out/$t" & p+=($!); done
+for t in common swd core rack logo light link; do "$out/$t" & p+=($!); done
 for j in "${p[@]}"; do wait "$j" || bad=1; done
 exit $bad

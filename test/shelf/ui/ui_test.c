@@ -72,6 +72,7 @@ static void fill(int bays)
         s->tagged = s->looked_up = s->has_color = true; strcpy(s->uid, "A1B2C3D4"); strcpy(s->name, K[i % 6].n); strcpy(s->material, K[i % 6].m);
         s->info = (spool_info_t){.nozzle_min = 190, .nozzle_max = 230, .bed = 35, .dry = 55, .dry_hours = 8, .grams = 1000, .meters = 330, .diameter = 175, .code = "A00-W1", .made = "May 17, 2024"};
         if (i % 6 == 0) { strcpy(s->info.brand, "Bambu Lab"); strcpy(s->info.color, "Jade White"); }
+        if (i % 7 == 1) { s->has_percent = true; s->percent = (uint8_t)(i * 9 % 101); } else s->left = (uint8_t[]){LEFT_PLENTY, LEFT_FULL, LEFT_LOW, LEFT_HALF, LEFT_NONE}[i % 5];
         s->white_taught = true; s->r = K[i % 6].c >> 16; s->g = K[i % 6].c >> 8; s->b = K[i % 6].c;
     }
 }
@@ -101,6 +102,8 @@ int main(int c, char **v)
     s_open = 1; shot(dir, "13b-logo-slot"); s_setup = true; shot(dir, "13c-logo-set-up"); s_setup = false; s_open = 0;
     fill(2); s_open = 1; shot(dir, "13d-logo-four-slots"); s_open = 0; shot(dir, "13e-small-cards");
     fill(1); s_logos = false; shot(dir, "13f-logo-gone");
+    // How much is left.
+    fill(2); D.slot[0].left = LEFT_FULL; D.slot[0].box = true; s_open = 1; shot(dir, "15-in-its-box"); D.slot[0].box = false; D.slot[0].left = LEFT_HALF; shot(dir, "15a-about-half"); D.slot[0].left = LEFT_NONE; D.slot[0].has_percent = true; D.slot[0].percent = 100; shot(dir, "15b-recorded"); s_open = 0;
     // Tags of one's own.
     fill(2); shelf_slot_t *n = &D.slot[1]; *n = (shelf_slot_t){.state = SL_FULL, .sensor = true, .taught = true, .white_taught = true, .mm = 40, .tagged = true, .looked_up = true, .use = TU_FREE, .uid = "04112233445566", .cell = n->cell}; strcpy(n->at, "A2");
     shot(dir, "14-new-tag"); s_open = 2; shot(dir, "14a-new-tag-slot");

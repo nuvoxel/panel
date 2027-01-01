@@ -1,6 +1,8 @@
 // The shelf over HTTP and on the serial console, beside the Panel's own (webapi.c, console.c).
 //
-//   GET  /api/v1/shelf     what is in it, and how each board is
+//   GET  /api/v1/shelf     what is in it, and how each board is. A slot's light is as its sensor read it;
+//                          emptyLight is what it reads with nothing in it. left: {percent, from: "recorded"}
+//                          or {level: "full"|"plenty"|"half"|"low", from: "distance"|"box"}
 //   POST /api/v1/shelf     {"do": "locate"|"teach"|"white"|"color"|"rescan"|"find"|"program"|"name"|"use"|"link"|"unlink", ...}
 //                          locate: slot, seconds. teach: slot, as ("empty"|"full"|"nothing").
 //                          white: slot, with white paper in it. color: slot. program: chain ("A"|"B"), bay (from 1).
@@ -33,6 +35,7 @@ static shelf_view_t *view(void)
     if (v) shelf_view(v);
     return v;
 }
+static const char *left_word(int l) { return l == LEFT_FULL ? "full" : l == LEFT_PLENTY ? "plenty" : l == LEFT_HALF ? "half" : "low"; }
 static const char *state_word(slot_state_t s) { return s == SL_FULL ? "full" : s == SL_EMPTY ? "empty" : "offline"; }
 
 // Putting a tag on a spool, while that is going on.
@@ -121,6 +124,16 @@ static esp_err_t h_get(httpd_req_t *req)
                 cJSON *l = cJSON_AddObjectToObject(j, "light");
                 static const char *const c[4] = {"r", "g", "b", "ir"};
                 for (int n = 0; n < 4; n++) cJSON_AddNumberToObject(l, c[n], k->light[n]);
+            }
+            if (k->empty_known) {
+                cJSON *l = cJSON_AddObjectToObject(j, "emptyLight");
+                static const char *const c[4] = {"r", "g", "b", "ir"};
+                for (int n = 0; n < 4; n++) cJSON_AddNumberToObject(l, c[n], k->empty[n]);
+            }
+            if (k->has_percent || k->left) {
+                cJSON *l = cJSON_AddObjectToObject(j, "left");
+                if (k->has_percent) cJSON_AddNumberToObject(l, "percent", k->percent); else cJSON_AddStringToObject(l, "level", left_word(k->left));
+                cJSON_AddStringToObject(l, "from", k->has_percent ? "recorded" : k->box ? "box" : "distance");
             }
             if (v->testing) {
                 cJSON *l = cJSON_AddArrayToObject(j, "raw");
@@ -356,6 +369,9 @@ static int cmd_shelf(int argc, char **argv)
             if (k->mm != SP_MM_NONE) printf(", %d mm", k->mm);
             printf("%s%s", k->taught ? "" : ", not taught", k->white_taught ? "" : ", white not taught");
             if (k->measured) printf(", light %lu %lu %lu", (unsigned long)k->light[0], (unsigned long)k->light[1], (unsigned long)k->light[2]);
+            if (k->empty_known) printf(", %lu %lu %lu when empty", (unsigned long)k->empty[0], (unsigned long)k->empty[1], (unsigned long)k->empty[2]);
+            if (k->has_percent) printf(", %d%% left", k->percent);
+            else if (k->left) printf(", left: %s%s", left_word(k->left), k->box ? " (in its box)" : "");
             if (k->tagged) printf(", tag %s %s %s", k->uid, k->material, k->name);
             printf("\n");
         }
