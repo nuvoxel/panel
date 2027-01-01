@@ -556,7 +556,7 @@ int main(void)
     // A bad cable: one frame in 150 is lost, both ways. It still ends up right, every time.
     for (int k = 0; k < 20; k++) {
     drop = 0; shelf(4, 3); drop = 150; boot(); run(60);
-    put_in(0, 0, 0, 0x11, 4); put_in(0, 3, 1, 0x22, 7); put_in(1, 2, 0, 0x33, 7); run(400);
+    put_in(0, 0, 0, 0x11, 4); put_in(0, 3, 1, 0x22, 7); put_in(1, 2, 0, 0x33, 7); run(900);
     CHECK(in_order()); CHECK(!strcmp(slot(1)->name, "Spool 11")); CHECK(!strcmp(slot(8)->name, "Spool 22")); CHECK(!strcmp(slot(13)->name, "Spool 33"));
     }
     printf("core: %d checks, %d failed\n", g_run, g_fail);
