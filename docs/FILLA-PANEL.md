@@ -973,6 +973,15 @@ to the spool on nuvoxel.com by its ID alone; nothing is ever written to it. A sl
 "New tag": touch it, pick the spool, then turn the spool around to add a sticker on its other side
 (about a minute, or Skip). A tag that is on another spool is moved only after asking, and one whose ID
 changes with every read is refused. A linked spool's card has "Add the other side" and "Take this tag off".
+
+**Which spool is this?** shows all the owner's spools, best first: the one recorded in that slot, those the
+tag describes, those in no slot (nearest to the measured color first), those in one, and those with a tag on
+each side. They come 24 at a time (`GET /api/v1/shelf/tag-choices` with `from`, `brand` and `color`), with
+Previous and Next at the end of the list. Brand and Color narrow it to what nuvoxel.com finds among all the spools, not
+only those on the screen. Only one page is in memory, in PSRAM, and an answer is at most 32 KB; the last spool
+that can be reached is about the 32,000th, and the Brand list has the 48 most used brands. A website without pages answers with 24 spools, and
+the list is then as it was: no filters.
+
 Nothing is offered while tags of two spools are read in one slot, or one tag in two. The steps are
 `main/shelf/tag_link.c`, the requests `shelf_tags.c`, and `test/shelf` runs both. Until nuvoxel.com says
 what a tag is on (`tagUse` in its answer to a scan), nothing of this shows.

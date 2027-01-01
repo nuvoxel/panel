@@ -94,7 +94,7 @@ const char *shelf_board_name(uint8_t type);             // "bay"
 void     shelf_view(shelf_view_t *out);
 
 typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHELF_RESCAN, SHELF_ENUMERATE, SHELF_FLASH, SHELF_USE, SHELF_NAME, SHELF_REMOVE, SHELF_ACROSS, SHELF_BLINK,
-               SHELF_OFFER, SHELF_SIDE, SHELF_UNLINK, SHELF_YES, SHELF_NO, SHELF_LINK, SHELF_PICK,
+               SHELF_OFFER, SHELF_SIDE, SHELF_UNLINK, SHELF_YES, SHELF_NO, SHELF_LINK, SHELF_PICK, SHELF_BRAND, SHELF_HUE, SHELF_PAGE,
                SHELF_TEST, SHELF_FORGET, SHELF_READERS, SHELF_SIGNAL, SHELF_TUNE, SHELF_TAPE } shelf_cmd_t;
 // slot from 1. arg: LOCATE seconds (0: off); CALIBRATE SP_CAL_*; FLASH chain (0 A, 1 B), slot being the
 // position on it from 1. WHITE: read the white paper that is in the slot now. Queued; the outcome is in view.note.
@@ -111,8 +111,11 @@ typedef enum { SHELF_LOCATE = 1, SHELF_CALIBRATE, SHELF_COLOR, SHELF_WHITE, SHEL
 // FORGET what slots nobody taught go by, every slot's white, and what it reads when empty.
 // Its tag (tag_link.h): OFFER which spool is it on; SIDE add the spool's other side; UNLINK take it off. YES and
 // NO answer what shelf_link_view shows. LINK and PICK: shelf_link, shelf_link_pick.
+// PAGE: arg, the first of the choices wanted, from 0. BRAND and HUE: shelf_link_brand, shelf_link_color.
 bool shelf_link(int slot, const char *item, bool move); // put the slot's tag on this spool
 bool shelf_link_pick(const char *item);                 // one of the choices shown
+bool shelf_link_brand(const char *key);                 // only the choices of this brand, "" all
+bool shelf_link_color(const char *key);
 void     shelf_link_view(lk_view_t *out);               // which step it is at. Large: not on a stack
 uint32_t shelf_link_version(void);                      // changes with it
 void shelf_tags_changed(const tag_uid_t *uid, int n);   // forget what is known of these, and look them up again
