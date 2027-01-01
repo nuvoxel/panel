@@ -1121,13 +1121,15 @@ static void publish(void)
                 // What is on record comes first, but not before a reading when nobody ever weighed it.
                 const bool said = t && t->use == TU_LINKED && t->has_left;
                 o->box = (!said || t->presumed) && step == LEFT_FULL && c->measured[s] && t && t->has_color && sl_in_box(c->light[s], c->white[s], c->empty[s], t->r, t->g, t->b);
-                int p = (said && !t->presumed) || o->box || !t || !c->finely[s] ? LEFT_NO
-                      : left_about(left_percent(c->reading[s], &c->gauge[s], t->core, t->info.grams ? t->info.grams : t->net), c->about[s]);
+                // And anything else gets a percent too, however rough: a number that is off says more than none.
+                int p = (said && !t->presumed) || o->box || !c->finely[s] ? LEFT_NO
+                      : left_about(left_percent(c->reading[s], &c->gauge[s], t ? t->core : 0, !t ? 0 : t->info.grams ? t->info.grams : t->net), c->about[s]);
                 c->about[s] = (int8_t)(p < 0 ? 0 : p);
+                if (p < 0 && !said) { o->left = step; p = left_rough(step); }
                 o->about = p >= 0;
                 o->has_percent = o->about || said;
-                if (o->has_percent) { o->percent = o->about ? (uint8_t)p : t->left; if (said) o->box = false; }
-                else o->left = o->box || left_fits(t ? t->info.grams : 0) ? step : LEFT_NONE;
+                if (o->has_percent) o->percent = o->about ? (uint8_t)p : t->left;
+                if (said) o->box = false;
             }
             if (!t && c->plain[s] && o->state == SL_FULL) {
                 const uint8_t *p = c->plain_rgb[s];
