@@ -68,6 +68,18 @@ static esp_err_t h_get(httpd_req_t *req)
     if (v->rack[0]) cJSON_AddStringToObject(o, "rack", v->rack);
     cJSON_AddStringToObject(o, "note", v->note);
     cJSON_AddNumberToObject(o, "bayFirmware", SP_BAY_FW);
+    uint8_t *seen = heap_caps_malloc(SP_TOF_LEN, MALLOC_CAP_SPIRAM);
+    char *hex = heap_caps_malloc(SP_TOF_LEN * 2 + 1, MALLOC_CAP_SPIRAM);
+    int looks = seen && hex ? shelf_tof_seen(seen) : 0;
+    if (looks) {                            // what is in a distance sensor: registers, then results (shelf_proto.h)
+        for (int i = 2; i < SP_TOF_LEN; i++) snprintf(hex + (i - 2) * 2, 3, "%02x", seen[i]);
+        cJSON *l = cJSON_AddObjectToObject(o, "tof");
+        cJSON_AddNumberToObject(l, "n", looks);
+        cJSON_AddNumberToObject(l, "slot", seen[1] * 2 + seen[0] + 1);
+        cJSON_AddStringToObject(l, "data", hex);
+    }
+    free(seen);
+    free(hex);
     cJSON *bays = cJSON_AddArrayToObject(o, "bays"), *slots = cJSON_AddArrayToObject(o, "slots");
     char t[16];
     for (int i = 0; i < v->bays; i++) {
@@ -293,6 +305,15 @@ static const char *run(const char *what, int slot, int seconds, const char *as, 
     else if (!strcmp(what, "locate")) ok = shelf_do(SHELF_LOCATE, slot, seconds < 0 ? 0 : seconds > 240 ? 240 : seconds);
     else if (!strcmp(what, "identify")) ok = shelf_do(SHELF_BLINK, slot, seconds < 0 ? 0 : seconds > 240 ? 240 : seconds);
     else if (!strcmp(what, "color")) ok = shelf_do(SHELF_COLOR, slot, 0);
+    else if (!strcmp(what, "tof")) {        // as: "look", "reset" or a register and its value, "04=07"
+        unsigned r = 0, x = 0;
+        int n = 0;
+        bool set = sscanf(as, "%2x=%2x%n", &r, &x, &n) == 2 && !as[n];
+        bool light = sscanf(as, "light%2x/%2x%n", &r, &x, &n) == 2 && !as[n];      // its color sensor: how, and by what. The log says
+        if (light) return shelf_tof(slot, SP_TOF_LIGHT, (int)r, (int)x) ? NULL : "Busy. Try again.";
+        if (!set && strcmp(as, "look") && strcmp(as, "reset")) return "Look, reset, or a register and its value?";
+        ok = shelf_tof(slot, set ? SP_TOF_SET : !strcmp(as, "look") ? SP_TOF_LOOK : SP_TOF_RESET, (int)r, (int)x);
+    }
     else if (!strcmp(what, "emptylight")) {
         int v[3], n = 0;
         if (sscanf(as, "%d,%d,%d%n", &v[0], &v[1], &v[2], &n) != 3 || as[n]) return "Its red, green and blue?";

@@ -89,6 +89,21 @@ static bool place(slot_map_t *m, uint32_t now)
     return changed;
 }
 
+// The slot just filled and nothing in the bay answers that could be in it: the tag that rolled past is.
+static void rolled_in(slot_map_t *m, int slot, uint32_t now)
+{
+    if (!m->roll_len || now - m->roll_at > SM_ROLL_MS || holder(m, slot, false) || sm_unplaced(m)) return;
+    for (int i = 0; i < SM_TAGS; i++) {
+        if (m->tag[i].used) continue;
+        m->tag[i] = (sm_tag_t){.used = true, .len = m->roll_len, .slot = (int8_t)slot, .seen = now};
+        memcpy(m->tag[i].uid, m->roll, 8);
+        memcpy(m->was[slot], m->roll, 8);
+        m->was_len[slot] = m->roll_len;
+        break;
+    }
+    m->roll_len = 0;
+}
+
 bool sm_slot(slot_map_t *m, int slot, bool occupied, uint32_t now)
 {
     if (slot < 0 || slot > 1) return false;
@@ -115,6 +130,7 @@ bool sm_slot(slot_map_t *m, int slot, bool occupied, uint32_t now)
             memcpy(m->was[slot], t->uid, 8);
             m->was_len[slot] = t->len;
         }
+        if (!first) rolled_in(m, slot, now);
     }
     else {
         m->emptied[slot] = now;
@@ -131,6 +147,7 @@ bool sm_tag(slot_map_t *m, const uint8_t *uid, uint8_t len, uint32_t now)
 {
     if (len == 0 || len > 8) return false;
     sm_tag_t *t = find(m, uid, len);
+    if (m->roll_len == len && !memcmp(m->roll, uid, len)) m->roll_len = 0;
     if (t) {
         if (t->present) return false;
         t->present = true;                                 // it stopped answering for a while
@@ -156,7 +173,13 @@ bool sm_gone(slot_map_t *m, const uint8_t *uid, uint8_t len, uint32_t now)
     t->present = false;
     // Its slot is still full: the spool is there and the tag is only hard to read.
     if (t->slot >= 0 && m->occ[t->slot]) return false;
-    if (t->slot < 0) m->left = now;
+    if (t->slot < 0) {
+        m->left = now;
+        // Not when a slot emptied meanwhile: then it was on its way out.
+        bool out = false;
+        for (int s = 0; s < 2; s++) out |= m->emptied[s] && (int32_t)(m->emptied[s] - t->seen) >= 0;
+        if (!out) { memcpy(m->roll, t->uid, 8); m->roll_len = t->len; m->roll_at = now; }
+    }
     memset(t, 0, sizeof(*t));
     place(m, now);
     return true;
@@ -166,6 +189,7 @@ void sm_drop(slot_map_t *m, const uint8_t *uid, uint8_t len, uint32_t now)
 {
     sm_tag_t *t = find(m, uid, len);
     if (t) memset(t, 0, sizeof(*t));
+    if (m->roll_len == len && !memcmp(m->roll, uid, len)) m->roll_len = 0;
     for (int s = 0; s < 2; s++) if (m->was_len[s] == len && !memcmp(m->was[s], uid, len)) m->was_len[s] = 0;
     place(m, now);
 }

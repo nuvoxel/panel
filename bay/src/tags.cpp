@@ -25,15 +25,20 @@ static PN5180ISO15693 V(PIN_NFC_NSS, PIN_NFC_BUSY, PIN_NFC_RST, &SPI);
 
 enum Step : uint8_t { ASK, WAIT, READ, DONE };
 struct Tag {
-    bool used; uint8_t type, len, uid[8], sak, misses, tries, set; bool again; Step step; uint32_t asked;
+    bool used; uint8_t type, len, uid[8], sak, misses, tries, set, ear; bool again; Step step; uint32_t asked;
 };
 static Tag s_tag[MAX_TAGS];
 static bool s_ok, s_rescan;
 static uint16_t s_nf[SP_NFC_COUNTS];
 static uint32_t s_load_sum;
-// The chip's own gain and threshold are for NXP's small antenna. With this loop they take noise for answers: a tag that
-// answered 0 to 3 times in 100 answers over 90 times with these (measured in a full rack, 2026-12-31).
-static uint8_t s_tune[SP_TUNES] = {2, 2, 7, SP_TUNE_AS_IS};
+// The chip's own gain and threshold are for NXP's small antenna: with this loop they take noise for answers. And no one
+// setting hears every tag. Of 48 calls in a full rack (2026-12-31) stickers answered 48 with the first of these and 39 with
+// the second; Bambu's own, which sit at the loop's edge, 0 and 37. So both are used, and a tag keeps the one it answers to.
+static const uint8_t EARS[2][SP_TUNES] = {{0, 2, 7, SP_TUNE_AS_IS}, {2, 3, 5, SP_TUNE_AS_IS}};
+static uint8_t s_tune[SP_TUNES];           // for trying others out
+static bool s_tuned;                       // with s_tune and nothing else
+static int s_ear = -1;                     // which one the reader is set to; -1 neither
+static void listen(int ear);
 static bool s_signal;
 static uint8_t s_msg[SP_MSG_MAX];
 
@@ -53,7 +58,12 @@ bool tags_ok() { return s_ok; }
 int tags_count() { int n = 0; for (auto &t : s_tag) n += t.used; return n; }
 void tags_rescan() { s_rescan = true; }
 void tags_signal() { s_signal = true; }
-void tags_tune(const uint8_t *t) { memcpy(s_tune, t, SP_TUNES); }
+void tags_tune(const uint8_t *t)
+{
+    memcpy(s_tune, t, SP_TUNES);
+    s_tuned = false;
+    for (int i = 0; i < SP_TUNES; i++) s_tuned |= t[i] != SP_TUNE_AS_IS;
+}
 void tags_resend(const uint8_t *id7) { for (auto &t : s_tag) if (t.used && (!id7 || !memcmp(t.uid, id7, 7))) t.again = true; }
 
 // ── ISO 14443A, one frame at a time ──────────────────────────────────────────
@@ -126,10 +136,21 @@ static bool pick_(const Tag &t, uint8_t *sak)
 
 static bool pick(const Tag &t, uint8_t *sak = nullptr)
 {
+    listen(t.ear);
     s_nf[NF_PICKS]++;
     bool ok = pick_(t, sak);
     s_nf[NF_PICKED] += ok;
     return ok;
+}
+// Twice with what it answered to last, then twice with the other.
+static bool pick_either(Tag &t)
+{
+    for (int k = 0; k < 4 && !PN5180::failStage; k++) {
+        if (k == 2) t.ear ^= 1;
+        if (pick(t)) return true;
+    }
+    t.ear ^= 1;
+    return false;
 }
 
 struct Level { uint8_t sel; const uint8_t *before; };
@@ -191,13 +212,13 @@ static void text_uid(const Tag &t, char out[17])
     for (int i = 0; i < t.len; i++) snprintf(out + i * 2, 3, "%02X", t.uid[i]);
 }
 
-static void found(uint8_t type, const uint8_t *uid, uint8_t len, uint8_t sak)
+static void found(uint8_t type, const uint8_t *uid, uint8_t len, uint8_t sak, uint8_t ear = 0)
 {
     for (auto &t : s_tag) if (t.used && t.len == len && !memcmp(t.uid, uid, len)) { t.misses = 0; return; }
     for (auto &t : s_tag) {
         if (t.used) continue;
         t = {};
-        t.used = true; t.type = type; t.len = len; t.sak = sak;
+        t.used = true; t.type = type; t.len = len; t.sak = sak; t.ear = ear;
         memcpy(t.uid, uid, len);
         // The server derives keys from a 4-byte UID. Others read with the default key.
         t.step = first_step(t);
@@ -218,8 +239,9 @@ static void missed(Tag &t)
     t.used = false;
 }
 
-static void find_a()
+static void find_a(uint8_t ear)
 {
+    listen(ear);
     uint8_t first[MAX_TAGS][8];
     Level l1 = {0x93, nullptr};
     int n = ac_find(ask_a, &l1, 32, first, MAX_TAGS, 70);
@@ -230,13 +252,14 @@ static void find_a()
         if (longer) { Level l2 = {0x95, first[i]}; m = ac_find(ask_a, &l2, 32, last, MAX_TAGS, 70); }
         for (int k = 0; k < m; k++) {
             Tag t = {};
+            t.ear = ear;
             t.len = longer ? 7 : 4;
             if (longer) { memcpy(t.uid, first[i] + 1, 3); memcpy(t.uid + 3, last[k], 4); }
             else memcpy(t.uid, first[i], 4);
             uint8_t sak;
             if (!pick(t, &sak)) continue;  // not really there
             sleep_tag();
-            found(sak & 0x08 ? SP_TAG_MIFARE_CLASSIC : SP_TAG_NTAG, t.uid, t.len, sak);
+            found(sak & 0x08 ? SP_TAG_MIFARE_CLASSIC : SP_TAG_NTAG, t.uid, t.len, sak, ear);
         }
     }
 }
@@ -305,7 +328,7 @@ static bool read_classic(Tag &t, bool have_keys)
         for (int s = 0; s < 16; s++) {
             if (ok & (1u << s)) continue;
             if (PN5180::failStage || (!have_keys && !n && s >= 4)) break;
-            for (int k = 0; k < 3 && !picked; k++) picked = pick(t);
+            if (!picked) picked = pick_either(t);
             if (!picked) break;
             bool in = auth(t, (uint8_t)(s * 4), have_keys ? s_keys + s * 6 : DEFAULT_KEY);
             if (!in && have_keys && plain && (picked = pick(t))) in = auth(t, (uint8_t)(s * 4), DEFAULT_KEY);
@@ -385,6 +408,7 @@ static bool read_v(const Tag &t)
 static void after_read(Tag &t, bool ok)
 {
     if (!ok && PN5180::failStage) return;  // the reader's fault: not a try
+    if (!ok) t.ear ^= 1;
     if (ok || ++t.tries >= 3) {
         if (!ok) send_tag(t, 0, 0, 0);     // its id still says which spool it is
         t.step = DONE;
@@ -510,12 +534,16 @@ static void send_counts()
 }
 // Where the chip keeps them (datasheet rev 4.3). RF_ON and loading a protocol's settings put its own back.
 static const struct { uint8_t reg, at, most; } TUNE[SP_TUNES] = {{0x22, 0, 3}, {0x22, 2, 3}, {SIGPRO_RM_CONFIG, 12, 15}, {0x27, 1, 4}};
-static void tune()
+static void listen(int ear)
 {
+    if (s_tuned) ear = 2;
+    if (s_ear == ear) return;
+    s_ear = ear;
+    const uint8_t *to = ear == 2 ? s_tune : EARS[ear];
     for (int i = 0; i < SP_TUNES; i++) {
-        if (s_tune[i] > TUNE[i].most) continue;
+        if (to[i] > TUNE[i].most) continue;
         // POWER is two bits and, above them, one that overrules them.
-        uint32_t mask = i == SP_TUNE_POWER ? 7 : TUNE[i].most, v = s_tune[i];
+        uint32_t mask = i == SP_TUNE_POWER ? 7 : TUNE[i].most, v = to[i];
         A.writeRegisterWithAndMask(TUNE[i].reg, ~(mask << TUNE[i].at));
         if (v) A.writeRegisterWithOrMask(TUNE[i].reg, v << TUNE[i].at);
     }
@@ -556,7 +584,8 @@ void tags_poll()
     look_for_others();
     s_crc = s_align = -1;
     if (!A.setupRF()) { failed("field A did not come on"); return; }
-    tune();
+    s_ear = -1;                            // its field coming on put the chip's own back
+    listen(0);
     delay(6);
     uint32_t rf;                           // bits 9:0, the AGC: how much what is near loads the antenna
     if (say && A.readRegister(RF_STATUS, &rf)) logf("antenna load %d, gear %d", (int)(rf & 0x3FF), (int)(rf >> 20 & 15));
@@ -571,12 +600,13 @@ void tags_poll()
     s_nf[NF_NOISE] += noisy();
     for (auto &t : s_tag) {
         if (!t.used || t.type == SP_TAG_ISO15693) continue;
-        bool there = pick(t) || pick(t);
+        bool there = pick_either(t);
         sleep_tag();
         if (PN5180::failStage) break;          // the reader stopped, which says nothing about the tag
         if (there) t.misses = 0; else missed(t);
     }
-    find_a();
+    find_a(1);
+    if (!PN5180::failStage && !s_tuned) find_a(0);
     for (auto &t : s_tag) {
         if (!t.used || !t.again) continue;
         t.again = false;

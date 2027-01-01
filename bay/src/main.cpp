@@ -152,6 +152,7 @@ static void calibrate(uint8_t slot, uint8_t what)
     send_cal();
 }
 
+static int s_try[3] = {-1};                 // SP_TOF_LIGHT
 static void command(const uint8_t *d, uint8_t n, bool mine, bool picked)
 {
     switch (d[0]) {
@@ -181,6 +182,13 @@ static void command(const uint8_t *d, uint8_t n, bool mine, bool picked)
     case SP_CMD_TURN: if (n > 1) { s_turn_at = millis() | 1; s_my_turn = s_node && d[1] == s_node; } break;
     case SP_CMD_SIGNAL: tags_signal(); break;
     case SP_CMD_TUNE: if (n > SP_TUNES) tags_tune(d + 1); break;
+    case SP_CMD_TOF:
+        if (!mine || n < 3 || d[1] > 1) break;
+        if (d[2] == SP_TOF_LOOK) tof_look(d[1]);
+        else if (d[2] == SP_TOF_RESET) tof_reset(d[1]);
+        else if (d[2] == SP_TOF_LIGHT && n > 4) { s_try[0] = (int8_t)d[1]; s_try[1] = d[3]; s_try[2] = d[4]; }
+        else if (n > 4) ack(SP_CMD_TOF, tof_set(d[1], d[3], d[4]) ? SP_OK : SP_E_ARG, d[3]);
+        break;
     case SP_CMD_TEST: if (n > 2) white_test(d[1], d[2]); break;
     case SP_CMD_NO_KEYS: if (mine && n > 4) tags_no_keys(d + 1); break;
     case SP_CMD_CLONE: if (mine) s_do_clone = n > 1 && d[1] ? 1 : 0; break;
@@ -216,6 +224,7 @@ void service()
         if (ss_feed(&s_slot[i], mm)) s_state_due = true;
         tof_hurry(i, ss_leaving(&s_slot[i]));
     }
+    if (const uint8_t *t = s_node ? tof_looked() : nullptr) send_msg(SP_MSG_TOF, t, SP_TOF_LEN);
     white_poll();
     uint32_t now = millis();
     static uint32_t raw_at;
@@ -285,6 +294,16 @@ static void clone(bool force)
     ack(SP_CMD_CLONE, r, (uint8_t)e);
 }
 
+static void color_trial()
+{
+    int s = s_try[0];
+    if (s < 0) return;
+    s_try[0] = -1;
+    uint32_t l[4] = {0}, k[4] = {0};
+    bool ok = color_try(s, (uint8_t)s_try[1], s_try[2], l, k);
+    logf("light %d %02X %d %d %lu %lu %lu %lu %lu %lu %lu %lu", s, s_try[1], s_try[2], ok, l[0], l[1], l[2], l[3], k[0], k[1], k[2], k[3]);
+}
+
 static void color(int slot)
 {
     uint32_t v[4], dark[4];
@@ -328,6 +347,7 @@ void loop()
 {
     service();
     if (s_do_clone >= 0) { bool f = s_do_clone; s_do_clone = -1; clone(f); }
+    color_trial();
     if (s_do_color >= 0) { int s = s_do_color; s_do_color = -1; color(s); }
     if (s_turn_at && millis() - s_turn_at > SP_TURN_MS) s_turn_at = 0;
     if (!s_turn_at) {

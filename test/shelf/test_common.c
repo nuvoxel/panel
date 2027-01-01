@@ -167,6 +167,21 @@ static void t_map(void)
     sm_init(&m); sm_slot(&m, 0, true, t += 1000); sm_slot(&m, 1, false, t);
     sm_tag(&m, A, 4, t += 60000); CHECK(in(&m, 0, NULL)); sm_tick(&m, t += 1000); CHECK(in(&m, 0, NULL));
     sm_slot(&m, 1, true, t += 500); CHECK(in(&m, 1, A) && in(&m, 0, NULL));
+    // Rolled past the antenna and silent at rest, and gone before the distance settled: it is still the one that went in.
+    { slot_map_t k; uint32_t u = 1000; sm_init(&k); sm_slot(&k, 0, false, u); sm_slot(&k, 1, false, u);
+      sm_tag(&k, A, 4, u += 60000); sm_gone(&k, A, 4, u += 1600); sm_slot(&k, 1, true, u += 900); CHECK(in(&k, 1, A) && in(&k, 0, NULL)); sm_tick(&k, u += 60000); CHECK(in(&k, 1, A));
+      // The same with another spool beside it. And once: the next one without a tag is not it again.
+      sm_tag(&k, B, 4, u += 60000); sm_gone(&k, B, 4, u += 1600); sm_slot(&k, 0, true, u += 900); CHECK(in(&k, 0, B) && in(&k, 1, A));
+      sm_slot(&k, 0, false, u += 9000); CHECK(in(&k, 0, NULL)); sm_slot(&k, 0, true, u += 1000); CHECK(in(&k, 0, NULL) && in(&k, 1, A));
+      // Too long ago, or another one answers now.
+      sm_slot(&k, 0, false, u += 9000); sm_tag(&k, B, 4, u += 9000); sm_gone(&k, B, 4, u += 1600); sm_slot(&k, 0, true, u += 9000); CHECK(in(&k, 0, NULL));
+      sm_slot(&k, 0, false, u += 9000); sm_tag(&k, B, 4, u += 9000); sm_gone(&k, B, 4, u += 1600); sm_tag(&k, A2, 4, u += 500); sm_slot(&k, 0, true, u += 500); CHECK(in(&k, 0, A2));
+      // Heard on its way out, from a slot nobody knew what was in: what goes in next is another spool.
+      sm_init(&k); sm_slot(&k, 0, true, u); sm_slot(&k, 1, false, u); sm_tag(&k, A, 4, u += 60000); sm_slot(&k, 0, false, u += 500); sm_gone(&k, A, 4, u += 1600); sm_slot(&k, 0, true, u += 1500); CHECK(in(&k, 0, NULL));
+      // And the one that left its own slot.
+      sm_init(&k); sm_slot(&k, 0, false, u); sm_slot(&k, 1, false, u); sm_slot(&k, 0, true, u += 60000); sm_tag(&k, A, 4, u += 300); sm_slot(&k, 0, false, u += 60000); sm_gone(&k, A, 4, u += 1600); sm_slot(&k, 0, true, u += 1500); CHECK(in(&k, 0, NULL));
+      // It is in another bay by now.
+      sm_init(&k); sm_slot(&k, 0, false, u); sm_slot(&k, 1, false, u); sm_tag(&k, A, 4, u += 60000); sm_gone(&k, A, 4, u += 1600); sm_drop(&k, A, 4, u += 100); sm_slot(&k, 0, true, u += 900); CHECK(in(&k, 0, NULL)); }
     // Only carried past. And one that stays is slot 0's after all.
     sm_slot(&m, 1, false, t += 60000); sm_gone(&m, A, 4, t += 1500); sm_tag(&m, B, 4, t += 60000); sm_gone(&m, B, 4, t += 2000); sm_tick(&m, t += 9000); CHECK(in(&m, 0, NULL));
     sm_tag(&m, B, 4, t += 1000); CHECK(sm_tick(&m, t += 3500)); CHECK(in(&m, 0, B));

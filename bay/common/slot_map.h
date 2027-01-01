@@ -11,6 +11,7 @@ extern "C" {
 #define SM_FILL_MS     30000   // a tag seen this soon after a slot was filled belongs to it
 #define SM_PASS_MS     3000    // a spool carried past the antenna answers for less than this
 #define SM_QUIET_MS    10000   // a tag read on the way in can be silent at rest. Another one answering this long, with no other full slot, took its place
+#define SM_ROLL_MS     5000    // a tag heard only on the way in, silent before its slot filled, belongs to the slot that fills this soon after
 #define SM_WRONG_MS    5000    // a tag still answering this long after its slot emptied was put in the wrong one
 
 typedef struct {
@@ -25,6 +26,8 @@ typedef struct {
     sm_tag_t tag[SM_TAGS];
     uint32_t began;                   // when both slots were first heard of
     uint32_t left;                    // when a tag whose slot was not known last went away
+    uint8_t  roll[8], roll_len;       // heard and gone again without a slot, and when
+    uint32_t roll_at;
     uint8_t  was[2][8], was_len[2];   // the tag each slot held when it was last saved
 } slot_map_t;
 
