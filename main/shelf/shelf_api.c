@@ -82,6 +82,28 @@ static esp_err_t h_get(httpd_req_t *req)
         cJSON_AddBoolToObject(j, "last", b->flags & SP_S_LAST);
         cJSON_AddNumberToObject(j, "tags", b->tags);
         cJSON_AddBoolToObject(j, "tagInEitherSlot", b->unplaced);
+        if (b->counted) {
+            static const char *const k[SP_NFC_COUNTS] = {"rounds", "loadMin", "loadAvg", "loadMax", "looks", "otherField", "noise", "picks", "picked", "garbled", "auths", "authOk", "blocks", "blocksOk", "faults"};
+            cJSON *n = cJSON_AddObjectToObject(j, "nfc");
+            for (int x = 0; x < SP_NFC_COUNTS; x++) cJSON_AddNumberToObject(n, k[x], b->nfc[x]);
+        }
+        if (b->signaled) {
+            static const char *const k[SP_TUNES] = {"gain", "filter", "level", "power"};
+            const uint8_t *q = b->signal + SP_TUNES;
+            cJSON *n = cJSON_AddObjectToObject(j, "signal");
+            cJSON_AddNumberToObject(n, "count", b->signals);
+            for (int x = 0; x < SP_TUNES; x++) cJSON_AddNumberToObject(n, k[x], b->signal[x]);
+            cJSON_AddNumberToObject(n, "load", q[0] | q[1] << 8);
+            cJSON_AddNumberToObject(n, "of", SP_SIGNAL_N);
+            cJSON_AddNumberToObject(n, "noise", q[2]);
+            cJSON_AddNumberToObject(n, "answered", q[3]);
+            cJSON *g = cJSON_AddObjectToObject(n, "tags");
+            for (const uint8_t *p = q + 4; p < b->signal + SP_SIGNAL_LEN; p += 5) {
+                if (!(p[0] | p[1] | p[2] | p[3])) continue;
+                snprintf(t, sizeof(t), "%02X%02X%02X%02X", p[0], p[1], p[2], p[3]);
+                cJSON_AddNumberToObject(g, t, p[4]);
+            }
+        }
         for (int s = 0; s < 2; s++) {
             const shelf_slot_t *k = &v->slot[i * 2 + s];
             j = cJSON_CreateObject();
@@ -99,6 +121,12 @@ static esp_err_t h_get(httpd_req_t *req)
                 cJSON *l = cJSON_AddObjectToObject(j, "light");
                 static const char *const c[4] = {"r", "g", "b", "ir"};
                 for (int n = 0; n < 4; n++) cJSON_AddNumberToObject(l, c[n], k->light[n]);
+            }
+            if (v->testing) {
+                cJSON *l = cJSON_AddArrayToObject(j, "raw");
+                for (int n = 0; n < 3; n++) cJSON_AddItemToArray(l, cJSON_CreateNumber(k->raw[n]));
+                l = cJSON_AddArrayToObject(j, "dark");
+                for (int n = 0; n < 4; n++) cJSON_AddItemToArray(l, cJSON_CreateNumber(k->dark[n]));
             }
             if (k->has_color) { snprintf(t, sizeof(t), "#%02x%02x%02x", k->r, k->g, k->b); cJSON_AddStringToObject(j, "color", t); }
             if (k->plain) cJSON_AddBoolToObject(j, "noTag", true);
@@ -221,7 +249,24 @@ static const char *run(const char *what, int slot, int seconds, const char *as, 
 {
     bool ok;
     if (!strcmp(what, "rescan")) ok = shelf_do(SHELF_RESCAN, 0, 0);
-    else if (!strcmp(what, "find")) ok = shelf_do(SHELF_ENUMERATE, 0, 0);
+    else if (!strcmp(what, "readers")) {    // as: "all", "turns" or the number of the only bay to read
+        int n = atoi(as);
+        if (strcmp(as, "all") && strcmp(as, "turns") && (n < 1 || n > BAYS_MAX)) return "All, turns, or the number of a bay?";
+        ok = shelf_do(SHELF_READERS, 0, !strcmp(as, "all") ? 0 : !strcmp(as, "turns") ? 1 : 1 + n);
+    } else if (!strcmp(what, "signal")) ok = shelf_do(SHELF_SIGNAL, 0, 0);
+    else if (!strcmp(what, "tune")) {       // as: four hex digits, gain filter level power, f: the chip's own. slot: the bay, 0 all
+        char *end;
+        unsigned long n = strtoul(as, &end, 16);
+        if (strlen(as) != 4 || *end || slot < 0 || slot > BAYS_MAX) return "Four hex digits: gain, filter, level, power.";
+        ok = shelf_do(SHELF_TUNE, slot, (int)n);
+    } else if (!strcmp(what, "tape")) {
+        if (strcmp(as, "30") && strcmp(as, "60")) return "How many LEDs in a meter, 30 or 60?";
+        ok = shelf_do(SHELF_TAPE, 0, atoi(as));
+    } else if (!strcmp(what, "forget")) ok = shelf_do(SHELF_FORGET, 0, 0);
+    else if (!strcmp(what, "test")) {       // as: "white", "tape", both or neither
+        int n = seconds < 0 ? 0 : seconds > 240 ? 240 : seconds;
+        ok = shelf_do(SHELF_TEST, 0, n | (strstr(as, "white") ? 256 : 0) | (strstr(as, "tape") ? 512 : 0));
+    } else if (!strcmp(what, "find")) ok = shelf_do(SHELF_ENUMERATE, 0, 0);
     else if (!strcmp(what, "across")) {
         int n = atoi(as);
         shelf_view_t *v = view();

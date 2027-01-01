@@ -16,6 +16,9 @@ static led_strip_handle_t s_strip;
 static portMUX_TYPE       s_mux = portMUX_INITIALIZER_UNLOCKED;
 static halo_pattern_t     s_pat = HALO_CHASE;
 static halo_rgb_t         s_a = {0, 0, 255}, s_b = {0, 0, 0};
+static bool               s_shelf;            // halo_shelf's is shown, not s_pat
+static halo_pattern_t     s_sh_pat;
+static halo_rgb_t         s_sh_a;
 static uint8_t            s_bright = 60;
 static halo_rgb_t         s_sw_c;
 static TickType_t         s_sw_start, s_sw_len;   // s_sw_len == 0: no sweep
@@ -95,7 +98,7 @@ static void halo_task(void *arg)
         halo_pattern_t p; halo_rgb_t a, b, sc;
         TickType_t s0, sl, now = xTaskGetTickCount();
         taskENTER_CRITICAL(&s_mux);
-        p = s_pat; a = s_a; b = s_b;
+        p = s_shelf ? s_sh_pat : s_pat; a = s_shelf ? s_sh_a : s_a; b = s_b;
         sc = s_sw_c; s0 = s_sw_start; sl = s_sw_len;
         if (sl && now - s0 >= sl) s_sw_len = sl = 0;
         taskEXIT_CRITICAL(&s_mux);
@@ -137,6 +140,13 @@ void halo_show(halo_pattern_t p, halo_rgb_t a, halo_rgb_t b)
     taskEXIT_CRITICAL(&s_mux);
 }
 
+void halo_shelf(bool on, halo_pattern_t p, halo_rgb_t a)
+{
+    taskENTER_CRITICAL(&s_mux);
+    s_shelf = on; s_sh_pat = p; s_sh_a = a;
+    taskEXIT_CRITICAL(&s_mux);
+}
+
 void halo_sweep(halo_rgb_t c, uint32_t ms)
 {
     TickType_t len = pdMS_TO_TICKS(ms);
@@ -149,8 +159,8 @@ void halo_sweep(halo_rgb_t c, uint32_t ms)
 void halo_get(halo_pattern_t *p, halo_rgb_t *a, halo_rgb_t *b, uint8_t *brightness)
 {
     taskENTER_CRITICAL(&s_mux);
-    if (p) *p = s_pat;
-    if (a) *a = s_a;
+    if (p) *p = s_shelf ? s_sh_pat : s_pat;
+    if (a) *a = s_shelf ? s_sh_a : s_a;
     if (b) *b = s_b;
     if (brightness) *brightness = s_bright;
     taskEXIT_CRITICAL(&s_mux);

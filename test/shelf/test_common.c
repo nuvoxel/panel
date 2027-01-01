@@ -108,7 +108,13 @@ static void t_sense(void)
     CHECK(ss_init(&s, &c)); feed(&s, 58, 5); CHECK(s.known && !s.occupied); feed(&s, 22, 5); CHECK(s.occupied);
     ss_cal_t bad = {.empty_mm = 30, .full_mm = 28}; CHECK(!ss_init(&s, &bad));
     ss_cal_t far = {.empty_mm = SS_NONE, .full_mm = 90}; CHECK(ss_init(&s, &far));
-    feed(&s, 92, 5); CHECK(s.occupied); feed(&s, SS_NONE, 5); CHECK(!s.occupied);
+    feed(&s, 92, 5); CHECK(s.occupied); feed(&s, SS_NONE, SS_SAMPLES_NONE - 1); CHECK(s.occupied); feed(&s, SS_NONE, 1); CHECK(!s.occupied);
+    // A dark spool now and then gives nothing back; one taken out reads far away, and that is quick.
+    ss_init(&s, NULL); feed(&s, 80, 5); CHECK(s.occupied);
+    for (int i = 0; i < 20; i++) { feed(&s, SS_NONE, 15); feed(&s, 80, 1); CHECK(s.occupied); }
+    feed(&s, SS_NONE, 3); feed(&s, 280, SS_SAMPLES); CHECK(!s.occupied);
+    // An empty slot that reads 140 for a moment stays empty; a spool at 140 takes longer to count than one near.
+    feed(&s, 140, SS_SAMPLES_FAR - 1); CHECK(!s.occupied); feed(&s, 210, 1); feed(&s, 140, SS_SAMPLES_FAR); CHECK(s.occupied);
 
     // What other slots were taught, for one nobody taught.
     ss_cal_t o, none[2] = {{0, 0}, {900, 0}}; CHECK(!ss_learn(none, 2, &o));
@@ -168,6 +174,23 @@ static void t_map(void)
     sm_init(&m); sm_slot(&m, 0, false, t += 1000); sm_slot(&m, 1, true, t); sm_slot(&m, 1, false, t += 60000);
     sm_slot(&m, 0, true, t += 500); sm_tag(&m, B, 4, t += 300); CHECK(in(&m, 0, B));
     // The same after a restart, when it knew.
+    // Read on its way in, then silent. The next spool's tag passes by: it is not in the first one's slot, however long ago that filled.
+    sm_init(&m); sm_slot(&m, 0, false, t += 1000); sm_slot(&m, 1, false, t);
+    sm_slot(&m, 0, true, t += 1000); sm_tag(&m, A, 4, t += 300); CHECK(in(&m, 0, A)); sm_gone(&m, A, 4, t += 2000); CHECK(in(&m, 0, A));
+    sm_tag(&m, B, 4, t += 4000); CHECK(in(&m, 0, A)); sm_tick(&m, t += 900); CHECK(in(&m, 0, A)); sm_slot(&m, 1, true, t += 100); CHECK(in(&m, 0, A) && in(&m, 1, B));
+    sm_gone(&m, B, 4, t += 2000); sm_tick(&m, t += 60000); CHECK(in(&m, 0, A) && in(&m, 1, B));
+    // Both silent: the other side of one of them answering changes nothing.
+    sm_tag(&m, A2, 4, t += 1000); sm_tick(&m, t += 30000); CHECK(in(&m, 0, A) && in(&m, 1, B)); sm_gone(&m, A2, 4, t += 1000);
+    // One goes, and comes back.
+    sm_slot(&m, 1, false, t += 1000); CHECK(in(&m, 1, NULL) && in(&m, 0, A)); sm_tag(&m, B, 4, t += 5000); sm_slot(&m, 1, true, t += 500); CHECK(in(&m, 1, B) && in(&m, 0, A));
+    // The other slot empty, and a tag that stays: the spool was changed and the sensor missed it.
+    sm_slot(&m, 1, false, t += 9000); sm_gone(&m, B, 4, t += 1500); sm_tag(&m, A2, 4, t += 9000); sm_tick(&m, t += 9000); CHECK(in(&m, 0, A)); sm_tick(&m, t += 1500); CHECK(in(&m, 0, A2));
+    // The first spool has no tag, and was put in a while before.
+    sm_init(&m); sm_slot(&m, 0, false, t += 1000); sm_slot(&m, 1, false, t); sm_slot(&m, 0, true, t += 1000);
+    sm_tag(&m, B, 4, t += 7000); sm_slot(&m, 1, true, t += 800); CHECK(in(&m, 1, B) && in(&m, 0, NULL));
+    // After a restart a silent one is still there, and one whose slot is empty is not.
+    sm_init(&m); sm_remember(&m, 0, A, 4); sm_remember(&m, 1, B, 4); sm_slot(&m, 0, true, t += 1000); sm_slot(&m, 1, false, t);
+    CHECK(in(&m, 0, A) && in(&m, 1, NULL)); sm_tag(&m, A, 4, t += 500); CHECK(in(&m, 0, A) && !sm_unplaced(&m));
     sm_init(&m); sm_remember(&m, 0, B, 4); sm_remember(&m, 1, A, 4);
     sm_slot(&m, 0, true, t); sm_slot(&m, 1, true, t); sm_tag(&m, A, 4, t += 100); sm_tag(&m, B, 4, t += 100);
     CHECK(in(&m, 0, B) && in(&m, 1, A));

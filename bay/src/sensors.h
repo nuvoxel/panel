@@ -14,5 +14,8 @@ void white_blink(uint8_t slots, uint8_t seconds);
 void white_poll();                         // call often
 void white_off();                          // now, until the next white_poll
 bool white_blinking(bool *lit);
-// Lit minus unlit: r, g, b, ir. Takes about half a second.
-bool color_read(int slot, uint32_t rgbi[4]);
+// For trying the sensors out: hold the white lights lit, and read distances all the same.
+void white_test(uint8_t slots, uint8_t seconds);
+bool white_testing();
+// Lit minus unlit: r, g, b, ir. Takes about half a second. dark: what it read unlit.
+bool color_read(int slot, uint32_t rgbi[4], uint32_t dark[4]);

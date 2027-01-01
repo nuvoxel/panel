@@ -29,6 +29,12 @@ struct Tag {
 };
 static Tag s_tag[MAX_TAGS];
 static bool s_ok, s_rescan;
+static uint16_t s_nf[SP_NFC_COUNTS];
+static uint32_t s_load_sum;
+// The chip's own gain and threshold are for NXP's small antenna. With this loop they take noise for answers: a tag that
+// answered 0 to 3 times in 100 answers over 90 times with these (measured in a full rack, 2026-12-31).
+static uint8_t s_tune[SP_TUNES] = {2, 2, 7, SP_TUNE_AS_IS};
+static bool s_signal;
 static uint8_t s_msg[SP_MSG_MAX];
 
 // One tag's sector keys at a time, as they come from the controller.
@@ -46,6 +52,8 @@ void tags_no_keys(const uint8_t uid[4]) { memcpy(s_key_uid, uid, 4); s_key_state
 bool tags_ok() { return s_ok; }
 int tags_count() { int n = 0; for (auto &t : s_tag) n += t.used; return n; }
 void tags_rescan() { s_rescan = true; }
+void tags_signal() { s_signal = true; }
+void tags_tune(const uint8_t *t) { memcpy(s_tune, t, SP_TUNES); }
 void tags_resend(const uint8_t *id7) { for (auto &t : s_tag) if (t.used && (!id7 || !memcmp(t.uid, id7, 7))) t.again = true; }
 
 // ── ISO 14443A, one frame at a time ──────────────────────────────────────────
@@ -71,7 +79,9 @@ static bool talk(PN5180 &r, const uint8_t *tx, int n, int last_bits, int ms, uin
     if (!r.sendData(tx, n, (uint8_t)last_bits)) return false;
     // RX_STATUS keeps the last answer until the next one starts, so wait for this one's end.
     if (!r.waitIRQ(RX_IRQ_STAT, ms)) return false;
-    return r.readRegister(RX_STATUS, status);
+    if (!r.readRegister(RX_STATUS, status)) return false;
+    if (*status & (RX_DATA_INTEGRITY_ERROR | RX_PROTOCOL_ERROR)) s_nf[NF_BAD]++;
+    return true;
 }
 
 static void sleep_tag()                    // HLTA: a picked tag sleeps, one half picked starts over
@@ -101,7 +111,7 @@ static bool pick_level(uint8_t sel, const uint8_t id[4], uint8_t *sak)
     return A.readData(1, sak);
 }
 
-static bool pick(const Tag &t, uint8_t *sak = nullptr)
+static bool pick_(const Tag &t, uint8_t *sak)
 {
     uint8_t s = 0;
     if (!wake(true)) return false;
@@ -112,6 +122,14 @@ static bool pick(const Tag &t, uint8_t *sak = nullptr)
     }
     if (sak) *sak = s;
     return true;
+}
+
+static bool pick(const Tag &t, uint8_t *sak = nullptr)
+{
+    s_nf[NF_PICKS]++;
+    bool ok = pick_(t, sak);
+    s_nf[NF_PICKED] += ok;
+    return ok;
 }
 
 struct Level { uint8_t sel; const uint8_t *before; };
@@ -230,7 +248,10 @@ static const uint8_t DEFAULT_KEY[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 static bool auth(const Tag &t, uint8_t block, const uint8_t *key)
 {
     service();
-    return A.mifareAuthenticate(block, 0x60, key, t.uid + (t.len == 7 ? 3 : 0), 4);
+    bool ok = A.mifareAuthenticate(block, 0x60, key, t.uid + (t.len == 7 ? 3 : 0), 4);
+    s_nf[NF_AUTHS]++;
+    s_nf[NF_AUTHED] += ok;
+    return ok;
 }
 
 static void send_tag(const Tag &t, uint8_t units, uint16_t ok, uint16_t bytes)
@@ -248,18 +269,32 @@ static void send_tag(const Tag &t, uint8_t units, uint16_t ok, uint16_t bytes)
 // An answer now and then gets lost, more so with two spools in: ask again before starting over.
 static bool read_block(uint8_t block, uint8_t *to)
 {
-    for (int k = 0; k < 3 && !PN5180::failStage; k++) if (A.mifareBlockRead(block, to)) return true;
+    for (int k = 0; k < 3 && !PN5180::failStage; k++) {
+        s_nf[NF_BLOCKS]++;
+        if (A.mifareBlockRead(block, to)) { s_nf[NF_BLOCKS_OK]++; return true; }
+    }
     return false;
 }
 
 // Goes round the sectors still missing until all are in or the time is up.
 // Without keys four sectors are tried: when none opens, the maker locked it all.
-static bool read_classic(const Tag &t, bool have_keys)
+// What was read of a tag that is hard to read, so that the next try goes on from there. One tag's: there is
+// no memory for more. Dropped once it is whole, and after a while, as somebody may write to the tag.
+#define KEPT_MS 300000
+static struct { uint8_t uid[8], len; uint16_t ok; uint32_t at; uint8_t data[768]; } s_kept;
+
+static bool read_classic(Tag &t, bool have_keys)
 {
     uint8_t *data = s_msg + SP_TAG_HDR;
     memset(data, 0, 768);
     uint16_t ok = 0;
     uint8_t n = 0;
+    if (s_kept.ok && s_kept.len == t.len && !memcmp(s_kept.uid, t.uid, t.len) && millis() - s_kept.at < KEPT_MS) {
+        ok = s_kept.ok;
+        memcpy(data, s_kept.data, 768);
+        for (int s = 0; s < 16; s++) n += ok >> s & 1;
+    }
+    const uint8_t had = n;
     uint32_t start = millis();
     for (int pass = 0; n < 16 && millis() - start < READ_MS; pass++) {
         if (!n && pass >= (have_keys ? 4 : 1)) break;      // nothing at all: locked, or the wrong keys
@@ -280,8 +315,17 @@ static bool read_classic(const Tag &t, bool have_keys)
         }
         if (PN5180::failStage) break;
     }
-    if (n) send_tag(t, n, ok, 768);
-    return n > 0;
+    if (n == 16 || !have_keys) { if (n == 16) s_kept.ok = 0; }
+    else if (n > had) {
+        if (!had) s_kept.at = millis();
+        s_kept.ok = ok; s_kept.len = t.len;
+        memcpy(s_kept.uid, t.uid, 8);
+        memcpy(s_kept.data, data, 768);
+        t.tries = 0;                       // it gets there bit by bit
+    }
+    // What there is may be enough to name it, so it is sent each time there is more.
+    if (n && (n > had || t.tries >= 2)) send_tag(t, n, ok, 768);
+    return n && (n == 16 || !have_keys || t.tries >= 2);
 }
 
 // After a page it does not have a tag wants picking again, and after a missed answer it may.
@@ -385,6 +429,7 @@ static void step_classic(Tag &t)
 // ── ──────────────────────────────────────────────────────────────────────────
 static void failed(const char *what)
 {
+    s_nf[NF_FAULTS]++;
     uint8_t c = PN5180::failCmd, st = PN5180::failStage;     // before asking anything more
     int busy = digitalRead(PIN_NFC_BUSY);
     uint32_t irq = 0, rf = 0;
@@ -404,6 +449,10 @@ static bool start_reader()
     if (!A.readEEprom(FIRMWARE_VERSION, fw, 2) || (fw[0] == 0 && fw[1] == 0) || (fw[0] == 0xFF && fw[1] == 0xFF)) return false;
     bool irq = A.useIRQ(PIN_NFC_IRQ) && V.useIRQ(PIN_NFC_IRQ);
     logf("PN5180 firmware %d.%d%s", fw[1], fw[0], irq ? "" : ", its IRQ line does not work");
+    // The chip's own power control, from its EEPROM (0x59, 0x5C, 0x81, 0x5F). Our antenna filter is the kind NXP says to turn it off for (AN11740, 4.2.1.3).
+    uint8_t ctl = 0, trim = 0, gears = 0, lim[4] = {0};
+    if (A.readEEprom(0x59, &ctl, 1) && A.readEEprom(0x5C, &trim, 1) && A.readEEprom(0x81, &gears, 1) && A.readEEprom(0x5F, lim, 4))
+        logf("PN5180 power control %s %02X, trim %d, %d gears, limits %d %d", ctl & 1 ? "on" : "off", ctl, (int8_t)trim, gears, lim[0] | lim[1] << 8, lim[2] | lim[3] << 8);
     return true;
 }
 
@@ -416,8 +465,82 @@ void tags_begin()
     if (!s_ok) logf("no NFC reader");
 }
 
+// Our own field is off: is another one on? Ours takes a moment to go.
+static void look_for_others()
+{
+    uint32_t rf;
+    delay(2);
+    for (int i = 0; i < 4; i++) {
+        delay(1);
+        if (!A.readRegister(RF_STATUS, &rf)) return;
+        s_nf[NF_LOOKS]++;
+        s_nf[NF_OTHER] += rf >> 16 & 1;
+    }
+}
+// Every tag is told to sleep, which none answers. What is received then is noise.
+static bool noisy()
+{
+    uint32_t irq = 0;
+    frame_setup(true, 0);
+    static const uint8_t halt[2] = {0x50, 0x00};
+    A.clearIRQStatus(0xFFFFFFFF);
+    if (!A.sendData(halt, 2, 0)) return false;
+    delay(3);
+    return A.readRegister(IRQ_STATUS, &irq) && (irq & (RX_IRQ_STAT | RX_SOF_DET_IRQ_STAT | RX_SC_DET_IRQ_STAT));
+}
+static void count_load()
+{
+    uint32_t rf;
+    if (!A.readRegister(RF_STATUS, &rf)) return;
+    uint16_t v = rf & RF_STATUS_AGC_MASK;
+    if (!s_nf[NF_ROUNDS] || v < s_nf[NF_LOAD_MIN]) s_nf[NF_LOAD_MIN] = v;
+    if (v > s_nf[NF_LOAD_MAX]) s_nf[NF_LOAD_MAX] = v;
+    s_load_sum += v;
+    s_nf[NF_ROUNDS]++;
+}
+static void send_counts()
+{
+    static uint32_t at;
+    if (millis() - at < SP_NFC_MS) return;
+    at = millis();
+    if (s_nf[NF_ROUNDS]) s_nf[NF_LOAD_AVG] = (uint16_t)(s_load_sum / s_nf[NF_ROUNDS]);
+    send_msg(SP_MSG_NFC, (const uint8_t *)s_nf, SP_NFC_LEN);
+    memset(s_nf, 0, sizeof(s_nf));
+    s_load_sum = 0;
+}
+// Where the chip keeps them (datasheet rev 4.3). RF_ON and loading a protocol's settings put its own back.
+static const struct { uint8_t reg, at, most; } TUNE[SP_TUNES] = {{0x22, 0, 3}, {0x22, 2, 3}, {SIGPRO_RM_CONFIG, 12, 15}, {0x27, 1, 4}};
+static void tune()
+{
+    for (int i = 0; i < SP_TUNES; i++) {
+        if (s_tune[i] > TUNE[i].most) continue;
+        // POWER is two bits and, above them, one that overrules them.
+        uint32_t mask = i == SP_TUNE_POWER ? 7 : TUNE[i].most, v = s_tune[i];
+        A.writeRegisterWithAndMask(TUNE[i].reg, ~(mask << TUNE[i].at));
+        if (v) A.writeRegisterWithOrMask(TUNE[i].reg, v << TUNE[i].at);
+    }
+}
+static void try_signal()
+{
+    uint8_t m[SP_SIGNAL_LEN] = {0}, *o = m + SP_TUNES;
+    uint32_t v;
+    for (int i = 0; i < SP_TUNES; i++) if (A.readRegister(TUNE[i].reg, &v)) m[i] = v >> TUNE[i].at & (i == SP_TUNE_POWER ? 7 : TUNE[i].most);
+    if (A.readRegister(RF_STATUS, &v)) { o[0] = (uint8_t)v; o[1] = v >> 8 & 3; }
+    for (int i = 0; i < SP_SIGNAL_N && !PN5180::failStage; i++) { o[2] += noisy(); o[3] += wake(true); }
+    o += 4;
+    int k = 0;
+    for (auto &t : s_tag) {
+        if (!t.used || t.type == SP_TAG_ISO15693 || k == SP_SIGNAL_TAGS) continue;
+        uint8_t *to = o + k++ * 5;
+        memcpy(to, t.uid, 4);
+        for (int i = 0; i < SP_SIGNAL_N && !PN5180::failStage; i++) to[4] += pick(t);
+    }
+    send_msg(SP_MSG_NFC, m, sizeof(m));
+}
+
 void tags_poll()
 {
+    send_counts();
     static uint32_t retry;
     static bool dead;                      // the last reset did not bring it back
     bool say = s_rescan;
@@ -430,12 +553,22 @@ void tags_poll()
         if (!s_ok) return;
     }
     A.setRF_off();
-    delay(6);
+    look_for_others();
     s_crc = s_align = -1;
     if (!A.setupRF()) { failed("field A did not come on"); return; }
+    tune();
     delay(6);
     uint32_t rf;                           // bits 9:0, the AGC: how much what is near loads the antenna
-    if (say && A.readRegister(RF_STATUS, &rf)) logf("antenna load %d", (int)(rf & 0x3FF));
+    if (say && A.readRegister(RF_STATUS, &rf)) logf("antenna load %d, gear %d", (int)(rf & 0x3FF), (int)(rf >> 20 & 15));
+    count_load();
+    if (s_signal) {
+        s_signal = false;
+        try_signal();
+        if (PN5180::failStage) { failed("stopped (signal)"); return; }
+        A.setRF_off();
+        return;
+    }
+    s_nf[NF_NOISE] += noisy();
     for (auto &t : s_tag) {
         if (!t.used || t.type == SP_TAG_ISO15693) continue;
         bool there = pick(t) || pick(t);

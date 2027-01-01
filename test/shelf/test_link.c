@@ -91,4 +91,7 @@ static void steps(void)
     see("11", TU_FREE, ""); lk_offer(&L, 1, "11", T); S.clash = 1; wait(500); CHECK(L.v.state == LK_FAILED); S.clash = 0; lk_no(&L, T); lk_no(&L, T); lk_yes(&L, T); lk_pick(&L, "a", T); CHECK(L.v.state == LK_IDLE);
 }
 
-int main(void) { reading(); steps(); printf("link: %d checks, %d failed\n", g_run, g_fail); return g_fail != 0; }
+int main(void) {
+    { uint8_t r = 0, g = 0, b = 0; clear_color("Black", &r, &g, &b); clear_color("", &r, &g, &b); clear_color("Clear Black", &r, &g, &b); CHECK(!r && !g && !b);
+      clear_color("Clear", &r, &g, &b); CHECK(r > 200 && b > 200); r = 9; g = b = 0; clear_color("Clear", &r, &g, &b); CHECK(r == 9 && !b); }
+ reading(); steps(); printf("link: %d checks, %d failed\n", g_run, g_fail); return g_fail != 0; }

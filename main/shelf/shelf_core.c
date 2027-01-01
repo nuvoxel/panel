@@ -70,7 +70,7 @@ typedef struct {
 typedef struct {
     uint32_t id, heard, mismatch;
     uint8_t  node, fw, type;                      // type: SP_TYPE_*
-    bool     online, resend;
+    bool     online, resend, missed;
     bool     off[2];
     char     label[2][16];
     sp_state_t st;
@@ -81,6 +81,11 @@ typedef struct {
     ss_cal_t cal[2];                              // what its slots were taught, as it says
     // Per slot. All but white is about the spool in it now, and forgotten when it leaves.
     uint32_t light[2][4], white[2][3];            // white[s][0] 0: not taught
+    uint32_t dark[2][4];
+    uint8_t  raw[2][3];
+    bool     counted, signaled;
+    uint16_t nfc[SP_NFC_COUNTS], signals;
+    uint8_t  signal[SP_SIGNAL_LEN];
     bool     measured[2], plain[2], plain_asked[2];
     uint8_t  plain_rgb[2][4];                     // [3]: it has a color
     uint32_t color_asked[2], white_asked[2], since[2], plain_retry[2];
@@ -103,6 +108,10 @@ static card_t       s_card[BAYS_MAX];
 static int          s_n, s_on_chain[2];
 static sp_rx_t      s_rx[SP_NODES + 1];
 static uint32_t     s_locate[SLOTS_MAX];          // until when
+static uint32_t     s_test_until;                 // SHELF_TEST, 0 off
+static bool         s_test_tape;
+static int          s_readers;                    // SHELF_READERS
+static struct { int at; uint32_t sent, since; int done, late; bool open; } s_turn;
 static bool         s_have, s_power, s_want_enum;     // s_have: there is a shelf
 static uint32_t     s_enum_at, s_tried[16];
 static int          s_tried_n;
@@ -134,6 +143,8 @@ static bool        s_changed_all;                 // more than that
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000) | 1; }
 
 static int s_across = RACK_ACROSS;
+static uint8_t s_tape = 60;
+static bool s_working;
 static rack_map_t    s_rack, *s_rack_next;                // s_rack_next: said, and not taken yet (s_mx)
 static rack_placed_t s_placed;
 static const char *sn(int slot) { static char t[8]; return slot >= 1 && slot <= s_n * 2 && s_placed.at[slot - 1][0] ? s_placed.at[slot - 1] : slot_name(slot, s_across, t); }   // the shelf's task only
@@ -339,6 +350,7 @@ static void card_load(card_t *c)
         }
         t->name[sizeof(t->name) - 1] = t->material[sizeof(t->material) - 1] = 0;
         t->has_color = k[s].has_color; t->r = k[s].r; t->g = k[s].g; t->b = k[s].b;
+        if (t->has_color) clear_color(t->info.color, &t->r, &t->g, &t->b);
         if (have_link && l[s].len == k[s].len && !memcmp(l[s].uid, k[s].uid, l[s].len) && l[s].use <= TU_CHANGING) {
             t->use = l[s].use;
             l[s].item[sizeof(l[s].item) - 1] = 0;
@@ -418,9 +430,41 @@ static void read_again(tag_t *t, uint32_t now)              // its data is gone 
     t->poor = 0;
     t->seen = now - UNREAD_MS;                              // within a second
 }
+// How well a slot can claim the tag it holds: 2, it filled as the tag turned up (*far apart); 1, it had it before a restart.
+#define CLAIM_MS 30000
+static int claim(const card_t *c, int s, const sm_tag_t *m, uint32_t *far)
+{
+    uint32_t in = c->map.filled[s], d = m->seen > in ? m->seen - in : in - m->seen;
+    *far = d;
+    return in && d <= CLAIM_MS ? 2 : m->kept ? 1 : 0;
+}
+// A tag can be heard two bays away (ISO 15693 above all), and is in one: another bay's claim to it is the better one.
+static bool elsewhere(const card_t *c, const uint8_t *uid, uint8_t len)
+{
+    int mine = -1;
+    uint32_t far = 0, d;
+    for (int s = 0; s < 2; s++) { const sm_tag_t *m = sm_in(&c->map, s); if (m && m->len == len && !memcmp(m->uid, uid, len)) mine = claim(c, s, m, &far); }
+    // Not in a slot here yet, and one was just filled: let it be placed, then compare.
+    for (int s = 0; s < 2 && mine < 0; s++) if (c->map.occ[s] && c->map.filled[s] && now_ms() - c->map.filled[s] <= CLAIM_MS && !sm_in(&c->map, s)) return false;
+    for (int i = 0; i < s_n * 2; i++) {
+        const card_t *o = &s_card[i / 2];
+        const sm_tag_t *m = o == c || !o->online || o->off[i % 2] ? NULL : sm_in(&o->map, i % 2);
+        if (!m || m->len != len || memcmp(m->uid, uid, len)) continue;
+        int theirs = claim(o, i % 2, m, &d);
+        if (theirs > mine || (theirs == 2 && mine == 2 && d + 1500 < far)) return true;
+    }
+    return false;
+}
 static bool map_tag(card_t *c, const uint8_t *uid, uint8_t len, uint32_t now)
 {
     for (int i = 0; i < c->sides; i++) if (c->side[i].len == len && !memcmp(c->side[i].b, uid, len)) return false;
+    if (c->sides < SM_TAGS && elsewhere(c, uid, len)) {
+        sm_drop(&c->map, uid, len, now);
+        tag_uid_t *u = &c->side[c->sides++];
+        *u = (tag_uid_t){.len = len};
+        memcpy(u->b, uid, len);
+        return true;
+    }
     return sm_tag(&c->map, uid, len, now);
 }
 static bool map_gone(card_t *c, const uint8_t *uid, uint8_t len, uint32_t now)
@@ -445,14 +489,17 @@ static void other_sides(card_t *c, uint32_t now)
     bool changed = false;
     for (int i = c->sides - 1; i >= 0; i--) {
         tag_uid_t u = c->side[i];
-        if (other_side_of(c, tag_find(u.b, u.len))) continue;
+        if (other_side_of(c, tag_find(u.b, u.len)) || elsewhere(c, u.b, u.len)) continue;
         c->side[i] = c->side[--c->sides];
         changed |= sm_tag(&c->map, u.b, u.len, now);
     }
     for (int k = 0; k < SM_TAGS && c->sides < SM_TAGS; k++) {
         sm_tag_t m = c->map.tag[k];
-        if (!m.used || !m.present || m.slot >= 0 || !other_side_of(c, tag_find(m.uid, m.len))) continue;
-        changed |= sm_gone(&c->map, m.uid, m.len, now);
+        bool away = m.used && elsewhere(c, m.uid, m.len);
+        if (!away && (!m.used || !m.present || m.slot >= 0 || !other_side_of(c, tag_find(m.uid, m.len)))) continue;
+        if (away) { sm_drop(&c->map, m.uid, m.len, now); changed = true; }
+        else changed |= sm_gone(&c->map, m.uid, m.len, now);
+        if (!m.present) continue;
         tag_uid_t *u = &c->side[c->sides++];
         *u = (tag_uid_t){.len = m.len};
         memcpy(u->b, m.uid, m.len);
@@ -666,16 +713,22 @@ static void publish(void)
     v->power = s_power;
     v->bays = s_n;
     v->across = s_across;
+    v->tape = s_tape;
     uint32_t id[BAYS_MAX];
     for (int i = 0; i < s_n; i++) id[i] = s_card[i].id;
     rack_place(&s_rack, id, s_n, s_across, &s_placed);
     memcpy(v->rack, s_rack.name, sizeof(v->rack));
     v->cols = s_placed.cols;
     v->cells = s_placed.cells;
+    v->testing = s_test_until && (int32_t)(s_test_until - now) > 0;
+    v->tape_lit = v->testing && s_test_tape;
     for (int i = 0; i < s_n; i++) {
         const card_t *c = &s_card[i];
         v->bay[i] = (shelf_bay_t){.online = c->online, .node = c->node, .fw = c->fw, .type = c->type, .flags = c->st.flags, .id = c->id,
-                                  .tags = c->st.tags, .unplaced = sm_unplaced(&c->map) != NULL};
+                                  .tags = c->st.tags, .unplaced = sm_unplaced(&c->map) != NULL,
+                                  .counted = c->counted, .signaled = c->signaled, .signals = c->signals};
+        memcpy(v->bay[i].nfc, c->nfc, sizeof(c->nfc));
+        memcpy(v->bay[i].signal, c->signal, sizeof(c->signal));
         for (int s = 0; s < 2; s++) {
             shelf_slot_t *o = &v->slot[i * 2 + s];
             o->sensor = c->have_st && c->st.sensors & SP_N_TOF(s);
@@ -695,6 +748,8 @@ static void publish(void)
             o->measured = c->measured[s];
             o->white_taught = c->white[s][0];
             memcpy(o->light, c->light[s], sizeof(o->light));
+            memcpy(o->dark, c->dark[s], sizeof(o->dark));
+            memcpy(o->raw, c->raw[s], sizeof(o->raw));
             const sm_tag_t *m = sm_in(&c->map, s);
             const tag_t *t = m ? tag_find(m->uid, m->len) : NULL;
             if (!t && c->plain[s] && o->state == SL_FULL) {
@@ -718,6 +773,7 @@ static void publish(void)
     xSemaphoreTake(s_mx, portMAX_DELAY);
     v->version = s_view->version;
     memcpy(v->note, s_view->note, sizeof(v->note));
+    v->working = s_working;
     if (memcmp(v, s_view, sizeof(*v))) { v->version++; *s_view = *v; }
     xSemaphoreGive(s_mx);
 }
@@ -830,6 +886,14 @@ static void on_msg(card_t *c, const sp_rx_t *r)
             c->measured[s] = true;
         }
         break;
+    case SP_MSG_RAW:
+        if (r->len == SP_RAW_LEN && d[0] == 0) memcpy(c->raw, d + 1, 6);
+        else if (r->len == SP_COLOR_LEN && d[0] == 1 && d[1] < 2) memcpy(c->dark[d[1]], d + 2, 16);
+        break;
+    case SP_MSG_NFC:
+        if (r->len == SP_NFC_LEN) { memcpy(c->nfc, d, SP_NFC_LEN); c->counted = true; }
+        else if (r->len == SP_SIGNAL_LEN) { memcpy(c->signal, d, SP_SIGNAL_LEN); c->signaled = true; c->signals++; }
+        break;
     case SP_MSG_LOG: ESP_LOGI(TAG, "bay %d: %.*s", (int)(c - s_card) + 1, r->len, (const char *)d); break;
     }
 }
@@ -907,12 +971,24 @@ static void look_at_untagged(card_t *c, int s, bool ready, int have)
     c->plain_asked[s] = cloud_ask_scan(NULL, NULL, 0, &col, c->id, (uint8_t)s);
 }
 
+static bool s_late;                                         // a board with old firmware is about: see settle()
+
+// Its sensor sees nothing at all, and its tag still answers: a dark or clear spool, not an empty slot. One taken
+// out reads as far away, and that counts at once.
+static bool held_by_tag(const card_t *c, int s)
+{
+    if (!c->map.occ[s] || c->off[s] || c->st.flags & SP_S_OCC(s) || c->st.mm[s] != SP_MM_NONE) return false;
+    const sm_tag_t *m = sm_in(&c->map, s);
+    return m && m->present;
+}
+
 static void on_frame(const bus_frame_t *f)
 {
     if (f->ext) {                                           // a card with no number
         sp_hello_t h;
         if ((f->id & ~0x00FFFFFFu) != SP_HELLO_BASE || f->len != 8) return;
         sp_hello_unpack(f->d, &h);
+        if (h.fw < SP_BAY_FW_LATCH) s_late = true;
         uint32_t since = now_ms() - s_enum_at;
         bool known = false;
         for (int i = 0; i < s_n; i++) if (s_card[i].id == h.uid) { known = true; s_card[i].resend = true; }
@@ -925,6 +1001,7 @@ static void on_frame(const bus_frame_t *f)
         s_ack.got = true; s_ack.node = node; s_ack.cmd = f->d[0]; s_ack.result = f->d[1]; s_ack.arg = f->d[2]; s_ack.fw = f->d[3];
         s_ack.id = f->d[4] | f->d[5] << 8 | f->d[6] << 16 | (uint32_t)f->d[7] << 24;
     }
+    if (kind == SP_K_ACK && f->len == 8 && f->d[0] == SP_CMD_TURN && s_turn.at < s_n && s_card[s_turn.at].node == node) s_turn.open = false;
     card_t *c = card_of(node);
     if (!c) return;
     c->heard = now_ms();
@@ -935,7 +1012,7 @@ static void on_frame(const bus_frame_t *f)
         c->have_st = true;
         bool changed = false;
         for (int s = 0; s < 2; s++)
-            if (c->st.sensors & SP_N_TOF(s) || c->off[s]) if (sm_slot(&c->map, s, !c->off[s] && c->st.flags & SP_S_OCC(s), c->heard)) { changed = true; new_in_slot(c, s); }
+            if ((c->st.sensors & SP_N_TOF(s) || c->off[s]) && !held_by_tag(c, s)) if (sm_slot(&c->map, s, !c->off[s] && c->st.flags & SP_S_OCC(s), c->heard)) { changed = true; new_in_slot(c, s); }
         if (changed) card_save(c);
         // Something new was plugged in after the last card. A blank one cannot say so itself.
         int at = (int)(c - s_card) + 1;
@@ -949,6 +1026,27 @@ static void pump(int ms)
     uint32_t t = now_ms();
     bus_frame_t f;
     do { if (bus_recv(&f, 10)) on_frame(&f); } while (now_ms() - t < (uint32_t)ms);
+}
+
+// Whose reader has its field on. The next one starts as soon as this one says it is done.
+#define TURN_LATE_MS 1000
+static void turns(void)
+{
+    uint32_t now = now_ms();
+    if (!s_readers || !s_n) return;
+    if (s_turn.open && now - s_turn.sent < TURN_LATE_MS) return;
+    if (s_turn.open) s_turn.late++; else s_turn.done++;
+    if (s_readers > 1) s_turn.at = s_readers - 2;
+    else for (int i = 0; i < s_n; i++) { s_turn.at = (s_turn.at + 1) % s_n; if (s_card[s_turn.at].online) break; }
+    if (s_turn.at >= s_n) { s_turn.at = 0; return; }
+    if (now - s_turn.since > 15000) {
+        ESP_LOGI(TAG, "readers: %d turns and %d late in %lu ms", s_turn.done, s_turn.late, (unsigned long)(now - s_turn.since));
+        s_turn.since = now;
+        s_turn.done = s_turn.late = 0;
+    }
+    uint8_t node = s_card[s_turn.at].node;
+    s_turn.open = cmd(0, SP_CMD_TURN, &node, 1);
+    s_turn.sent = now;
 }
 
 // Sends and waits for this node's answer to this command.
@@ -968,7 +1066,12 @@ static bool ask(uint8_t to, uint8_t from, uint8_t c, const uint8_t *arg, int n, 
 }
 
 // ── numbering and programming ────────────────────────────────────────────────
+static uint8_t s_again;                                     // times one that did not answer was looked for again
 static bool s_tail[2];                                      // something after the last card does not answer
+
+// A board busy with a tag gets to a command late, and one with old firmware looks only then at
+// whether it is its turn. So nobody else gets a turn until all of them have caught up.
+static void settle(void) { if (s_late) pump(400); }
 
 static void number_cards(void)
 {
@@ -987,6 +1090,7 @@ static void number_cards(void)
         for (int i = 0; i < SP_CHAIN_MAX; i++) {
             uint8_t node = (uint8_t)(c * SP_CHAIN_MAX + i + 1), on = 1;
             if (!ask(0, node, SP_CMD_ASSIGN, &node, 1, 4, 500)) { s_tail[c] = true; break; }
+            settle();
             card_t *k = &next[n++];
             for (int o = 0; o < s_n; o++) if (s_card[o].id == s_ack.id) *k = s_card[o];
             if (k->id != s_ack.id) { memset(k, 0, sizeof(*k)); k->id = s_ack.id; k->resend = true; card_load(k); }
@@ -999,10 +1103,13 @@ static void number_cards(void)
             if (!SP_ASSIGN_NEXT(s_ack.arg)) break;                          // nothing after it
             if (i + 1 == SP_CHAIN_MAX || !ask(node, node, SP_CMD_PASS, &on, 1, 3, 500)) break;
         }
+        if (s_tail[c]) settle();
         bus_select(c, false);
     }
     memcpy(s_card, next, sizeof(s_card));
     s_n = n;
+    s_late = s_tail[0] || s_tail[1];
+    for (int i = 0; i < n; i++) if (s_card[i].fw < SP_BAY_FW_LATCH) s_late = true;
     cmd(0, SP_CMD_ENUM_END, NULL, 0);
     pump(50);
     cmd(0, SP_CMD_ENUM_END, NULL, 0);
@@ -1016,7 +1123,7 @@ static void number_cards(void)
 // Program the board at a position (from 0) on a chain: the first one from here, any other
 // from the one before it, which copies its own: so that must be the same type and up to date.
 // NULL when done.
-static const char *program(int chain, int pos, bool force, bool *not_blank)
+static const char *program_(int chain, int pos, bool force, bool *not_blank)
 {
     *not_blank = false;
     const card_t *first = &s_card[chain ? s_on_chain[0] : 0];
@@ -1030,15 +1137,24 @@ static const char *program(int chain, int pos, bool force, bool *not_blank)
     publish();
     if (pos == 0) return bus_program(chain, b->image, (uint32_t)(b->end - b->image), force, not_blank);
     uint8_t before = (uint8_t)(chain * SP_CHAIN_MAX + pos), f = force;
-    if (!ask(before, before, SP_CMD_CLONE, &f, 1, 1, 90000)) return "the board before it did not finish";
+    if (!ask(before, before, SP_CMD_CLONE, &f, 1, 1, 300000)) return "the board before it did not finish";
     *not_blank = s_ack.result == SP_E_NOT_BLANK;
     switch (s_ack.result) {
     case SP_OK: return NULL;
     case SP_E_NO_NEXT: return "nothing is plugged in there";
-    case SP_E_NOT_BLANK: return "it has other firmware on it";
+    case SP_E_NOT_BLANK: return "it has firmware but does not answer. Check its plugs";
     case SP_E_VERIFY: return "what was written read back differently";
     default: return "its programming wires did not answer";
     }
+}
+
+static const char *program(int chain, int pos, bool force, bool *not_blank)
+{
+    s_working = true;
+    const char *why = program_(chain, pos, force, not_blank);
+    s_working = false;
+    publish();
+    return why;
 }
 
 static bool tried(uint32_t id)                              // each board gets one go at an update per start
@@ -1065,6 +1181,7 @@ static void enumerate(void)
     char bad[96] = "";
     for (int round = 0; round < 2 * SP_NODES; round++) {
         number_cards();
+        if (s_tail[0] || s_tail[1]) number_cards();         // a frame got lost, or two took one number: once more before writing to it
         publish();
         int chain = -1, pos = 0;
         bool force = false, not_blank;
@@ -1125,6 +1242,42 @@ static void do_ask(const ask_t *a)
 {
     if (a->cmd == SHELF_ENUMERATE) { s_want_enum = true; return; }
     if (a->cmd == SHELF_RESCAN) { cmd(0, SP_CMD_RESCAN, NULL, 0); return; }
+    if (a->cmd == SHELF_SIGNAL) { cmd(0, SP_CMD_SIGNAL, NULL, 0); return; }
+    if (a->cmd == SHELF_TUNE) {
+        uint8_t d[SP_TUNES];
+        for (int i = 0; i < SP_TUNES; i++) { d[i] = (uint16_t)a->arg >> (12 - 4 * i) & 15; if (d[i] == 15) d[i] = SP_TUNE_AS_IS; }
+        if (a->slot <= s_n) cmd(a->slot ? s_card[a->slot - 1].node : 0, SP_CMD_TUNE, d, SP_TUNES);
+        return;
+    }
+    if (a->cmd == SHELF_TAPE) {
+        s_tape = (uint8_t)a->arg;
+        if (nvs_set_u8(s_nvs, "tape", s_tape) != ESP_OK || nvs_commit(s_nvs) != ESP_OK) ESP_LOGW(TAG, "could not save the tape");
+        return;
+    }
+    if (a->cmd == SHELF_TEST) {
+        uint8_t d[2] = {a->arg & 256 ? 3 : 0, (uint8_t)a->arg};
+        s_test_until = d[1] ? now_ms() + d[1] * 1000u : 0;
+        s_test_tape = a->arg & 512;
+        cmd(0, SP_CMD_TEST, d, 2);
+        return;
+    }
+    if (a->cmd == SHELF_READERS) { s_readers = a->arg; memset(&s_turn, 0, sizeof(s_turn)); s_turn.since = now_ms(); return; }
+    if (a->cmd == SHELF_FORGET) {
+        static const uint8_t none[4];
+        bool ok = true;
+        memset(&s_learned, 0, sizeof(s_learned));
+        ok = nvs_set_blob(s_nvs, "learned", &s_learned, sizeof(s_learned)) == ESP_OK;
+        for (int i = 0; i < s_n; i++) {
+            char k[12];
+            memset(s_card[i].white, 0, sizeof(s_card[i].white));
+            white_key(&s_card[i], k);
+            ok = nvs_set_blob(s_nvs, k, s_card[i].white, sizeof(s_card[i].white)) == ESP_OK && ok;
+        }
+        ok = nvs_commit(s_nvs) == ESP_OK && ok;
+        cmd(0, SP_CMD_DEFAULTS, none, 4);
+        note(ok ? "Forgot what the slots were learned to look like" : "Could not save that it was forgotten");
+        return;
+    }
     if (a->cmd == SHELF_ACROSS) {
         if (a->arg < 2 || a->arg > RACK_ACROSS_MAX || a->arg % 2) return;
         s_across = a->arg;
@@ -1353,6 +1506,17 @@ static void every_second(void)
     // Boards that cannot say hello: blank, or on a chain where nothing was found.
     if (now - s_enum_at > RETRY_MS)
         for (int c = 0; c < 2; c++) if (!s_on_chain[c] && !s_tail[c] && bus_present(c)) s_want_enum = true;
+    // A board went away and something else is there now: it was swapped for another.
+    for (int i = 0; i < s_n; i++) {
+        card_t *c = &s_card[i];
+        int ch = i >= s_on_chain[0], pos = ch ? i - s_on_chain[0] : i;
+        if (c->online) { c->missed = false; continue; }
+        if (c->missed || now - c->heard < 2 * OFFLINE_MS) continue;
+        if (pos ? c[-1].online && !(c[-1].st.flags & SP_S_LAST) : bus_present(ch)) { c->missed = true; s_want_enum = true; }
+    }
+    // One that is there and does not answer gets a few more goes.
+    if (!s_tail[0] && !s_tail[1]) s_again = 0;
+    else if (now - s_enum_at > RETRY_MS && s_again < 3) { s_again++; s_want_enum = true; }
 }
 
 static void task(void *arg)
@@ -1366,6 +1530,8 @@ static void task(void *arg)
     if (nvs_get_blob(s_nvs, "learned", &s_learned, &ln) != ESP_OK || ln != sizeof(s_learned)) memset(&s_learned, 0, sizeof(s_learned));
     uint8_t across;
     if (nvs_get_u8(s_nvs, "across", &across) == ESP_OK && across >= 2 && across <= RACK_ACROSS_MAX && across % 2 == 0) s_across = across;
+    uint8_t tape;
+    if (nvs_get_u8(s_nvs, "tape", &tape) == ESP_OK && (tape == 30 || tape == 60)) s_tape = tape;
     s_have = nvs_get_blob(s_nvs, "here", &here, &hn) == ESP_OK && here;
     while (!s_have) {                                       // a Panel without a shelf stays here
         up = bus_power() ? up + 1 : 0;
@@ -1400,7 +1566,11 @@ static void task(void *arg)
             pump(1500);                                     // the boards start and find their sensors
             enumerate();
         }
-        pump(50);
+        for (uint32_t t = now_ms(); now_ms() - t < 50;) {
+            bus_frame_t f;
+            turns();
+            if (bus_recv(&f, 10)) on_frame(&f);
+        }
         cloud_result_t r;
         while (cloud_result(&r)) on_cloud(&r);
         while (xQueueReceive(s_cmds, &a, 0) == pdTRUE) do_ask(&a);

@@ -24,6 +24,9 @@ void halo_init(void);
 // Show a pattern. `b` is only used by HALO_SPLIT. Safe from any task.
 void halo_show(halo_pattern_t p, halo_rgb_t a, halo_rgb_t b);
 
+// The shelf's own, in place of halo_show's while `on` (a Panel with a shelf and no machine).
+void halo_shelf(bool on, halo_pattern_t p, halo_rgb_t a);
+
 // One-time sweep over whatever is showing, then back to it: a `c`-colored wipe
 // once round the ring with a white head, which then fades out over the last
 // quarter of `ms`. halo_show() during a sweep is kept and shown when it ends.

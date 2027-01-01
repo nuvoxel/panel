@@ -10,7 +10,8 @@ extern "C" {
 
 #define SP_BITRATE        250000
 #define SP_VERSION        1          // a card with another protocol version is flashed, not talked to
-#define SP_BAY_FW         26          // the bay firmware's version: raise it with every change to the bay code
+#define SP_BAY_FW         32          // the bay firmware's version: raise it with every change to the bay code
+#define SP_BAY_FW_LATCH   27          // from here on a board looks at its DIO wire the moment a command comes, not when it gets to it
 
 // ── Identifiers ──────────────────────────────────────────────────────────────
 // 11-bit: kind (6 bits) then node (5 bits). Node 0 is every card; 1-12 are the bays
@@ -61,6 +62,11 @@ enum {
     SP_CMD_RESEND     = 0x0B,  // one: send every tag you hold again
     SP_CMD_DEFAULTS   = 0x0D,  // {empty, full as u16 mm}: for slots nobody taught, from those somebody did
     SP_CMD_BLINK      = 0x0E,  // one, {slots as bits, seconds}: blink their white lights and the status light, 0 seconds to stop
+    SP_CMD_TEST       = 0x0F,  // all, {white lights as bits, seconds}: hold them lit, distances read all the same, and send SP_MSG_RAW meanwhile. 0 seconds to stop
+    SP_CMD_TURN       = 0x10,  // all, {node}: only this one's reader has its field on, for one round, and says when it is done.
+                               // Without one of these for SP_TURN_MS they all read when they like
+    SP_CMD_SIGNAL     = 0x11,  // all: say how many of SP_SIGNAL_N tries are answered now (SP_MSG_NFC)
+    SP_CMD_TUNE       = 0x12,  // all or one, {SP_TUNE_* in order}: how its reader is set from now on, SP_TUNE_AS_IS for the chip's own. Not kept
     SP_CMD_READ       = 0x0C,  // one, {the first 7 bytes of an id, or it and zeros}: read that tag again
 };
 enum { SP_CAL_EMPTY = 0, SP_CAL_FULL = 1, SP_CAL_CLEAR = 2 };
@@ -96,12 +102,34 @@ enum {
     SP_MSG_COLOR     = 0x05,   // up: {slot, 0, r, g, b, ir as u32}: lit minus unlit
     SP_MSG_LOG       = 0x06,   // up: text
     SP_MSG_CAL       = 0x08,   // up: what its slots were taught; with SP_CMD_RESEND and when it changes
+    SP_MSG_RAW       = 0x09,   // up, during SP_CMD_TEST: {0, then status, coarse, fine per slot} every half second, or
+                               // {1, slot, r, g, b, ir as u32}: what the color sensor read unlit, before its SP_MSG_COLOR
+    SP_MSG_NFC       = 0x0A,   // up: {SP_NFC_COUNTS as u16} every SP_NFC_MS: what the reader met since the last one; or, after
+                               // SP_CMD_SIGNAL: {SP_TUNE_* as the chip has them, load as u16, listens with noise, calls answered,
+                               // then per tag held its id[4], picks}
     SP_MSG_TAG_SEEN  = 0x07,   // up: sp_tag_t header, as soon as a tag is there. SP_MSG_TAG follows
                                // once it was read, which takes long, and a locked one never is
 };
 #define SP_CAL_LEN        8                // SP_MSG_CAL: {empty, full as u16 mm} per slot, 0: not taught
 #define SP_KEYS_LEN       (4 + 1 + 96)
+#define SP_TURN_MS        3000
 #define SP_COLOR_LEN      (2 + 16)
+#define SP_RAW_LEN        7
+// What a reader counts. LOAD_*: its receiver's gain control, 0 to 1023, more with a stronger signal at its
+// input. OTHER: looks with its own field off that found another one. NOISE: times something was received
+// when nobody had been spoken to. CALLS are to every tag; PICKS to one by its id. BAD: answers that came garbled.
+enum { NF_ROUNDS, NF_LOAD_MIN, NF_LOAD_AVG, NF_LOAD_MAX, NF_LOOKS, NF_OTHER, NF_NOISE, NF_PICKS, NF_PICKED, NF_BAD,
+       NF_AUTHS, NF_AUTHED, NF_BLOCKS, NF_BLOCKS_OK, NF_FAULTS, SP_NFC_COUNTS };
+#define SP_NFC_MS         5000
+#define SP_NFC_LEN        (SP_NFC_COUNTS * 2)
+#define SP_SIGNAL_N       16
+// GAIN: 0 to 3, 33 40 50 57 dB. FILTER: what it cuts off below, 0 to 3, 45 85 150 250 kHz. LEVEL: how strong an
+// answer has to be to count as one, 0 to 15. POWER: the field,
+// 0 the strongest to 3 the weakest, or 4 for all the supply gives.
+enum { SP_TUNE_GAIN, SP_TUNE_FILTER, SP_TUNE_LEVEL, SP_TUNE_POWER, SP_TUNES };
+#define SP_TUNE_AS_IS     0xFF
+#define SP_SIGNAL_TAGS    2
+#define SP_SIGNAL_LEN     (SP_TUNES + 4 + SP_SIGNAL_TAGS * 5)
 
 // Tag types as the Scan reports them (POST /api/v1/scan "tagType").
 enum { SP_TAG_UNKNOWN = 0, SP_TAG_MIFARE_CLASSIC = 1, SP_TAG_NTAG = 2, SP_TAG_ISO15693 = 3 };

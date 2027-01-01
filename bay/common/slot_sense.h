@@ -7,10 +7,13 @@ extern "C" {
 #endif
 #define SS_NONE        0xFFFF        // no target in range
 #define SS_DEFAULT_MM  200           // closer than this is a spool, until the slot is taught (one reads about 140)
-#define SS_SAMPLES     4             // readings in a row before a slot changes
+#define SS_SAMPLES     4             // readings in a row before a slot changes, when they are sure
+#define SS_SAMPLES_FAR 10            // filled, by readings beyond SS_SURE_MM: an empty slot gives one now and then
+#define SS_SAMPLES_NONE 24           // emptied, by no reading at all (about 1.5 s): dark and clear spools give back little light
+#define SS_SURE_MM     100
 
 typedef struct { uint16_t empty_mm, full_mm; } ss_cal_t;        // 0: not taught
-typedef struct { uint16_t near_mm, far_mm; bool occupied; uint8_t run; bool known; } slot_sense_t;
+typedef struct { uint16_t near_mm, far_mm, sure_mm; bool occupied; uint8_t run, sure; bool known; } slot_sense_t;   // run: readings that say otherwise; sure: those of them that are sure
 
 // Returns false (and uses the default limit) if the two taught distances are too close
 // to tell apart, or the wrong way round.

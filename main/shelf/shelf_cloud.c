@@ -174,6 +174,7 @@ static void scan(const job_t *j, cloud_result_t *r)
     // What the catalog calls them, for a tag that does not say.
     if (!r->info.brand[0] && (s = cJSON_GetStringValue(cJSON_GetObjectItem(o, "brand")))) strlcpy(r->info.brand, s, sizeof(r->info.brand));
     if (!r->info.color[0] && (s = cJSON_GetStringValue(cJSON_GetObjectItem(o, "colorName")))) strlcpy(r->info.color, s, sizeof(r->info.color));
+    if (r->has_color) clear_color(r->info.color, &r->r, &r->g, &r->b);
     if (r->ok) ESP_LOGI(TAG, "%s: %s %s", u[0] ? u : "no tag", r->material, r->name);
     else ESP_LOGW(TAG, "scan of %s: HTTP %d", u, st);
     cJSON_Delete(o);

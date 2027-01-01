@@ -6,7 +6,7 @@
 #include <string.h>
 int g_fail, g_run;
 
-static uint8_t flash[65536];
+static uint8_t flash[65536]; static int noise;
 static uint32_t cr = 0x80, sr, ar, csw_, tar, sel, ctrl, rdbuff, dhcsr, demcr, dbgcr;
 static int keys, resets, busy, wait_every, xfers, bad_erase, dead, break_after = -1, locked_chip;
 
@@ -26,13 +26,15 @@ static void wr(uint32_t a, uint32_t v)
 {
     int half = (csw_ & 7) == 1;
     if (a >= 0x08000000 && a < 0x08010000) {
-        CHECK(half); CHECK((cr & 0x81) == 1); CHECK(!busy);
+        if (noise && (!half || (cr & 0x81) != 1)) return;
+        CHECK(half); CHECK((cr & 0x81) == 1); CHECK(noise || !busy);
         uint16_t h = (uint16_t)(v >> ((a & 2) * 8)), old;
         memcpy(&old, flash + (a & 0xFFFF), 2);
         if (old != 0xFFFF) { sr |= 4; return; }
         memcpy(flash + (a & 0xFFFF), &h, 2);
         return;
     }
+    if (noise && half) return;
     CHECK(!half);
     switch (a) {
     case 0xE000EDF0: if (v >> 16 == 0xA05F) dhcsr = v & 0xFFFF; break;
@@ -51,6 +53,7 @@ static void wr(uint32_t a, uint32_t v)
 }
 
 // The wire. The target looks at SWDIO on each rising edge and changes it there.
+static bool noisy(void) { static uint32_t x = 5; x = x * 1664525u + 1013904223u; return noise && (x >> 8) % (uint32_t)noise == 0; }
 static bool clk_, host_drives, host_bit, tgt_bit = 1;
 static int st, cnt, ones; static uint32_t sh; static uint8_t req; static uint32_t txv; static int ackv;
 enum { S_RESET, S_IDLE, S_REQ, S_TURN, S_ACK, S_RDATA, S_RTURN, S_WTURN, S_WDATA };
@@ -91,13 +94,14 @@ static void rise(void)
         else { st = S_RTURN; break; }
         cnt++;
         break;
-    case S_RTURN: st = S_IDLE; if (host_drives && host_bit) { CHECK(!"started too early"); } break;
+    case S_RTURN: st = S_IDLE; if (host_drives && host_bit) { CHECK(noise); st = S_RESET; } break;
     case S_WTURN:
         if (cnt < 0) { st = S_IDLE; break; }
         st = S_WDATA; sh = 0; cnt = 0; /* fall through */
     case S_WDATA:
         if (!host_drives) break;                       // still turning round
         if (cnt < 32) { sh |= (uint32_t)host_bit << cnt; cnt++; break; }
+        if (noise && host_bit != par(sh)) { st = S_RESET; tgt_bit = 1; break; }
         CHECK(host_bit == par(sh));
         {
             uint8_t a = (req >> 1) & 0xC;
@@ -111,7 +115,7 @@ static void rise(void)
 static void p_drive(bool d) { host_drives = d; }
 static void p_dio(bool l) { host_bit = l; }
 static bool p_read(void) { CHECK(!host_drives); return tgt_bit; }
-static void p_clk(bool l) { if (l && !clk_) rise(); clk_ = l; }
+static void p_clk(bool l) { if (l && !clk_) { rise(); if (noisy()) rise(); } clk_ = l; }     // noise: one edge taken for two
 static void p_us(uint32_t us) { (void)us; }
 static const swd_pins_t pins = {p_drive, p_dio, p_read, p_clk, p_us, NULL};
 
@@ -147,6 +151,15 @@ int main(void)
     fresh(0xFF); locked_chip = 1; CHECK(swd_connect(&pins, &blank) == SWD_LOCKED); locked_chip = 0;
     fresh(0x5A); bad_erase = 1; CHECK(swd_connect(&pins, &blank) == SWD_OK); CHECK(swd_program(&pins, img, 2048) != SWD_OK); bad_erase = 0;
     CHECK(swd_program(&pins, img, SWD_APP_MAX + 1) == SWD_TOO_BIG);
+    // A poor cable: a bad bit in every so many thousand. It still gets there, runs, and keeps its settings.
+    for (int k = 0; k < 12; k++) {
+        fresh(k & 1 ? 0x5A : 0xFF); noise = 22000 + 6000 * k;
+        CHECK(swd_job(&pins, img, sizeof(img), k & 1, &blank) == SWD_OK); CHECK(blank == !(k & 1)); CHECK(!memcmp(flash, img, sizeof(img))); CHECK(!(dhcsr & 3)); CHECK(flash[63 * 1024] == (k & 1 ? 0x5A : 0xFF));
+        noise = 0;
+    }
+    // Not blank and not asked to: left as it is, and running.
+    fresh(0x5A); CHECK(swd_job(&pins, img, sizeof(img), false, &blank) == SWD_OK); CHECK(!blank && flash[0] == 0x5A && !(dhcsr & 3));
+    fresh(0xFF); dead = 1; CHECK(swd_job(&pins, img, sizeof(img), false, &blank) == SWD_NO_ANSWER);
     printf("swd: %d checks, %d failed\n", g_run, g_fail);
     return g_fail != 0;
 }
