@@ -25,6 +25,8 @@ static lk_view_t LV; static uint32_t s_lkv;
 uint32_t shelf_link_version(void) { return s_lkv; }
 void shelf_link_view(lk_view_t *o) { *o = LV; }
 bool shelf_link_pick(const char *i) { (void)i; return true; }
+bool shelf_link_brand(const char *k) { (void)k; return true; }
+bool shelf_link_color(const char *k) { (void)k; return true; }
 void shelf_net(shelf_net_t *o) { *o = N; }
 // A made-up logo: a red ring and dark bars for letters, on white. LOGO_FILE: a real one, as nuvoxel.com sends it.
 static bool s_logos;
@@ -107,9 +109,20 @@ int main(int c, char **v)
     LV = (lk_view_t){.state = LK_ASKING, .slot = 2}; s_lkv++; shot(dir, "14b-asking");
     LV.state = LK_CHOICES; s_lkv++; shot(dir, "14c-no-choices");
     static const struct { const char *n, *w; uint32_t c; int p, why; } K2[] = {{"Bambu Lab PLA Basic Jade White", "R1 Bay 1", 0xFFFFFF, 64, WHY_HERE}, {"Polymaker PolyTerra PLA Charcoal Black", "Garage, Shelf 2", 0x26282A, 100, WHY_TAG}, {"Prusament PETG Prusa Orange", "", 0xFA6831, 35, WHY_COLOR}, {"eSUN PLA+ Cold White", "Dry box", 0xF0F4F8, -1, WHY_COLOR}, {"Hatchbox ABS with a very long name that does not fit on one line of it", "R2 Bay 11", 0x3050C0, 8, 0}};
-    for (int i = 0; i < 24; i++) { spool_item_t *c = &LV.choice[i]; int k = i % 5; *c = (spool_item_t){.has_color = i != 7, .r = K2[k].c >> 16, .g = K2[k].c >> 8, .b = K2[k].c, .percent = K2[k].p, .why = i < 5 ? K2[k].why : 0}; snprintf(c->name, sizeof(c->name), "%s", K2[k].n); strcpy(c->where, K2[k].w); }
-    LV.n = 24; s_lkv++; shot(dir, "14d-choices"); lv_obj_scroll_to_y(s_l_list, 10000, LV_ANIM_OFF); shot(dir, "14e-choices-end");
-    LV.item = LV.choice[0]; LV.other = LV.choice[2]; LV.state = LK_LINKING; s_lkv++; shot(dir, "14f-saving"); LV.state = LK_ON_OTHER; s_lkv++; shot(dir, "14g-on-other");
+    for (int i = 0; i < 24; i++) { spool_item_t *c = &LV.page.item[i]; int k = i % 5; *c = (spool_item_t){.has_color = i != 7, .r = K2[k].c >> 16, .g = K2[k].c >> 8, .b = K2[k].c, .percent = K2[k].p, .why = i < 5 ? K2[k].why : 0}; snprintf(c->name, sizeof(c->name), "%s", K2[k].n); strcpy(c->where, K2[k].w); }
+    LV.page.n = 24; s_lkv++; shot(dir, "14d-choices"); lv_obj_scroll_to_y(s_l_list, 10000, LV_ANIM_OFF); shot(dir, "14e-choices-end");
+    // All of them, by page, brand and color.
+    item_page_t *pg = &LV.page; pg->paged = true; pg->total = 52; strcpy(pg->item[1].brand, "SUNLU"); strcpy(pg->item[1].name, "PLA+ 2.0"); strcpy(pg->item[1].color, "Coffee Brown"); pg->item[1].r = 0x4B; pg->item[1].g = 0x36; pg->item[1].b = 0x21; pg->item[1].why = WHY_COLOR;
+    static const struct { const char *n; int c; } BR[] = {{"Bambu Lab", 21}, {"eSUN", 3}, {"Hatchbox", 2}, {"Polymaker", 8}, {"Prusament", 5}, {"SUNLU", 7}, {"A Very Long Brand Name In", 1}, {"No brand", 5}};
+    static const struct { const char *n; uint32_t h; int c; } CO[] = {{"Black", 0x1A1A1A, 9}, {"Gray", 0x8E8E8E, 4}, {"White", 0xFFFFFF, 11}, {"Brown", 0x6D4C41, 2}, {"Red", 0xD32F2F, 5}, {"Orange", 0xF57C00, 3}, {"Yellow", 0xFFD600, 2}, {"Green", 0x43A047, 6}, {"Blue", 0x1E63C4, 128}, {"Purple", 0x7B3FA0, 1}, {"Pink", 0xF48FB1, 1}, {"No color", 0, 3}};
+    pg->brands = 8; for (int i = 0; i < 8; i++) { item_filter_t *f = &pg->by_brand[i]; snprintf(f->key, 40, "b%d", i); snprintf(f->name, 24, "%s", BR[i].n); f->count = (uint16_t)BR[i].c; }
+    pg->colors = 12; for (int i = 0; i < 12; i++) { item_filter_t *f = &pg->by_color[i]; snprintf(f->key, 40, "c%d", i); strcpy(f->name, CO[i].n); f->count = (uint16_t)CO[i].c; f->has_color = i < 11; f->r = CO[i].h >> 16; f->g = CO[i].h >> 8; f->b = CO[i].h; }
+    s_lkv++; lv_obj_scroll_to_y(s_l_list, 0, LV_ANIM_OFF); shot(dir, "15-all-spools"); lv_obj_scroll_to_y(s_l_list, 10000, LV_ANIM_OFF); shot(dir, "15a-page-end"); pg->from = 24; s_lkv++; shot(dir, "15b-second-page"); lv_obj_scroll_to_y(s_l_list, 10000, LV_ANIM_OFF); shot(dir, "15c-second-page-end"); pg->from = 0;
+    lv_obj_send_event(s_l_by[BY_BRAND], LV_EVENT_CLICKED, NULL); shot(dir, "15d-brands"); show(s_l_sheet, false); lv_obj_send_event(s_l_by[BY_COLOR], LV_EVENT_CLICKED, NULL); shot(dir, "15e-colors"); show(s_l_sheet, false);
+    LV.busy = true; s_lkv++; shot(dir, "15f-getting"); LV.busy = false; strcpy(LV.why, "x"); s_lkv++; shot(dir, "15g-no-answer"); LV.why[0] = 0;
+    item_page_t *all = malloc(sizeof(*all)); *all = *pg; strcpy(pg->brand, "b5"); strcpy(pg->color, "c3"); pg->item[0] = pg->item[1]; pg->n = pg->total = 1; s_lkv++; shot(dir, "15h-sunlu-brown"); pg->n = pg->total = 0; s_lkv++; shot(dir, "15i-none-left"); lv_obj_send_event(s_l_by[BY_BRAND], LV_EVENT_CLICKED, NULL); shot(dir, "15j-brand-chosen"); show(s_l_sheet, false);
+    *pg = *all; pg->brands = BRANDS_MAX; for (int i = 8; i < BRANDS_MAX; i++) { pg->by_brand[i] = pg->by_brand[i % 8]; snprintf(pg->by_brand[i].key, 40, "b%d", i); } s_lkv++; lv_obj_send_event(s_l_by[BY_BRAND], LV_EVENT_CLICKED, NULL); shot(dir, "15k-48-brands"); show(s_l_sheet, false); free(all);
+    LV.item = LV.page.item[0]; LV.other = LV.page.item[2]; LV.state = LK_LINKING; s_lkv++; shot(dir, "14f-saving"); LV.state = LK_ON_OTHER; s_lkv++; shot(dir, "14g-on-other");
     LV.state = LK_SIDE; s_lkv++; shot(dir, "14h-turn"); strcpy(LV.why, LK_CHANGING_ID); s_lkv++; shot(dir, "14i-turn-refused"); LV.state = LK_SURE; s_lkv++; shot(dir, "14j-sure"); LV.state = LK_DONE; s_lkv++; shot(dir, "14k-done"); LV.state = LK_FAILED; s_lkv++; shot(dir, "14l-failed");
     LV.state = LK_IDLE; s_lkv++; strcpy(n->name, "PLA Basic Jade White"); strcpy(n->material, "PLA"); strcpy(n->info.brand, "Bambu Lab"); strcpy(n->info.color, "Jade White"); n->has_color = true; n->r = n->g = n->b = 255; shot(dir, "14m-tag-without-link");
     n->use = TU_LINKED; strcpy(n->item, "x"); s_logos = true; shot(dir, "14n-linked"); ask_off(); shot(dir, "14o-take-off"); s_l_off = false; draw_link(); s_logos = false;

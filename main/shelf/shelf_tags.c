@@ -13,7 +13,7 @@
 #include <string.h>
 
 static const char *TAG = "tags";
-#define ANSWER_MAX (24 * 1024)
+#define ANSWER_MAX (32 * 1024)                              // the largest page nuvoxel.com sends is under this; PSRAM
 static QueueHandle_t s_q, s_out;                            // lk_act_t in, lk_answer_t * out
 
 static lk_said_t said_of(int status, const cJSON *o)
@@ -31,8 +31,8 @@ static void ask(lk_answer_t *a, uint8_t *buf)
     size_t n = 0;
     int st;
     if (a->to.what == LKA_CHOICES) {
-        char path[96];
-        snprintf(path, sizeof(path), "/api/v1/shelf/tag-choices?uid=%s&board=%08lx&side=%d", a->to.uid, (unsigned long)a->to.board, a->to.side);
+        char path[200];                                     // the keys are only letters, digits and "-"
+        snprintf(path, sizeof(path), "/api/v1/shelf/tag-choices?uid=%s&board=%08lx&side=%d&from=%u&brand=%s&color=%s", a->to.uid, (unsigned long)a->to.board, a->to.side, a->to.from, a->to.brand, a->to.color);
         st = fiq_report_http_get(path, buf, ANSWER_MAX, &n);
     } else {
         cJSON *b = cJSON_CreateObject();
@@ -49,13 +49,13 @@ static void ask(lk_answer_t *a, uint8_t *buf)
     cJSON *o = n && n < ANSWER_MAX ? cJSON_ParseWithLength((char *)buf, n) : NULL;
     a->said = said_of(st, o);
     if (a->to.what == LKA_CHOICES) {
-        if (a->said == LA_OK && (a->n = items_read(o, a->list, LK_CHOICES_MAX)) < 0) { a->n = 0; a->said = LA_NO_ANSWER; }
+        if (a->said == LA_OK && !page_read(o, &a->page)) a->said = LA_NO_ANSWER;
     } else {
         a->has_item = item_read(cJSON_GetObjectItem(o, "item"), &a->item);
         if (a->said == LA_ON_OTHER && !a->has_item) a->said = LA_NO_ANSWER;
     }
     cJSON_Delete(o);
-    ESP_LOGI(TAG, "%s %s: HTTP %d, %d spools", a->to.what == LKA_CHOICES ? "choices for" : a->to.item[0] ? "link" : "take off", a->to.uid, st, a->n);
+    ESP_LOGI(TAG, "%s %s: HTTP %d, %d of %d spools", a->to.what == LKA_CHOICES ? "choices for" : a->to.item[0] ? "link" : "take off", a->to.uid, st, a->page.n, a->page.total);
 }
 
 static void task(void *arg)

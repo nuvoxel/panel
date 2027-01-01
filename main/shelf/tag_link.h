@@ -5,7 +5,6 @@
 #pragma once
 #include "tag_item.h"
 
-#define LK_CHOICES_MAX 24
 #define LK_SIDE_MS     60000     // to turn the spool around
 #define LK_LATE_MS     20000     // and this much more while a tag that was read is looked up
 #define LK_AWAY_MS     25000     // the spool is gone this long: it is not coming back
@@ -32,9 +31,9 @@ typedef struct {
     bool         second;         // it is about the other side's tag
     char         uid[17];        // the tag it is about
     spool_item_t item, other;
-    char         why[96];        // LK_FAILED; in LK_SIDE what was wrong with the tag just read, or ""
-    int          n;
-    spool_item_t choice[LK_CHOICES_MAX];
+    char         why[96];        // LK_FAILED; what was wrong with the tag just read in LK_SIDE, or with what was asked in LK_CHOICES, or ""
+    bool         busy;           // LK_CHOICES: another page or filter was asked for; what is here stays until it comes
+    item_page_t  page;           // LK_CHOICES
 } lk_view_t;
 
 // A tag that is read in the slot.
@@ -59,6 +58,8 @@ typedef struct {
     uint32_t seq;
     char     uid[17], item[40];  // item "": take the tag off
     bool     move;
+    char     brand[40], color[40];   // LKA_CHOICES: the filters' keys, "" all; the first one wanted, from 0
+    uint16_t from;
     uint32_t board;              // LKA_CHOICES: shelf_core.c fills these in
     uint8_t  side;
 } lk_act_t;
@@ -68,8 +69,7 @@ typedef struct {
     lk_said_t    said;
     bool         has_item;
     spool_item_t item;           // the spool it is on now; LA_ON_OTHER: the one that has it
-    int          n;
-    spool_item_t list[LK_CHOICES_MAX];
+    item_page_t  page;
 } lk_answer_t;
 
 typedef struct {
@@ -85,6 +85,9 @@ void lk_link(lk_t *l, int slot, const char *uid, const char *item, bool move, ui
 void lk_side(lk_t *l, int slot, const char *uid, const spool_item_t *item, uint32_t now);      // add the other side
 void lk_fail(lk_t *l, int slot, const char *why, uint32_t now);
 void lk_pick(lk_t *l, const char *item, uint32_t now);         // one of the choices
+void lk_brand(lk_t *l, const char *key, uint32_t now);         // only the choices of this brand, "" all; from the first again
+void lk_color(lk_t *l, const char *key, uint32_t now);
+void lk_page(lk_t *l, int from, uint32_t now);                 // the choices from this one on
 void lk_yes(lk_t *l, uint32_t now);
 void lk_no(lk_t *l, uint32_t now);                             // no, not now, skip, close
 void lk_slot(lk_t *l, int slot);                               // it is called this now

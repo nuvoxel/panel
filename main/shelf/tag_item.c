@@ -45,6 +45,20 @@ tag_use_t tag_use(const cJSON *o)
 }
 const char *tag_use_word(int use) { return use == TU_FREE ? "free" : use == TU_LINKED ? "linked" : use == TU_CHANGING ? "changing_id" : NULL; }
 
+static bool hex_color(const char *h, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    uint8_t c[3];
+    if (h && *h == '#') h++;
+    if (!h || strlen(h) < 6) return false;
+    for (int k = 0; k < 3; k++) {
+        int a = nibble(h[k * 2]), e = nibble(h[k * 2 + 1]);
+        if (a < 0 || e < 0) return false;
+        c[k] = (uint8_t)(a << 4 | e);
+    }
+    *r = c[0]; *g = c[1]; *b = c[2];
+    return true;
+}
+
 bool item_read(const cJSON *o, spool_item_t *i)
 {
     memset(i, 0, sizeof(*i));
@@ -57,18 +71,7 @@ bool item_read(const cJSON *o, spool_item_t *i)
     text_copy(i->where, sizeof(i->where), str(o, "where"));
     text_copy(i->name, sizeof(i->name), str(o, "name"));
     if (!i->name[0]) text_copy(i->name, sizeof(i->name), i->material[0] ? i->material : "Spool");
-    const char *h = str(o, "colorHex");
-    if (h && *h == '#') h++;
-    if (h && strlen(h) >= 6) {
-        uint8_t c[3];
-        bool good = true;
-        for (int k = 0; k < 3; k++) {
-            int a = nibble(h[k * 2]), b = nibble(h[k * 2 + 1]);
-            good = good && a >= 0 && b >= 0;
-            c[k] = (uint8_t)((a & 15) << 4 | (b & 15));
-        }
-        if (good) { i->has_color = true; i->r = c[0]; i->g = c[1]; i->b = c[2]; }
-    }
+    i->has_color = hex_color(str(o, "colorHex"), &i->r, &i->g, &i->b);
     const cJSON *p = cJSON_GetObjectItem(o, "percent"), *t = cJSON_GetObjectItem(o, "tags");
     if (cJSON_IsNumber(p) && p->valuedouble >= 0 && p->valuedouble <= 100) i->percent = (int8_t)(p->valuedouble + 0.5);
     if (cJSON_IsNumber(t) && t->valuedouble > 0) i->tags = t->valuedouble < 255 ? (uint8_t)t->valuedouble : 255;
@@ -88,6 +91,42 @@ int items_read(const cJSON *o, spool_item_t *out, int max)
             if (item_read(e, &out[n]) && (out[n].why == WHY_HERE) == here) n++;
         }
     return n;
+}
+
+static uint16_t count_of(const cJSON *o, const char *k)
+{
+    const cJSON *v = cJSON_GetObjectItem(o, k);
+    return !cJSON_IsNumber(v) || !(v->valuedouble > 0) ? 0 : v->valuedouble < 65535 ? (uint16_t)v->valuedouble : 65535;
+}
+static int filters_read(const cJSON *a, item_filter_t *out, int max)
+{
+    const cJSON *e;
+    int n = 0;
+    if (!cJSON_IsArray(a)) return 0;
+    cJSON_ArrayForEach(e, a) {
+        if (n == max) break;
+        item_filter_t *f = &out[n];
+        memset(f, 0, sizeof(*f));
+        if (!item_id_ok(str(e, "key")) || !str(e, "name")) continue;
+        text_copy(f->key, sizeof(f->key), str(e, "key"));
+        text_copy(f->name, sizeof(f->name), str(e, "name"));
+        f->has_color = hex_color(str(e, "hex"), &f->r, &f->g, &f->b);
+        f->count = count_of(e, "count");
+        n++;
+    }
+    return n;
+}
+bool page_read(const cJSON *o, item_page_t *p)
+{
+    memset(p, 0, sizeof(*p));
+    if ((p->n = items_read(o, p->item, ITEM_PAGE)) < 0) { p->n = 0; return false; }
+    p->paged = cJSON_IsNumber(cJSON_GetObjectItem(o, "total"));
+    if (!p->paged) { p->total = (uint16_t)p->n; return true; }
+    p->total = count_of(o, "total");
+    p->from = count_of(o, "from");
+    p->brands = filters_read(cJSON_GetObjectItem(o, "brands"), p->by_brand, BRANDS_MAX);
+    p->colors = filters_read(cJSON_GetObjectItem(o, "colors"), p->by_color, COLORS_MAX);
+    return true;
 }
 
 int uids_read(const cJSON *o, tag_uid_t *out, int max)

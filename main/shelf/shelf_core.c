@@ -228,12 +228,15 @@ bool shelf_link(int slot, const char *item, bool move)
     text_copy(a.text, sizeof(a.text), item);
     return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
 }
-bool shelf_link_pick(const char *item)
+static bool ask_text(shelf_cmd_t cmd, const char *text)
 {
-    ask_t a = {.cmd = SHELF_PICK};
-    text_copy(a.text, sizeof(a.text), item);
+    ask_t a = {.cmd = (uint8_t)cmd};
+    text_copy(a.text, sizeof(a.text), text);
     return s_cmds && xQueueSend(s_cmds, &a, 0) == pdTRUE;
 }
+bool shelf_link_pick(const char *item) { return ask_text(SHELF_PICK, item); }
+bool shelf_link_brand(const char *key) { return ask_text(SHELF_BRAND, key); }
+bool shelf_link_color(const char *key) { return ask_text(SHELF_HUE, key); }
 uint32_t shelf_link_version(void) { return s_lk_version; }
 void shelf_link_view(lk_view_t *out)
 {
@@ -1306,6 +1309,9 @@ static void do_ask(const ask_t *a)
     if (a->cmd == SHELF_YES) { lk_yes(s_lk, now_ms()); return; }
     if (a->cmd == SHELF_NO) { lk_no(s_lk, now_ms()); return; }
     if (a->cmd == SHELF_PICK) { lk_pick(s_lk, a->text, now_ms()); return; }
+    if (a->cmd == SHELF_BRAND) { lk_brand(s_lk, a->text, now_ms()); return; }
+    if (a->cmd == SHELF_HUE) { lk_color(s_lk, a->text, now_ms()); return; }
+    if (a->cmd == SHELF_PAGE) { lk_page(s_lk, a->arg, now_ms()); return; }
     int i = (a->slot - 1) / 2;
     uint8_t s = (uint8_t)((a->slot - 1) % 2);
     if (a->slot < 1 || i >= s_n) { note("There is no slot %d", a->slot); return; }

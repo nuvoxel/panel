@@ -29,6 +29,26 @@ typedef struct {
     uint8_t why, tags;                       // item_why_t; how many tags it has
 } spool_item_t;
 
+// One page of the owner's spools, and what they can be narrowed to. A website from before the pages
+// (paged false) sends at most 24 spools and nothing else.
+typedef struct {
+    char     key[40], name[24];              // key: what to ask for, never shown
+    bool     has_color;
+    uint8_t  r, g, b;
+    uint16_t count;
+} item_filter_t;
+#define ITEM_PAGE   24
+#define BRANDS_MAX  48
+#define COLORS_MAX  16
+typedef struct {
+    bool          paged;
+    uint16_t      total, from;               // with these filters; the first one here, from 0
+    char          brand[40], color[40];      // the filters' keys, "" all
+    int           n, brands, colors;
+    spool_item_t  item[ITEM_PAGE];
+    item_filter_t by_brand[BRANDS_MAX], by_color[COLORS_MAX];
+} item_page_t;
+
 typedef struct { uint8_t len, b[8]; } tag_uid_t;
 #define TAG_UIDS_MAX 48                      // in one message
 
@@ -40,6 +60,7 @@ tag_use_t tag_use(const struct cJSON *o);                         // "tagUse"
 const char *tag_use_word(int use);                                // in the local API; NULL for TU_NONE
 bool      item_read(const struct cJSON *o, spool_item_t *out);    // false: not a spool
 int       items_read(const struct cJSON *o, spool_item_t *out, int max);   // {"items": [...]}; -1: not a list
+bool      page_read(const struct cJSON *o, item_page_t *out);   // but not the filters it was asked for; false: no list
 int       uids_read(const struct cJSON *o, tag_uid_t *out, int max);       // {"v": 1, "uids": [...]}, without what is no ID
 // What a tag says of its filament (info, material) once it is known to be on this spool: only what is about it stays.
 void      item_info(const spool_item_t *i, const char *material, spool_info_t *info);
